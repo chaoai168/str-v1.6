@@ -1,0 +1,266 @@
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import zlib from 'node:zlib';
+import type { DatabaseSync } from 'node:sqlite';
+import { resolveDbPath } from '../db';
+import { readSettings } from './settings';
+
+export interface DiskStatus {
+  freeGb: number;
+  totalGb: number;
+  dbSizeMb: number;
+  backupsMb: number;
+  exportsMb: number;
+  totalAppMb: number;
+  ssdLimitMb: number;
+  overLimit: boolean;
+  backupCount: number;
+  lowDiskWarning: boolean;
+  lastMirrorAt: string | null;
+}
+
+const globalForMirror = globalThis as unknown as {
+  __strMirrorTimer?: ReturnType<typeof setTimeout> | null;
+  __strMirrorRunning?: boolean;
+  __strLastMirrorAt?: string | null;
+};
+
+function dirSizeBytes(dirPath: string): number {
+  if (!fs.existsSync(dirPath)) return 0;
+  let total = 0;
+  for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+    const full = path.join(dirPath, entry.name);
+    if (entry.isDirectory()) total += dirSizeBytes(full);
+    else if (entry.isFile()) total += fs.statSync(full).size;
+  }
+  return total;
+}
+
+export function getSystemDiskStatus(db: DatabaseSync, alertThresholdGb = 5): DiskStatus {
+  const settings = readSettings(db);
+  const dbPath = resolveDbPath();
+  let dbBytes = 0;
+  if (dbPath !== ':memory:' && fs.existsSync(dbPath)) {
+    dbBytes = fs.statSync(dbPath).size;
+    if (fs.existsSync(`${dbPath}-wal`)) dbBytes += fs.statSync(`${dbPath}-wal`).size;
+  }
+
+  const backupDir = path.join(process.cwd(), 'data', 'backups');
+  const exportDir = path.join(process.cwd(), 'data', 'exports');
+  const backupsBytes = dirSizeBytes(backupDir);
+  const exportsBytes = dirSizeBytes(exportDir);
+  const totalAppMb = Number(((dbBytes + backupsBytes + exportsBytes) / (1024 * 1024)).toFixed(2));
+
+  let freeGb = 0;
+  let totalGb = 0;
+  try {
+    const stat = fs.statfsSync(process.cwd());
+    freeGb = Number(((stat.bavail * stat.bsize) / 1024 ** 3).toFixed(2));
+    totalGb = Number(((stat.blocks * stat.bsize) / 1024 ** 3).toFixed(2));
+  } catch {
+    // ignore
+  }
+
+  const backupCount = fs.existsSync(backupDir)
+    ? fs.readdirSync(backupDir).filter((f) => f.endsWith('.sqlite.gz')).length
+    : 0;
+
+  db.prepare('SELECT 1').get();
+
+  return {
+    freeGb,
+    totalGb,
+    dbSizeMb: Number((dbBytes / (1024 * 1024)).toFixed(2)),
+    backupsMb: Number((backupsBytes / (1024 * 1024)).toFixed(2)),
+    exportsMb: Number((exportsBytes / (1024 * 1024)).toFixed(2)),
+    totalAppMb,
+    ssdLimitMb: settings.ssd_limit_mb,
+    overLimit: totalAppMb > settings.ssd_limit_mb,
+    backupCount,
+    lowDiskWarning: freeGb > 0 && freeGb < alertThresholdGb,
+    lastMirrorAt: globalForMirror.__strLastMirrorAt ?? null,
+  };
+}
+
+function toCsv(rows: Array<Record<string, unknown>>): string {
+  if (!rows.length) return '';
+  const headers = Object.keys(rows[0]);
+  const escape = (v: unknown) => {
+    const s = v === null || v === undefined ? '' : String(v);
+    return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  return [headers.join(','), ...rows.map((r) => headers.map((h) => escape(r[h])).join(','))].join('\n');
+}
+
+export function runReadOnlyMirrorAndBackup(db: DatabaseSync): {
+  exportDir: string;
+  tabsExported: Record<string, number>;
+  backupFile: string | null;
+  prunedBackups: number;
+} {
+  const settings = readSettings(db);
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const exportDir = path.join(process.cwd(), 'data', 'exports', 'latest-sheet-mirror');
+  fs.mkdirSync(exportDir, { recursive: true, mode: 0o700 });
+
+  const tables: Record<string, Array<Record<string, unknown>>> = {
+    Properties: db
+      .prepare(
+        `SELECT code, name_en, name_ja, region, beds24_property_id, beds24_room_id, checkin_time, checkout_time, active
+         FROM properties ORDER BY region, code`
+      )
+      .all() as Array<Record<string, unknown>>,
+    Reservations_Active: db
+      .prepare(
+        `SELECT r.beds24_ref, r.reservation_no, p.name_en AS property, r.status, r.ota, r.checkin, r.checkout, r.nights,
+                r.guest_first, r.guest_last, r.guest_lang, r.adults, r.children, r.act_ttl, r.clean_status,
+                r.subtotal, r.cleaning_fee, r.commission, r.payout, r.act_clean, r.mgmt_fee, r.margin
+         FROM reservations r JOIN properties p ON p.id = r.property_id
+         WHERE r.status = 'confirmed'
+         ORDER BY r.checkin ASC`
+      )
+      .all() as Array<Record<string, unknown>>,
+    Enquiries: db
+      .prepare(
+        `SELECT r.beds24_ref, r.reservation_no, p.name_en AS property,
+                CASE WHEN r.retired_at IS NOT NULL THEN 'Retired' ELSE 'Active' END AS enquiry_status,
+                r.ota, r.checkin, r.checkout, r.nights, r.guest_first, r.guest_last, r.guest_lang,
+                r.adults, r.children, r.needs_reply, r.reply_not_required, r.received_at,
+                (SELECT MAX(sent_at) FROM messages m WHERE m.reservation_id = r.id) AS last_message_at,
+                r.retired_at
+         FROM reservations r JOIN properties p ON p.id = r.property_id
+         WHERE r.status = 'enquiry'
+         ORDER BY CASE WHEN r.retired_at IS NULL THEN 0 ELSE 1 END, r.received_at DESC`
+      )
+      .all() as Array<Record<string, unknown>>,
+    Reservations_Archive: db
+      .prepare(
+        `SELECT r.beds24_ref, r.reservation_no, p.name_en AS property, r.status, r.ota, r.checkin, r.checkout, r.nights, r.payout
+         FROM reservations r JOIN properties p ON p.id = r.property_id
+         WHERE r.status = 'archived'
+         ORDER BY r.checkout DESC LIMIT 1000`
+      )
+      .all() as Array<Record<string, unknown>>,
+    Res_Xxl: db
+      .prepare(
+        `SELECT r.beds24_ref, r.reservation_no, p.name_en AS property, r.ota, r.checkin, r.checkout, r.nights, r.payout
+         FROM reservations r JOIN properties p ON p.id = r.property_id
+         WHERE r.status = 'cancelled'
+         ORDER BY r.checkin DESC LIMIT 500`
+      )
+      .all() as Array<Record<string, unknown>>,
+    Templates: db
+      .prepare(
+        `SELECT t.scope, COALESCE(p.name_en, 'GLOBAL') AS property, t.template_key, t.language, t.timing_rule, t.version, t.updated_at, t.body
+         FROM templates t LEFT JOIN properties p ON p.id = t.property_id
+         ORDER BY t.scope, property, t.template_key, t.language`
+      )
+      .all() as Array<Record<string, unknown>>,
+    Knowledge_Base: db
+      .prepare(
+        `SELECT k.scope, COALESCE(p.name_en, k.region, 'GLOBAL') AS target, k.category, k.question, k.answer_en, k.answer_ja, k.source_type, k.updated_at
+         FROM kb_entries k LEFT JOIN properties p ON p.id = k.property_id
+         WHERE k.status = 'active'`
+      )
+      .all() as Array<Record<string, unknown>>,
+    Audit_Log: db
+      .prepare(`SELECT id, created_at, actor_email, action, entity_type, entity_id FROM audit_log ORDER BY id DESC LIMIT 500`)
+      .all() as Array<Record<string, unknown>>,
+  };
+
+  const tabsExported: Record<string, number> = {};
+  for (const [tabName, rows] of Object.entries(tables)) {
+    tabsExported[tabName] = rows.length;
+    fs.writeFileSync(path.join(exportDir, `${tabName}.csv`), toCsv(rows), 'utf8');
+  }
+  fs.writeFileSync(
+    path.join(exportDir, 'manifest.json'),
+    JSON.stringify({ exportedAt: new Date().toISOString(), tabs: tabsExported }, null, 2),
+    'utf8'
+  );
+
+  // Compressed SQLite backup with BOTH 30-file cap AND ssd_limit_mb enforcement
+  const dbPath = resolveDbPath();
+  let backupFile: string | null = null;
+  let prunedBackups = 0;
+
+  if (dbPath !== ':memory:' && fs.existsSync(dbPath)) {
+    const backupDir = path.join(process.cwd(), 'data', 'backups');
+    fs.mkdirSync(backupDir, { recursive: true, mode: 0o700 });
+    db.exec('PRAGMA wal_checkpoint(PASSIVE);');
+    const raw = fs.readFileSync(dbPath);
+    const gz = zlib.gzipSync(raw, { level: 6 });
+    backupFile = path.join(backupDir, `str-unified-${stamp}.sqlite.gz`);
+    fs.writeFileSync(backupFile, gz, { mode: 0o600 });
+
+    const files = fs
+      .readdirSync(backupDir)
+      .filter((f) => f.endsWith('.sqlite.gz'))
+      .sort()
+      .reverse();
+
+    // 1. Prune beyond 30 backups
+    for (const stale of files.slice(30)) {
+      fs.unlinkSync(path.join(backupDir, stale));
+      prunedBackups++;
+    }
+
+    // 2. Enforce ssd_limit_mb by pruning oldest backups (always keeping newest 3)
+    const remaining = fs
+      .readdirSync(backupDir)
+      .filter((f) => f.endsWith('.sqlite.gz'))
+      .sort()
+      .reverse();
+    while (remaining.length > 3) {
+      const status = getSystemDiskStatus(db, settings.disk_alert_gb);
+      if (status.totalAppMb <= settings.ssd_limit_mb) break;
+      const oldest = remaining.pop();
+      if (oldest) {
+        fs.unlinkSync(path.join(backupDir, oldest));
+        prunedBackups++;
+      }
+    }
+  }
+
+  globalForMirror.__strLastMirrorAt = new Date().toISOString();
+  return { exportDir, tabsExported, backupFile, prunedBackups };
+}
+
+/**
+ * Debounced instant background mirror push (coalesces rapid edits into 1 push every ~4s
+ * so local UI clicks remain <50ms while Mirror CSVs stay immediately up to date).
+ */
+export function scheduleInstantMirrorUpdate(db: DatabaseSync): void {
+  if (process.env.NODE_ENV === 'test' || process.env.STR_DB_PATH?.includes('str-unified-test-')) return;
+  const settings = readSettings(db);
+  if (!settings.sheet_mirror_enabled || !settings.sheet_mirror_instant) return;
+  if (globalForMirror.__strMirrorTimer) clearTimeout(globalForMirror.__strMirrorTimer);
+  globalForMirror.__strMirrorTimer = setTimeout(() => {
+    globalForMirror.__strMirrorTimer = null;
+    if (globalForMirror.__strMirrorRunning) return;
+    globalForMirror.__strMirrorRunning = true;
+    try {
+      runReadOnlyMirrorAndBackup(db);
+      // Optionally push to live Google Sheet if `gsheets` CLI is available on PATH
+      if (settings.sheet_mirror_spreadsheet_id) {
+        const scriptPath = path.join(process.cwd(), 'scripts', 'build-mirror-batch.ts');
+        if (fs.existsSync(scriptPath)) {
+          const child = spawn(
+            'sh',
+            [
+              '-c',
+              `npx tsx scripts/build-mirror-batch.ts && command -v gsheets >/dev/null 2>&1 && gsheets mutate batch ${settings.sheet_mirror_spreadsheet_id} -f data/exports/mirror-batch.json`,
+            ],
+            { cwd: process.cwd(), stdio: 'ignore' }
+          );
+          child.unref();
+        }
+      }
+    } catch {
+      // mirror failure must never interrupt operator work
+    } finally {
+      globalForMirror.__strMirrorRunning = false;
+    }
+  }, 4000);
+}

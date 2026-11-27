@@ -1,0 +1,170 @@
+@import "tailwindcss";
+
+:root {
+  --bg: #f5f5f7;
+  --surface: #ffffff;
+  --surface-2: #f0f0f3;
+  --surface-hover: #eaecef;
+  --border: rgba(0, 0, 0, 0.09);
+  --border-strong: rgba(0, 0, 0, 0.16);
+  --text: #1d1d1f;
+  --text-secondary: #6e6e73;
+  --accent: #0071e3;
+  --accent-hover: #0077ed;
+  --accent-soft: rgba(0, 113, 227, 0.11);
+  --danger: #d70015;
+  --danger-soft: rgba(215, 0, 21, 0.1);
+  --warn: #b25000;
+  --warn-soft: rgba(255, 149, 0, 0.14);
+  --ok: #1b7f3b;
+  --ok-soft: rgba(52, 199, 89, 0.14);
+  --bubble-guest: #e9e9eb;
+  --bubble-host: #146c36;
+  --bubble-host-text: #ffffff;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+}
+
+:root[data-theme="dark"] {
+  --bg: #000000;
+  --surface: #141416;
+  --surface-2: #1c1c1f;
+  --surface-hover: #252529;
+  --border: rgba(255, 255, 255, 0.1);
+  --border-strong: rgba(255, 255, 255, 0.18);
+  --text: #f5f5f7;
+  --text-secondary: #98989d;
+  --accent: #0a84ff;
+  --accent-hover: #3399ff;
+  --accent-soft: rgba(10, 132, 255, 0.18);
+  --danger: #ff6961;
+  --danger-soft: rgba(255, 69, 58, 0.18);
+  --warn: #ffb340;
+  --warn-soft: rgba(255, 159, 10, 0.18);
+  --ok: #30d158;
+  --ok-soft: rgba(48, 209, 88, 0.18);
+  --bubble-guest: #262629;
+  --bubble-host: #166534;
+  --bubble-host-text: #ffffff;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #000000;
+    --surface: #141416;
+    --surface-2: #1c1c1f;
+    --surface-hover: #252529;
+    --border: rgba(255, 255, 255, 0.1);
+    --border-strong: rgba(255, 255, 255, 0.18);
+    --text: #f5f5f7;
+    --text-secondary: #98989d;
+    --accent: #0a84ff;
+    --accent-hover: #3399ff;
+    --accent-soft: rgba(10, 132, 255, 0.18);
+    --danger: #ff6961;
+    --danger-soft: rgba(255, 69, 58, 0.18);
+    --warn: #ffb340;
+    --warn-soft: rgba(255, 159, 10, 0.18);
+    --ok: #30d158;
+    --ok-soft: rgba(48, 209, 88, 0.18);
+    --bubble-guest: #262629;
+    --bubble-host: #166534;
+    --bubble-host-text: #ffffff;
+  }
+}
+
+html {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Segoe UI", sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+html[data-size="s"] { font-size: 16px; }
+html[data-size="m"] { font-size: 17px; }
+html[data-size="l"] { font-size: 18.5px; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  min-height: 100dvh;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+@layer components {
+  .apple-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+  }
+
+  .apple-input {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    color: var(--text);
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  }
+
+  .apple-input:focus {
+    outline: none;
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+  }
+
+  .apple-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    border-radius: var(--radius-sm);
+    font-weight: 500;
+    min-height: 36px;
+    padding: 0 12px;
+    cursor: pointer;
+    transition: background-color 0.12s ease, opacity 0.12s ease;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--text);
+  }
+
+  .apple-btn:hover:not(:disabled) {
+    background: var(--surface-hover);
+  }
+
+  .apple-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .apple-btn-primary {
+    background: var(--accent);
+    color: #ffffff;
+    border-color: transparent;
+  }
+
+  .apple-btn-primary:hover:not(:disabled) {
+    background: var(--accent-hover);
+  }
+
+  .apple-btn-danger {
+    background: var(--danger-soft);
+    color: var(--danger);
+    border-color: transparent;
+  }
+}
+
+@media (max-width: 768px) {
+  .apple-btn,
+  .apple-input,
+  select {
+    min-height: 44px;
+    font-size: 16px;
+  }
+}

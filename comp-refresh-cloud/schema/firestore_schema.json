@@ -1,0 +1,116 @@
+{
+  "database": "Google Cloud Firestore (Native Mode, asia-northeast1 Tokyo) / Local SQLite WAL parity",
+  "collections": {
+    "checkpoints/{source_id}__{availability_identity}__{arrival_date}__{conditions_hash}": {
+      "description": "Durable per-date checkpoint preventing overlap and duplicate writes",
+      "fields": {
+        "source_id": "string (rakuten_api | licensed_feed | manual_intake | authorized_browser)",
+        "price_identity": "string (RQ_Comp identity; parent for Nordic/Obligard)",
+        "availability_identity": "string (Comp_Avail & Heatmap canonical child/room ID)",
+        "group_unit": "string (e.g. TOKINOMA, LAVENDER, LARC201, PIER6-101)",
+        "arrival_date": "string YYYY-MM-DD (JST)",
+        "conditions_hash": "string sha256[:16] of (price_id, avail_id, adults, children, currency, hotel_exact)",
+        "state": "enum (pending | in_flight | write_pending_reconcile | verified | skipped_blocked | failed)",
+        "lease_owner": "string|null (Cloud Run execution ID)",
+        "lease_expires_at": "timestamp_iso_jst|null",
+        "attempts": "integer",
+        "last_observation_id": "string|null",
+        "last_observed_at_jst": "timestamp_iso_jst|null",
+        "last_verified_at_jst": "timestamp_iso_jst|null",
+        "last_rq_cell": "string|null (e.g. RQ_Comp!H5 — informational only, always re-resolved live)",
+        "last_comp_avail_row": "integer|null",
+        "last_error": "string|null"
+      }
+    },
+    "observation_history/{observation_id}": {
+      "description": "Append-only immutable ledger outside the rolling 365-day Sheets grid",
+      "fields": {
+        "observation_id": "string UUID",
+        "run_id": "string",
+        "source_id": "string",
+        "source_ref": "string",
+        "group_unit": "string",
+        "slot": "integer",
+        "competitor_name": "string",
+        "price_identity": "string",
+        "availability_identity": "string",
+        "arrival_date": "string YYYY-MM-DD (JST)",
+        "checkout_date": "string|null YYYY-MM-DD (JST)",
+        "nights": "integer|null (1 where permitted, else shortest eligible stay)",
+        "quoted_adults": "integer (from group target, NEVER inferred from comp rate base)",
+        "quoted_children": "integer",
+        "currency": "string (JPY)",
+        "availability_status": "enum (A | X | CI | U)",
+        "price_reliability": "enum (verified | unreliable | not_applicable)",
+        "gross_stay_total_jpy": "integer|null",
+        "mandatory_charges_jpy": "integer|null",
+        "cleaning_component_jpy": "integer|null",
+        "cleaning_source": "enum (observed | configured | none)",
+        "raw_nightly_jpy": "integer|null (written to RQ_Comp; unnormalized for guest diff)",
+        "expected_calendar_jpy": "integer|null (after Calendar applies guest diff once)",
+        "rq_cell_value": "string|integer",
+        "rq_cell_ref": "string",
+        "comp_avail_row": "integer",
+        "observed_at_jst": "timestamp_iso_jst",
+        "recorded_at_jst": "timestamp_iso_jst",
+        "rate_restrictions": "string",
+        "cancellation_terms": "string",
+        "evidence_hash": "string sha256",
+        "warnings": "array<string>",
+        "rejected_reason": "string"
+      }
+    },
+    "day_lookup/{group_unit}__{arrival_date}": {
+      "description": "Materialized per-group, per-date index updated on verified writes for O(1) 365-day lookups",
+      "fields": {
+        "group_unit": "string",
+        "arrival_date": "string YYYY-MM-DD (JST)",
+        "best_verified_rate_jpy": "integer|null",
+        "competitor_median_jpy": "integer|null",
+        "shortest_eligible_stay_nights": "integer|null",
+        "comparable_sample_size": "integer",
+        "availability_counts": "map {A, X, CI, U, MISSING}",
+        "unavailability_proxy": "float|null (X/(A+X), NOT booked occupancy)",
+        "per_competitor": "map<availability_identity, latest_summary>",
+        "updated_at_jst": "timestamp_iso_jst"
+      }
+    },
+    "source_circuit_breakers/{source_id}": {
+      "description": "Tracks ACTIVE / BACKOFF / BLOCKED per source without ever bypassing blocks",
+      "fields": {
+        "state": "enum (ACTIVE | BACKOFF | BLOCKED)",
+        "block_reason": "enum|null (CAPTCHA | ACCESS_DENIED | AUTH_EXPIRED | PERSISTENT_BLOCK)",
+        "consecutive_failures": "integer",
+        "retry_after_jst": "timestamp_iso_jst|null",
+        "tripped_at_jst": "timestamp_iso_jst|null",
+        "recovered_at_jst": "timestamp_iso_jst|null"
+      }
+    },
+    "competitor_registry/{competitor_id}": {
+      "description": "Active, shadow_candidate, and retired units with distinct immutable IDs (history never merged)",
+      "fields": {
+        "group_unit": "string",
+        "role": "enum (active | shadow_candidate | retired)",
+        "replaces_id": "string|null",
+        "effective_from_jst": "timestamp_iso_jst|null",
+        "retired_at_jst": "timestamp_iso_jst|null",
+        "retire_reason": "string|null",
+        "relevance_score": "float (0..100)",
+        "score_breakdown": "map<8 weighted criteria>",
+        "approved_pool": "boolean"
+      }
+    },
+    "alert_events/{alert_key}": {
+      "description": "Grouped alerts firing once on open and once on recovery",
+      "fields": {
+        "severity": "enum (CRITICAL | ACTION_REQUIRED | COVERAGE_DEGRADED)",
+        "state": "enum (OPEN | RECOVERED)",
+        "occurrence_count": "integer",
+        "first_seen_jst": "timestamp_iso_jst",
+        "last_seen_jst": "timestamp_iso_jst",
+        "recovered_at_jst": "timestamp_iso_jst|null",
+        "message": "string"
+      }
+    }
+  }
+}

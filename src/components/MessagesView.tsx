@@ -1,0 +1,1339 @@
+'use client';
+
+import {
+  ArrowLeft,
+  PanelRight,
+  RefreshCw,
+  Search,
+  Send,
+  Sparkles,
+  X,
+} from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { t } from '@/lib/i18n';
+import {
+  CLEAN_VALUES,
+  TEMPLATE_KEYS,
+  type CleanStatus,
+  type MessageLang,
+  type MessageRecord,
+  type ReservationStageRecord,
+  type ReservationSummary,
+  type SendMode,
+  type StageKey,
+  type StageState,
+  type UiLang,
+  type UserSessionInfo,
+} from '@/lib/types';
+
+const BUILD_VERSION = 'V1.5';
+const STAGE_DROPDOWN_STATES: StageState[] = ['N_Send', 'Draft', 'Queued', 'Hold', 'Skip', 'Y_Sent'];
+
+interface EvaluatedStageItem extends ReservationStageRecord {
+  template_key: string;
+  scheduled_at: string | null;
+  visible: boolean;
+  urgency: 'red' | 'amber' | 'normal';
+}
+
+interface ReservationDetailPayload {
+  reservation: ReservationSummary & {
+    checkin_time: string;
+    checkout_time: string;
+    phone: string | null;
+    email: string | null;
+    country: string | null;
+    subtotal: number | null;
+    cleaning_fee: number | null;
+    commission: number | null;
+    mgmt_fee: number | null;
+    margin: number | null;
+    act_clean?: number | null;
+    act_ttl?: number | null;
+    received_at?: string | null;
+    modified_at?: string | null;
+  };
+  stages: EvaluatedStageItem[];
+  messages: MessageRecord[];
+  activeDraft?: { body: string; template_key: string | null } | null;
+}
+
+function formatShortRange(checkin: string, checkout: string): string {
+  const ci = checkin.slice(5).replace('-', '/');
+  const co = checkout.slice(5).replace('-', '/');
+  return `${ci}-${co}`;
+}
+
+function formatYyMmDdRange(checkin: string, checkout: string): string {
+  const fmt = (s: string) => s.slice(2, 10).replace(/-/g, '/');
+  return `${fmt(checkin)}-${fmt(checkout)}`;
+}
+
+/** Replaces raw OTA image links/HTML tags with clean "Image. Refer to OTA" text. */
+function formatMessageBody(raw: string): string {
+  if (!raw) return '';
+  let text = raw
+    .replace(/<a\b[^>]*href=["'][^"']*(?:muscache\.com\/im\/|pictures-signed|MessageTemplate|\.(?:jpe?g|png|gif|webp))[^"']*["'][^>]*>[\s\S]*?<\/a>/gi, 'Image. Refer to OTA')
+    .replace(/<img\b[^>]*>/gi, 'Image. Refer to OTA')
+    .replace(/https?:\/\/\S*(?:muscache\.com\/im\/|pictures-signed|\.(?:jpe?g|png|gif|webp))\S*/gi, 'Image. Refer to OTA');
+  text = text.replace(/(?:Image\. Refer to OTA\s*){2,}/g, 'Image. Refer to OTA\n').trim();
+  return text;
+}
+
+export function MessagesView({
+  user,
+  lang,
+  sseTick,
+  readOnly = true,
+}: {
+  user: UserSessionInfo;
+  lang: UiLang;
+  sendMode: SendMode;
+  sseTick: number;
+  readOnly?: boolean;
+}) {
+  const [items, setItems] = useState<ReservationSummary[]>([]);
+  const [search, setSearch] = useState('');
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [mobileShowThread, setMobileShowThread] = useState(false);
+  const [canFitThreePanes, setCanFitThreePanes] = useState(true);
+  const [showReservationPane, setShowReservationPane] = useState(false);
+  const [composeHeight, setComposeHeight] = useState(215);
+  const [stagesHeight, setStagesHeight] = useState(220);
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const rowRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
+
+  // Keep all 3 panes open down to 900px (270px Left + 355px Middle + 275px Right -> clean margin on all 4 buttons in 1 row);
+  // below 900px, switch automatically to Left + Middle pane only (Reservation opens as overlay drawer on demand).
+  useEffect(() => {
+    const syncLayout = () => {
+      const wide = window.innerWidth >= 900;
+      setCanFitThreePanes(wide);
+      setShowReservationPane(wide);
+    };
+    syncLayout();
+    window.addEventListener('resize', syncLayout);
+    return () => window.removeEventListener('resize', syncLayout);
+  }, []);
+
+  function startVerticalDrag(
+    e: React.PointerEvent,
+    startHeight: number,
+    minH: number,
+    maxH: number,
+    setter: (h: number) => void
+  ) {
+    e.preventDefault();
+    const startY = e.clientY;
+    const onMove = (ev: PointerEvent) => {
+      const delta = startY - ev.clientY; // dragging up expands bottom box
+      setter(Math.max(minH, Math.min(maxH, Math.round(startHeight + delta))));
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  }
+
+  const [selectedTemplate, setSelectedTemplate] = useState('');
+  const [composeBody, setComposeBody] = useState('');
+  const [draftingAi, setDraftingAi] = useState(false);
+  const [savingDraft, setSavingDraft] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [confirmSendOpen, setConfirmSendOpen] = useState(false);
+  const sendIntentKeyRef = useRef<string | null>(null);
+  const [propertyFaqs, setPropertyFaqs] = useState<Array<{ faq_key: string; title: string; needs_review: number }>>([]);
+
+  // Inline editable right-panel fields (preloaded from DB)
+  const [editFirst, setEditFirst] = useState('');
+  const [editLast, setEditLast] = useState('');
+  const [editActTtl, setEditActTtl] = useState('');
+  const [editPhone, setEditPhone] = useState('');
+  const [editEmail, setEditEmail] = useState('');
+
+  const [syncing, setSyncing] = useState(false);
+  const [brief, setBrief] = useState<{ text: string; isError: boolean } | null>(null);
+  const briefTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const detailCacheRef = useRef<Map<number, ReservationDetailPayload>>(new Map());
+  const [detail, setDetail] = useState<ReservationDetailPayload | null>(null);
+
+  const showBrief = useCallback((text: string, isError = false) => {
+    if (briefTimerRef.current) clearTimeout(briefTimerRef.current);
+    setBrief({ text, isError });
+    briefTimerRef.current = setTimeout(() => setBrief(null), isError ? 10000 : 5000);
+  }, []);
+
+  const syncEditFieldsFromDetail = useCallback((payload: ReservationDetailPayload) => {
+    const r = payload.reservation;
+    const total = Math.max(1, (r.adults || 0) + (r.children || 0) + (r.infants || 0));
+    const effectiveAct = r.act_ttl && r.act_ttl > 0 ? r.act_ttl : total;
+    setEditFirst(r.guest_first || '');
+    setEditLast(r.guest_last || '');
+    setEditActTtl(String(effectiveAct));
+    setEditPhone(r.phone || '');
+    setEditEmail(r.email || '');
+  }, []);
+
+  useEffect(() => {
+    try {
+      const savedSel = sessionStorage.getItem(`str_selected_${user.id}`);
+      if (savedSel) setSelectedId(Number(savedSel));
+    } catch {
+      // ignore
+    }
+  }, [user.id]);
+
+  const loadList = useCallback(async () => {
+    try {
+      const res = await fetch('/api/reservations');
+      if (!res.ok) return;
+      const data = (await res.json()) as { items: ReservationSummary[] };
+      setItems(data.items);
+      if (data.items.length > 0) {
+        setSelectedId((prev) => (prev && data.items.some((i) => i.id === prev) ? prev : data.items[0].id));
+      }
+    } catch {
+      // keep cached list
+    }
+  }, []);
+
+  const loadDetail = useCallback(
+    async (id: number, background = false) => {
+      const cached = detailCacheRef.current.get(id);
+      if (cached && !background) {
+        setDetail(cached);
+        syncEditFieldsFromDetail(cached);
+      }
+
+      try {
+        const res = await fetch(`/api/reservations/${id}`);
+        if (!res.ok) return;
+        const fresh = (await res.json()) as ReservationDetailPayload;
+        detailCacheRef.current.set(id, fresh);
+        setDetail((cur) => (cur && cur.reservation.id !== id && background ? cur : fresh));
+        if (!background) {
+          syncEditFieldsFromDetail(fresh);
+        }
+      } catch {
+        // retain cache
+      }
+    },
+    [syncEditFieldsFromDetail]
+  );
+
+  useEffect(() => {
+    loadList();
+  }, [loadList, sseTick]);
+
+  useEffect(() => {
+    if (!selectedId) return;
+    try {
+      sessionStorage.setItem(`str_selected_${user.id}`, String(selectedId));
+    } catch {
+      // ignore
+    }
+    loadDetail(selectedId, false);
+  }, [selectedId, loadDetail, user.id]);
+
+  // Silent preload for top 8 conversations
+  useEffect(() => {
+    for (const item of items.slice(0, 8)) {
+      if (!detailCacheRef.current.has(item.id)) {
+        fetch(`/api/reservations/${item.id}`)
+          .then((r) => (r.ok ? r.json() : null))
+          .then((d: ReservationDetailPayload | null) => {
+            if (d) detailCacheRef.current.set(item.id, d);
+          })
+          .catch(() => {});
+      }
+    }
+  }, [items]);
+
+  // Auto-scroll message thread to the latest (bottom) message whenever selection or messages change
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' });
+  }, [detail?.reservation?.id, detail?.messages?.length]);
+
+  // Load per-property FAQ titles whenever active property changes
+  useEffect(() => {
+    const propId = detail?.reservation?.property_id;
+    if (!propId) return;
+    fetch(`/api/faqs?propertyId=${propId}&language=en`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { faqs?: Array<{ faq_key: string; title: string; needs_review: number }> } | null) => {
+        if (data?.faqs) setPropertyFaqs(data.faqs);
+      })
+      .catch(() => {});
+  }, [detail?.reservation?.property_id, sseTick]);
+
+  async function handleSelectFaq(faqKey: string) {
+    if (!faqKey || !detail?.reservation) return;
+    try {
+      const res = await fetch(
+        `/api/faqs?reservationId=${detail.reservation.id}&faqKey=${encodeURIComponent(faqKey)}&language=${encodeURIComponent(detail.reservation.guest_lang)}`
+      );
+      if (!res.ok) {
+        showBrief('FAQ not found for this property', true);
+        return;
+      }
+      const data = (await res.json()) as {
+        rendered: string;
+        unresolved: string[];
+        title: string;
+        needsReview: boolean;
+      };
+      setComposeBody(data.rendered);
+      if (data.unresolved.length) {
+        showBrief(`Loaded FAQ (${data.title}) — check missing: ${data.unresolved.join(', ')}`, true);
+      } else if (data.needsReview) {
+        showBrief(`Loaded FAQ (${data.title}) — marked Needs Review in KB`);
+      } else {
+        showBrief(`Loaded FAQ: ${data.title}`);
+      }
+    } catch {
+      showBrief('Failed to load FAQ', true);
+    }
+  }
+
+  const filteredGroups = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const list = q
+      ? items.filter((item) =>
+          `${item.guest_first} ${item.guest_last} ${item.property_code} ${item.property_name_en} ${item.property_name_ja} ${item.reservation_no}`
+            .toLowerCase()
+            .includes(q)
+        )
+      : items;
+
+    const groups: Array<{ key: ReservationSummary['urgency_group']; label: string; rows: ReservationSummary[] }> = [
+      { key: 'action', label: t(lang, 'groupAction'), rows: [] },
+      { key: 'staying', label: t(lang, 'groupStaying'), rows: [] },
+      { key: 'upcoming', label: t(lang, 'groupUpcoming'), rows: [] },
+      { key: 'enquiry', label: t(lang, 'groupEnquiry'), rows: [] },
+      { key: 'checked_out', label: t(lang, 'groupCheckedOut'), rows: [] },
+    ];
+    const map = new Map(groups.map((g) => [g.key, g.rows]));
+    for (const item of list) map.get(item.urgency_group)?.push(item);
+    return groups.filter((g) => g.rows.length > 0);
+  }, [items, search, lang]);
+
+  const flatVisibleItems = useMemo(() => filteredGroups.flatMap((g) => g.rows), [filteredGroups]);
+
+  // ArrowUp / ArrowDown navigation through left pane conversations
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (!flatVisibleItems.length) return;
+      e.preventDefault();
+      const idx = flatVisibleItems.findIndex((i) => i.id === selectedId);
+      const nextIdx =
+        e.key === 'ArrowDown'
+          ? idx < 0
+            ? 0
+            : Math.min(flatVisibleItems.length - 1, idx + 1)
+          : idx <= 0
+            ? 0
+            : idx - 1;
+      const nextItem = flatVisibleItems[nextIdx];
+      if (nextItem && nextItem.id !== selectedId) {
+        setSelectedId(nextItem.id);
+        rowRefs.current.get(nextItem.id)?.scrollIntoView({ block: 'nearest' });
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [flatVisibleItems, selectedId]);
+
+  async function handleSync() {
+    setSyncing(true);
+    showBrief(t(lang, 'syncing'));
+    try {
+      const res = await fetch('/api/sync', { method: 'POST' });
+      const data = (await res.json()) as { summary?: { detail: string }; error?: string };
+      if (!res.ok) {
+        showBrief(data.error || 'Sync failed', true);
+      } else {
+        await loadList();
+        if (selectedId) await loadDetail(selectedId, true);
+        showBrief(data.summary?.detail || 'Sync completed');
+      }
+    } catch {
+      showBrief('Sync failed', true);
+    } finally {
+      setSyncing(false);
+    }
+  }
+
+  async function loadTemplateIntoCompose(templateKey: string, languageOverride?: MessageLang) {
+    if (!selectedId || !templateKey) return;
+    const useLang = (languageOverride || detail?.reservation.guest_lang || 'en') as MessageLang;
+    const res = await fetch(`/api/reservations/${selectedId}/render-template`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ templateKey, language: useLang }),
+    });
+    if (!res.ok) {
+      showBrief('Template unavailable', true);
+      return;
+    }
+    const data = (await res.json()) as { rendered: string };
+    setSelectedTemplate(templateKey);
+    setComposeBody(data.rendered);
+    showBrief(`${templateKey.replace('_', ' ')} loaded`);
+  }
+
+  async function patchReservation(patch: Record<string, unknown>, okMsg: string, reloadTemplateLang?: MessageLang) {
+    if (!selectedId) return;
+    try {
+      const res = await fetch(`/api/reservations/${selectedId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+      if (!res.ok) {
+        showBrief('Update failed', true);
+        return;
+      }
+      const fresh = (await res.json()) as ReservationDetailPayload & { reRenderedDrafts?: number };
+      detailCacheRef.current.set(selectedId, fresh);
+      setDetail(fresh);
+      syncEditFieldsFromDetail(fresh);
+      await loadList();
+
+      if (
+        selectedTemplate &&
+        !['Saved', 'AI_Draft'].includes(selectedTemplate) &&
+        (patch.guestFirst !== undefined ||
+          patch.guestLast !== undefined ||
+          patch.guestLang !== undefined ||
+          patch.actTtl !== undefined)
+      ) {
+        await loadTemplateIntoCompose(
+          selectedTemplate,
+          reloadTemplateLang || (fresh.reservation.guest_lang as MessageLang)
+        );
+      }
+
+      const suffix = fresh.reRenderedDrafts ? ` (${fresh.reRenderedDrafts} staged draft updated)` : '';
+      showBrief(`${okMsg}${suffix}`);
+    } catch {
+      showBrief('Update failed', true);
+    }
+  }
+
+  async function handleAiDraft() {
+    if (!selectedId || draftingAi) return;
+    setDraftingAi(true);
+    showBrief('Drafting with AI…');
+    try {
+      const res = await fetch(`/api/reservations/${selectedId}/ai-draft`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          language: detail?.reservation.guest_lang || 'en',
+          instruction: composeBody.trim().startsWith('/') ? composeBody.trim().slice(1) : undefined,
+        }),
+      });
+      const data = (await res.json()) as { draft?: string; usedKbIds?: number[]; warning?: string; error?: string };
+      if (!res.ok || !data.draft) {
+        showBrief(data.error || 'AI draft failed', true);
+        return;
+      }
+      setComposeBody(data.draft);
+      showBrief(data.warning || `AI draft ready (${data.usedKbIds?.length || 0} KB facts)`);
+    } catch {
+      showBrief('AI draft failed', true);
+    } finally {
+      setDraftingAi(false);
+    }
+  }
+
+  async function handleSaveDraft() {
+    if (!selectedId || !composeBody.trim()) return;
+    setSavingDraft(true);
+    try {
+      const res = await fetch(`/api/reservations/${selectedId}/draft`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          templateKey: selectedTemplate || null,
+          origin: 'manual',
+          language: (detail?.reservation.guest_lang || 'en') as MessageLang,
+          body: composeBody,
+        }),
+      });
+      if (!res.ok) {
+        showBrief('Save failed', true);
+        return;
+      }
+      showBrief('Draft saved');
+    } finally {
+      setSavingDraft(false);
+    }
+  }
+
+  async function handleConfirmSend() {
+    if (!selectedId || !composeBody.trim() || readOnly || sending) return;
+    setConfirmSendOpen(false);
+    setSending(true);
+    const key = sendIntentKeyRef.current || `${selectedId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    sendIntentKeyRef.current = key;
+    try {
+      const res = await fetch(`/api/reservations/${selectedId}/send`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          body: composeBody,
+          language: (detail?.reservation.guest_lang || 'en') as MessageLang,
+          templateKey: selectedTemplate && selectedTemplate !== 'Saved' && selectedTemplate !== 'AI_Draft' ? selectedTemplate : null,
+          origin: selectedTemplate === 'AI_Draft' ? 'ai_draft' : selectedTemplate ? 'template' : 'manual',
+          idempotencyKey: key,
+        }),
+      });
+      const data = (await res.json()) as {
+        job?: { status?: string; error_message?: string | null; summary?: string | null };
+        error?: string;
+      };
+      if (!res.ok) {
+        sendIntentKeyRef.current = null;
+        showBrief(data.error || 'Send failed', true);
+        return;
+      }
+      if (data.job?.status === 'completed') {
+        sendIntentKeyRef.current = null;
+        setComposeBody('');
+        showBrief('Sent to guest');
+        await Promise.all([loadList(), loadDetail(selectedId, true)]);
+      } else if (data.job?.status === 'check') {
+        sendIntentKeyRef.current = null;
+        showBrief(data.job.error_message || 'Uncertain delivery — verify before retrying', true);
+        await loadDetail(selectedId, true);
+      } else {
+        sendIntentKeyRef.current = null;
+        showBrief(data.job?.error_message || 'Send failed', true);
+      }
+    } catch {
+      sendIntentKeyRef.current = null;
+      showBrief('Send failed — verify thread before retrying', true);
+    } finally {
+      setSending(false);
+    }
+  }
+
+  async function handleComposeAction(action: string) {
+    if (!action || !selectedId) return;
+    if (action === 'clear') {
+      setComposeBody('');
+      showBrief('Cleared');
+      return;
+    }
+    if (action === 'load') {
+      if (selectedTemplate === 'Saved') {
+        if (detail?.activeDraft?.body) {
+          setComposeBody(detail.activeDraft.body);
+          showBrief('Saved draft loaded');
+        } else {
+          showBrief('No saved draft found', true);
+        }
+        return;
+      }
+      if (!selectedTemplate || selectedTemplate === 'AI_Draft') {
+        showBrief('Choose a template first', true);
+        return;
+      }
+      await loadTemplateIntoCompose(selectedTemplate);
+      return;
+    }
+    if (action === 'retire') {
+      await patchReservation({ retireEnquiry: true }, 'Enquiry retired');
+      setSelectedId(null);
+      setDetail(null);
+    }
+  }
+
+  const activeRes = detail?.reservation;
+  const activeSummary = items.find((i) => i.id === selectedId);
+  const totalGuests = activeRes
+    ? Math.max(1, (activeRes.adults || 0) + (activeRes.children || 0) + (activeRes.infants || 0))
+    : 0;
+
+  return (
+    <div className="flex-1 min-h-0 flex overflow-hidden relative">
+      {confirmSendOpen && activeRes && (
+        <div
+          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setConfirmSendOpen(false)}
+        >
+          <div
+            className="w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl bg-[var(--surface)] border border-[var(--border-strong)] p-5 space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="w-10 h-1 rounded-full bg-[var(--border-strong)] mx-auto sm:hidden" />
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h3 className="text-[17px] font-bold">Send to guest?</h3>
+                <p className="text-[12.5px] text-[var(--text-secondary)] truncate">
+                  {`${activeRes.guest_first || ''} ${activeRes.guest_last || ''}`.trim()} · {activeRes.property_name_en}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setConfirmSendOpen(false)}
+                className="w-8 h-8 rounded-full bg-[var(--surface-2)] flex items-center justify-center cursor-pointer"
+                aria-label="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="rounded-2xl bg-[var(--surface-2)]/70 p-3.5 max-h-48 overflow-y-auto text-[13px] whitespace-pre-wrap leading-relaxed">
+              {composeBody}
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setConfirmSendOpen(false)}
+                className="apple-btn h-10 rounded-xl text-[13.5px] font-semibold"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={sending}
+                onClick={() => void handleConfirmSend()}
+                className="apple-btn apple-btn-primary h-10 rounded-xl text-[13.5px] font-semibold"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>Send Now</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* LEFT PANE: Single-row top bar (Sync | Version | Search) + Grouped List */}
+      <section
+        className={`${
+          mobileShowThread ? 'hidden md:flex' : 'flex'
+        } flex-col w-full md:w-[270px] xl:w-[320px] shrink-0 border-r min-h-0`}
+        style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
+      >
+        <div
+          className="px-2.5 py-2 border-b flex items-center gap-2 shrink-0"
+          style={{ borderColor: 'var(--border)' }}
+        >
+          <button
+            type="button"
+            onClick={handleSync}
+            disabled={syncing}
+            className="apple-btn text-xs h-8 px-2.5 shrink-0"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+            {t(lang, 'syncButton')}
+          </button>
+
+          <span
+            className="text-[13px] font-medium tabular-nums shrink-0"
+            style={{ color: 'var(--text-secondary)' }}
+          >
+            {BUILD_VERSION}
+          </span>
+
+          <div className="relative flex-1 min-w-0">
+            <Search
+              className="w-3.5 h-3.5 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none"
+              style={{ color: 'var(--text-secondary)' }}
+            />
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search"
+              aria-label={t(lang, 'searchPlaceholder')}
+              className="apple-input w-full h-8 pl-7 pr-6 text-xs"
+            />
+            {search && (
+              <button
+                type="button"
+                onClick={() => setSearch('')}
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 cursor-pointer"
+                style={{ color: 'var(--text-secondary)' }}
+                aria-label="Clear search"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="flex-1 overflow-y-auto divide-y" style={{ borderColor: 'var(--border)' }}>
+          {filteredGroups.length === 0 ? (
+            <div className="p-6 text-center text-sm" style={{ color: 'var(--text-secondary)' }}>
+              {t(lang, 'noResults')}
+            </div>
+          ) : (
+            filteredGroups.map((group) => (
+              <div key={group.key}>
+                <div
+                  className="px-3 py-1.5 text-[13px] font-semibold uppercase tracking-wider sticky top-0"
+                  style={{ backgroundColor: 'var(--surface-2)', color: 'var(--text-secondary)' }}
+                >
+                  {group.label} · {group.rows.length}
+                </div>
+                {group.rows.map((item) => {
+                  const isSelected = item.id === selectedId;
+                  const unitLabel = lang === 'ja' ? item.property_name_ja : item.property_name_en;
+                  const isWaitingReply = /waiting for reply|reply/i.test(item.urgency_badge);
+                  const isOverdue = /overdue|failed|check/i.test(item.urgency_badge);
+                  const isDue = /due/i.test(item.urgency_badge);
+                  const isAmber = isWaitingReply || isDue;
+                  return (
+                    <button
+                      key={item.id}
+                      ref={(el) => {
+                        if (el) rowRefs.current.set(item.id, el);
+                        else rowRefs.current.delete(item.id);
+                      }}
+                      type="button"
+                      onClick={() => {
+                        setSelectedId(item.id);
+                        setMobileShowThread(true);
+                      }}
+                      className={`w-full text-left px-3 py-2.5 border-b cursor-pointer transition-colors ${
+                        isWaitingReply ? 'border-l-[3px] border-l-amber-400' : ''
+                      }`}
+                      style={{
+                        borderBottomColor: 'var(--border)',
+                        backgroundColor: isSelected ? 'var(--accent-soft)' : 'transparent',
+                      }}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-medium text-sm truncate">
+                          {item.guest_first} {item.guest_last}
+                        </span>
+                        <span
+                          className="text-[12.5px] font-semibold px-1.5 py-0.5 rounded-md shrink-0"
+                          style={{
+                            backgroundColor: isOverdue
+                              ? 'var(--danger-soft)'
+                              : isAmber
+                                ? 'var(--warn-soft)'
+                                : item.urgency_group === 'staying'
+                                  ? 'var(--ok-soft)'
+                                  : 'var(--surface-2)',
+                            color: isOverdue
+                              ? 'var(--danger)'
+                              : isAmber
+                                ? 'var(--warn)'
+                                : item.urgency_group === 'staying'
+                                  ? 'var(--ok)'
+                                  : 'var(--text-secondary)',
+                          }}
+                        >
+                          {item.urgency_badge}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                        <span className="truncate font-medium">{unitLabel}</span>
+                        <span className="shrink-0 tabular-nums">
+                          {formatShortRange(item.checkin, item.checkout)}
+                        </span>
+                      </div>
+                      {item.last_message_preview && (
+                        <p className="text-xs mt-1 truncate" style={{ color: 'var(--text-secondary)' }}>
+                          {formatMessageBody(item.last_message_preview)}
+                        </p>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            ))
+          )}
+        </div>
+      </section>
+
+      {/* MIDDLE PANE: Single Adaptive Header (1 row on Mac/iPad, 2 rows on phone) + Thread + Compose */}
+      <section
+        className={`${
+          mobileShowThread && !showReservationPane ? 'flex' : mobileShowThread ? 'hidden md:flex' : 'hidden md:flex'
+        } flex-1 flex-col min-w-0 min-h-0`}
+        style={{ backgroundColor: 'var(--bg)' }}
+      >
+        {!activeRes ? (
+          <div className="flex-1 flex items-center justify-center text-sm" style={{ color: 'var(--text-secondary)' }}>
+            {t(lang, 'selectConversation')}
+          </div>
+        ) : (
+          <>
+            <header
+              className="px-3.5 py-2.5 border-b flex items-center justify-between gap-2 shrink-0"
+              style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
+            >
+              <div className="flex items-center gap-2 min-w-0 flex-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileShowThread(false);
+                    setShowReservationPane(false);
+                  }}
+                  className="md:hidden apple-btn px-2 h-8 shrink-0"
+                  aria-label={t(lang, 'back')}
+                >
+                  <ArrowLeft className="w-4 h-4" />
+                </button>
+
+                {/* Strictly 1 row on md+ (Mac/iPad), 2 rows on small phones */}
+                <div className="flex flex-col md:flex-row md:items-center md:gap-1.5 min-w-0 flex-1 overflow-hidden">
+                  <div className="flex items-center gap-1.5 min-w-0 text-sm whitespace-nowrap">
+                    <span className="font-semibold truncate">
+                      {activeRes.guest_first} {activeRes.guest_last}
+                    </span>
+                    <span className="text-xs shrink-0" style={{ color: 'var(--text-secondary)' }}>
+                      · {activeRes.act_ttl ?? totalGuests}g
+                    </span>
+                    {activeSummary && (
+                      <span
+                        className="text-[12.5px] font-semibold px-1.5 py-0.5 rounded shrink-0"
+                        style={{
+                          backgroundColor: /overdue|failed|check/i.test(activeSummary.urgency_badge)
+                            ? 'var(--danger-soft)'
+                            : /waiting for reply|reply|due/i.test(activeSummary.urgency_badge)
+                              ? 'var(--warn-soft)'
+                              : 'var(--surface-2)',
+                          color: /overdue|failed|check/i.test(activeSummary.urgency_badge)
+                            ? 'var(--danger)'
+                            : /waiting for reply|reply|due/i.test(activeSummary.urgency_badge)
+                              ? 'var(--warn)'
+                              : 'var(--text-secondary)',
+                        }}
+                      >
+                        {activeSummary.urgency_badge}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-1.5 text-xs whitespace-nowrap truncate" style={{ color: 'var(--text-secondary)' }}>
+                    <span className="hidden md:inline">·</span>
+                    <span className="truncate font-medium">
+                      {lang === 'ja' ? activeRes.property_name_ja : activeRes.property_name_en}
+                    </span>
+                    <span className="shrink-0 tabular-nums">
+                      · {formatShortRange(activeRes.checkin, activeRes.checkout)}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {!showReservationPane && (
+                <button
+                  type="button"
+                  onClick={() => setShowReservationPane(true)}
+                  className="apple-btn px-2.5 h-8 shrink-0"
+                  aria-label={lang === 'ja' ? '予約詳細を表示' : 'Show reservation'}
+                  title={lang === 'ja' ? '予約詳細を表示' : 'Show reservation'}
+                >
+                  <PanelRight className="w-4 h-4" />
+                </button>
+              )}
+            </header>
+
+            {/* Message Thread (darker green host bubbles; NO JA translation on EN console; OTA images replaced cleanly) */}
+            <div className="flex-1 overflow-y-auto px-4 py-4 space-y-3">
+              {detail.messages.length === 0 ? (
+                <div className="text-center text-xs py-8" style={{ color: 'var(--text-secondary)' }}>
+                  No messages yet.
+                </div>
+              ) : (
+                detail.messages.map((msg) => {
+                  const isHost = msg.direction === 'host';
+                  const displayBody = formatMessageBody(msg.body_original);
+                  const showJa = lang === 'ja' && msg.body_ja && msg.body_ja.trim() !== msg.body_original.trim();
+                  return (
+                    <div key={msg.id} className={`flex flex-col min-w-0 ${isHost ? 'items-end' : 'items-start'}`}>
+                      <div
+                        className="max-w-[82%] min-w-0 rounded-2xl px-3.5 py-2.5 text-sm whitespace-pre-wrap break-words [overflow-wrap:anywhere] overflow-hidden leading-relaxed"
+                        style={{
+                          backgroundColor: isHost ? 'var(--bubble-host)' : 'var(--bubble-guest)',
+                          color: isHost ? 'var(--bubble-host-text)' : 'var(--text)',
+                        }}
+                      >
+                        {displayBody}
+                        {showJa && (
+                          <div
+                            className="mt-2 pt-2 border-t text-xs opacity-90"
+                            style={{ borderColor: isHost ? 'rgba(255,255,255,0.22)' : 'var(--border-strong)' }}
+                          >
+                            <span className="font-semibold mr-1">JA:</span>
+                            {formatMessageBody(msg.body_ja || '')}
+                          </div>
+                        )}
+                      </div>
+                      <span className="text-[13px] mt-1 px-1 tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+                        {isHost ? 'Host' : 'Guest'} ·{' '}
+                        {new Date(msg.sent_at).toLocaleString(lang === 'ja' ? 'ja-JP' : 'en-US', {
+                          month: 'short',
+                          day: 'numeric',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
+                      </span>
+                    </div>
+                  );
+                })
+              )}
+              <div ref={messagesEndRef} />
+            </div>
+
+            {/* Resizable Compose Box Handle */}
+            <div
+              onPointerDown={(e) => startVerticalDrag(e, composeHeight, 145, 440, setComposeHeight)}
+              className="h-2.5 shrink-0 border-t cursor-row-resize flex items-center justify-center select-none touch-none hover:opacity-100 opacity-75"
+              style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
+              title="Drag to expand or shrink message box"
+              aria-label="Resize message box"
+            >
+              <span className="w-10 h-1 rounded-full" style={{ backgroundColor: 'var(--border-strong)' }} />
+            </div>
+
+            {/* Compose Box: Top Bar (Message | Action | FAQ) + Flex Textarea + Bottom Direct Buttons */}
+            <div
+              className="px-3 pb-2.5 pt-1 shrink-0 flex flex-col gap-2"
+              style={{ backgroundColor: 'var(--surface)', height: `${composeHeight}px` }}
+            >
+              <div className="grid grid-cols-3 gap-2 shrink-0">
+                <select
+                  aria-label="Message template"
+                  value={selectedTemplate}
+                  onChange={(e) => setSelectedTemplate(e.target.value)}
+                  className="apple-input text-xs px-2 py-1.5"
+                >
+                  <option value="">Message</option>
+                  {TEMPLATE_KEYS.map((k) => (
+                    <option key={k} value={k}>
+                      {k.replace('_', ' ')}
+                    </option>
+                  ))}
+                  <option value="Saved">Saved</option>
+                  <option value="AI_Draft">AI Draft</option>
+                </select>
+
+                <select
+                  aria-label="Message action"
+                  value=""
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    e.currentTarget.value = '';
+                    handleComposeAction(val);
+                  }}
+                  className="apple-input text-xs px-2 py-1.5"
+                >
+                  <option value="" disabled>
+                    Action
+                  </option>
+                  <option value="load">Load message</option>
+                  <option value="clear">Clear Text</option>
+                  <option value="retire" disabled={activeRes.status !== 'enquiry'}>
+                    Retire Enquiry
+                  </option>
+                </select>
+
+                <select
+                  aria-label="Load FAQ template"
+                  value=""
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    e.currentTarget.value = '';
+                    handleSelectFaq(val);
+                  }}
+                  className="apple-input text-xs px-2 py-1.5"
+                >
+                  <option value="" disabled>
+                    FAQ
+                  </option>
+                  {propertyFaqs.map((f) => (
+                    <option key={f.faq_key} value={f.faq_key}>
+                      {f.needs_review === 1 ? `⚠ ${f.title}` : f.title}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <textarea
+                value={composeBody}
+                onChange={(e) => setComposeBody(e.target.value)}
+                placeholder={
+                  readOnly
+                    ? 'Write a reply, load a stage, or click AI Draft (Safe mode)'
+                    : 'Write a reply, load a stage, or click AI Draft'
+                }
+                className="apple-input w-full flex-1 min-h-[60px] p-2.5 text-sm resize-none leading-relaxed"
+              />
+
+              {/* Strictly 1 row of 4 proportionally balanced buttons filling the row */}
+              <div className="grid grid-cols-[1.25fr_0.9fr_0.85fr_1fr] gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleAiDraft}
+                  disabled={draftingAi}
+                  className="apple-btn w-full min-w-0 !px-1.5 text-xs whitespace-nowrap"
+                >
+                  <Sparkles className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
+                  <span className="truncate">{draftingAi ? 'Draft…' : 'AI Draft'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    patchReservation(
+                      { replyNotRequired: activeRes.reply_not_required !== 1 },
+                      activeRes.reply_not_required === 1 ? 'Reply required restored' : 'Marked Reply not required'
+                    )
+                  }
+                  className="apple-btn w-full min-w-0 !px-1.5 text-xs whitespace-nowrap"
+                  style={
+                    activeRes.reply_not_required === 1
+                      ? { backgroundColor: 'var(--ok-soft)', color: 'var(--ok)', borderColor: 'transparent' }
+                      : undefined
+                  }
+                >
+                  <span className="truncate">{activeRes.reply_not_required === 1 ? 'RNR ✓' : 'RNR'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveDraft}
+                  disabled={savingDraft || !composeBody.trim()}
+                  className="apple-btn w-full min-w-0 !px-1.5 text-xs whitespace-nowrap"
+                >
+                  <span className="truncate">{savingDraft ? 'Saving…' : 'Save'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={readOnly || sending || !composeBody.trim()}
+                  onClick={() => setConfirmSendOpen(true)}
+                  title={readOnly ? 'Turn on Manual in Settings → Safety' : 'Send message to guest'}
+                  className="apple-btn apple-btn-primary w-full min-w-0 !px-1.5 text-xs whitespace-nowrap"
+                >
+                  <Send className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{sending ? 'Sending…' : 'Send'}</span>
+                </button>
+              </div>
+
+              <div
+                className="min-h-[18px] text-xs truncate"
+                role="status"
+                aria-live="polite"
+                style={{ color: brief?.isError ? 'var(--danger)' : 'var(--text)' }}
+              >
+                {brief?.text || ''}
+              </div>
+            </div>
+          </>
+        )}
+      </section>
+
+      {/* RIGHT PANE: Title "Reservation" + exact approved fields + due-only stages + Clean at bottom */}
+      {showReservationPane && activeRes && (() => {
+        const ota = String(activeRes.ota || '').toUpperCase();
+        const otaLabel = ota === 'BKG' ? 'BKG ID' : ota === 'ABB' ? 'ABB ID' : 'OTA ID';
+        const fmtNum = (n: number | null | undefined) =>
+          n === null || n === undefined ? '—' : `¥${Math.round(n).toLocaleString()}`;
+        const rev = activeRes.subtotal ?? activeRes.payout;
+        const cleanCost = activeRes.act_clean ?? activeRes.cleaning_fee;
+        const gmPct =
+          activeRes.margin !== null && activeRes.margin !== undefined && rev && rev > 0
+            ? `${Math.round((activeRes.margin / rev) * 100)}%`
+            : '';
+        const grossMarginText =
+          activeRes.margin === null || activeRes.margin === undefined
+            ? '—'
+            : gmPct
+              ? `${fmtNum(activeRes.margin)} [${gmPct}]`
+              : fmtNum(activeRes.margin);
+
+        const visibleStages = detail.stages.filter((s) => s.visible);
+
+        return (
+          <aside
+            className={
+              canFitThreePanes
+                ? 'flex flex-col w-full md:w-[275px] xl:w-[320px] shrink-0 border-l min-h-0 overflow-hidden'
+                : 'fixed inset-y-0 right-0 z-40 flex flex-col w-full max-w-[340px] border-l shadow-2xl min-h-0 overflow-hidden'
+            }
+            style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
+          >
+            <header
+              className="px-4 py-2.5 border-b flex items-center justify-between shrink-0"
+              style={{ borderColor: 'var(--border)' }}
+            >
+              <strong className="text-sm">{t(lang, 'reservationTitle')}</strong>
+              <button
+                type="button"
+                onClick={() => setShowReservationPane(false)}
+                className="apple-btn px-2 h-8 shrink-0"
+                aria-label="Hide reservation"
+                title="Hide reservation"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </header>
+
+            <div className="flex-1 min-h-0 overflow-y-auto p-3.5">
+              <dl className="grid grid-cols-[96px_1fr] gap-y-2 gap-x-2 text-xs items-center">
+                <dt style={{ color: 'var(--text-secondary)' }}>B24 ID</dt>
+                <dd className="m-0 font-medium tabular-nums">{activeRes.beds24_ref || '—'}</dd>
+
+                <dt style={{ color: 'var(--text-secondary)' }}>{otaLabel}</dt>
+                <dd className="m-0 font-medium break-all tabular-nums">{activeRes.reservation_no || '—'}</dd>
+
+                <dt style={{ color: 'var(--text-secondary)' }}>Received</dt>
+                <dd className="m-0 font-medium tabular-nums">
+                  {(activeRes.received_at || activeRes.modified_at || '').slice(0, 16).replace('T', ' ') || '—'}
+                </dd>
+
+                <dt style={{ color: 'var(--text-secondary)' }}>Property</dt>
+                <dd className="m-0 font-medium">
+                  {lang === 'ja' ? activeRes.property_name_ja : activeRes.property_name_en}
+                </dd>
+
+                <dt style={{ color: 'var(--text-secondary)' }}>In-Out</dt>
+                <dd className="m-0 font-medium tabular-nums">
+                  {formatYyMmDdRange(activeRes.checkin, activeRes.checkout)}
+                </dd>
+
+                <dt style={{ color: 'var(--text-secondary)' }}>Nights / Guests</dt>
+                <dd className="m-0 font-medium tabular-nums flex items-center gap-1">
+                  <span>
+                    {activeRes.nights}N / {totalGuests}G (
+                  </span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={30}
+                    aria-label="Actual guest count"
+                    value={editActTtl}
+                    onChange={(e) => setEditActTtl(e.target.value)}
+                    onBlur={() => {
+                      const n = Number(editActTtl);
+                      if (Number.isInteger(n) && n > 0 && n !== (activeRes.act_ttl ?? totalGuests)) {
+                        patchReservation({ actTtl: n }, `Actual guests set to ${n}`);
+                      }
+                    }}
+                    className="apple-input w-11 px-1 py-0.5 text-xs text-center tabular-nums"
+                  />
+                  <span>)</span>
+                </dd>
+
+                <dt style={{ color: 'var(--text-secondary)' }}>First / Last</dt>
+                <dd className="m-0 flex items-center gap-1">
+                  <input
+                    type="text"
+                    aria-label="First name"
+                    value={editFirst}
+                    onChange={(e) => setEditFirst(e.target.value)}
+                    onBlur={() => {
+                      if (editFirst.trim() !== activeRes.guest_first) {
+                        patchReservation({ guestFirst: editFirst }, 'Guest name updated');
+                      }
+                    }}
+                    placeholder="First"
+                    className="apple-input w-1/2 px-1.5 py-0.5 text-xs"
+                  />
+                  <input
+                    type="text"
+                    aria-label="Last name"
+                    value={editLast}
+                    onChange={(e) => setEditLast(e.target.value)}
+                    onBlur={() => {
+                      if (editLast.trim() !== activeRes.guest_last) {
+                        patchReservation({ guestLast: editLast }, 'Guest name updated');
+                      }
+                    }}
+                    placeholder="Last"
+                    className="apple-input w-1/2 px-1.5 py-0.5 text-xs"
+                  />
+                </dd>
+
+                <dt style={{ color: 'var(--text-secondary)' }}>Language</dt>
+                <dd className="m-0">
+                  <select
+                    aria-label="Guest language"
+                    value={activeRes.guest_lang}
+                    onChange={(e) => {
+                      const next = e.target.value as MessageLang;
+                      patchReservation({ guestLang: next }, `Language set to ${next} (sticky)`, next);
+                    }}
+                    className="apple-input w-full px-2 py-1 text-xs"
+                  >
+                    <option value="en">English (en)</option>
+                    <option value="ja">Japanese (ja)</option>
+                    <option value="zh-TW">T. Chinese (zh-TW)</option>
+                    <option value="zh-CN">S. Chinese (zh-CN)</option>
+                  </select>
+                </dd>
+
+                <dt style={{ color: 'var(--text-secondary)' }}>Phone</dt>
+                <dd className="m-0">
+                  <input
+                    type="text"
+                    aria-label="Phone"
+                    value={editPhone}
+                    onChange={(e) => setEditPhone(e.target.value)}
+                    onBlur={() => {
+                      if (editPhone.trim() !== (activeRes.phone || '')) {
+                        patchReservation({ phone: editPhone }, 'Phone updated');
+                      }
+                    }}
+                    placeholder="-"
+                    className="apple-input w-full px-2 py-0.5 text-xs"
+                  />
+                </dd>
+
+                <dt style={{ color: 'var(--text-secondary)' }}>Email</dt>
+                <dd className="m-0">
+                  <input
+                    type="email"
+                    aria-label="Email"
+                    value={editEmail}
+                    onChange={(e) => setEditEmail(e.target.value)}
+                    onBlur={() => {
+                      if (editEmail.trim() !== (activeRes.email || '')) {
+                        patchReservation({ email: editEmail }, 'Email updated');
+                      }
+                    }}
+                    placeholder="—"
+                    className="apple-input w-full px-2 py-0.5 text-xs"
+                  />
+                </dd>
+
+                <dt style={{ color: 'var(--text-secondary)' }}>Revenue</dt>
+                <dd className="m-0 font-medium tabular-nums">{fmtNum(rev)}</dd>
+
+                <dt style={{ color: 'var(--text-secondary)' }}>Commission</dt>
+                <dd className="m-0 font-medium tabular-nums">{fmtNum(activeRes.commission)}</dd>
+
+                <dt style={{ color: 'var(--text-secondary)' }}>Cleaning</dt>
+                <dd className="m-0 font-medium tabular-nums">{fmtNum(cleanCost)}</dd>
+
+                <dt style={{ color: 'var(--text-secondary)' }}>Mgmt Fee</dt>
+                <dd className="m-0 font-medium tabular-nums">{fmtNum(activeRes.mgmt_fee)}</dd>
+
+                <dt style={{ color: 'var(--text-secondary)' }}>Gross Margin</dt>
+                <dd className="m-0 font-medium tabular-nums">{grossMarginText}</dd>
+              </dl>
+            </div>
+
+            {activeRes.status !== 'enquiry' && (
+              <>
+                <div
+                  onPointerDown={(e) => startVerticalDrag(e, stagesHeight, 110, 460, setStagesHeight)}
+                  className="h-2.5 shrink-0 border-t cursor-row-resize flex items-center justify-center select-none touch-none hover:opacity-100 opacity-75"
+                  style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
+                  title="Drag to expand or shrink Message stages"
+                  aria-label="Resize message stages"
+                >
+                  <span className="w-10 h-1 rounded-full" style={{ backgroundColor: 'var(--border-strong)' }} />
+                </div>
+
+                <section
+                  className="shrink-0 overflow-y-auto px-3.5 pb-3.5 pt-1 space-y-2"
+                  style={{ height: `${stagesHeight}px` }}
+                >
+                  <h2
+                    className="text-xs font-semibold uppercase tracking-wider"
+                    style={{ color: 'var(--text-secondary)' }}
+                  >
+                    Message stages
+                  </h2>
+
+                  {visibleStages.length === 0 ? (
+                    <div className="text-xs py-1" style={{ color: 'var(--text-secondary)' }}>
+                      No stages due yet.
+                    </div>
+                  ) : (
+                    visibleStages.map((st) => {
+                      const statusColor =
+                        st.urgency === 'red'
+                          ? 'var(--danger)'
+                          : st.urgency === 'amber'
+                            ? 'var(--warn)'
+                            : 'var(--text)';
+                      return (
+                        <div
+                          key={st.stage_key}
+                          className="py-1.5 flex items-center justify-between gap-2 text-xs border-b"
+                          style={{ borderColor: 'var(--border)' }}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => loadTemplateIntoCompose(st.template_key)}
+                            className="text-left font-medium hover:underline cursor-pointer"
+                            style={{ color: 'var(--accent)' }}
+                            title="Load message into compose box"
+                          >
+                            {st.stage_key.replace('_', ' ')}
+                          </button>
+
+                          <select
+                            aria-label={`${st.stage_key} status`}
+                            value={st.state}
+                            onChange={(e) =>
+                              patchReservation(
+                                { stageKey: st.stage_key as StageKey, stageState: e.target.value as StageState },
+                                `${st.stage_key.replace('_', ' ')} → ${e.target.value}`
+                              )
+                            }
+                            className="apple-input text-xs font-medium px-2 py-1"
+                            style={{ color: statusColor }}
+                          >
+                            {STAGE_DROPDOWN_STATES.map((opt) => (
+                              <option key={opt} value={opt}>
+                                {opt}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      );
+                    })
+                  )}
+
+                  <div className="pt-2 flex items-center justify-between text-xs">
+                    <span className="font-medium">Clean</span>
+                    <select
+                      aria-label="Clean status"
+                      value={activeRes.clean_status}
+                      onChange={(e) => {
+                        const next = e.target.value as CleanStatus;
+                        patchReservation(
+                          { cleanStatus: next },
+                          next === 'Done' ? 'Clean Done — moved to Archive' : `Clean → ${next}`
+                        );
+                      }}
+                      className="apple-input text-xs px-2 py-1"
+                    >
+                      {CLEAN_VALUES.map((v) => (
+                        <option key={v} value={v}>
+                          {v}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </section>
+              </>
+            )}
+          </aside>
+        );
+      })()}
+    </div>
+  );
+}

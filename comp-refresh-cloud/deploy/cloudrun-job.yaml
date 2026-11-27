@@ -1,0 +1,45 @@
+# Cloud Run Job manifest template (DO NOT DEPLOY until owner approves production setup)
+apiVersion: run.googleapis.com/v1
+kind: Job
+metadata:
+  name: price-engine-comp-refresh
+  labels:
+    app: price-engine-comp-refresh
+    region: asia-northeast1
+spec:
+  template:
+    spec:
+      taskCount: 1
+      parallelism: 1
+      template:
+        spec:
+          timeoutSeconds: 3600
+          maxRetries: 2
+          serviceAccountName: comp-refresh-sa@YOUR_GCP_PROJECT.iam.gserviceaccount.com
+          containers:
+            - image: asia-northeast1-docker.pkg.dev/YOUR_GCP_PROJECT/comp-refresh/worker:v1
+              env:
+                - name: TZ
+                  value: "Asia/Tokyo"
+                - name: STATE_BACKEND
+                  value: "firestore"
+                - name: WORKBOOK_SPREADSHEET_ID
+                  value: "REPLACE_WITH_APPROVED_SPREADSHEET_ID"
+                - name: ALLOW_LIVE_WRITES
+                  value: "false"
+                - name: SHEETS_MAX_WRITES_PER_MIN
+                  value: "40"
+                - name: RAKUTEN_APP_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: rakuten-app-id
+                      key: latest
+                - name: RAKUTEN_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: rakuten-access-key
+                      key: latest
+              resources:
+                limits:
+                  cpu: "1"
+                  memory: "512Mi"

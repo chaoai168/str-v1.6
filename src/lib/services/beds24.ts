@@ -1,0 +1,679 @@
+import type { DatabaseSync } from 'node:sqlite';
+import { STAGE_KEYS } from '../types';
+import { emitAppEvent } from './events';
+import { refreshAllPipelineHealth } from './health';
+import { consolidateCanonicalProperties } from './import-legacy';
+import { scheduleInstantMirrorUpdate } from './mirror';
+import { readSettings } from './settings';
+import { parseBeds24Financials, resolveGuestLanguage, retireStaleEnquiries } from './staging';
+
+const BEDS24_BASE_URL = 'https://beds24.com/api/v2';
+
+export interface Beds24SendResult {
+  status: 'sent' | 'check' | 'failed';
+  beds24MessageId: string | null;
+  mode: 'SHADOW_SAFE' | 'LIVE_MANUAL';
+  detail: string;
+}
+
+export interface Beds24VerifyResult {
+  confirmedDelivered: boolean;
+  beds24MessageId: string | null;
+  detail: string;
+}
+
+export interface Beds24SyncSummary {
+  mode: 'SHADOW_SAFE' | 'LIVE';
+  propertiesSynced: number;
+  bookingsChecked: number;
+  messagesChecked: number;
+  updated: number;
+  detail: string;
+}
+
+interface TokenCache {
+  token: string;
+  expiresAtMs: number;
+}
+
+const globalForB24 = globalThis as unknown as { __strB24Token?: TokenCache };
+
+export function isBeds24Configured(): boolean {
+  return Boolean(process.env.BEDS24_REFRESH_TOKEN && process.env.BEDS24_REFRESH_TOKEN.trim().length > 10);
+}
+
+async function getBeds24AccessToken(forceRefresh = false): Promise<string> {
+  const now = Date.now();
+  if (!forceRefresh && globalForB24.__strB24Token && globalForB24.__strB24Token.expiresAtMs - 300_000 > now) {
+    return globalForB24.__strB24Token.token;
+  }
+
+  const refreshToken = process.env.BEDS24_REFRESH_TOKEN?.trim();
+  if (!refreshToken) {
+    throw new Error('Missing BEDS24_REFRESH_TOKEN in /Users/greenforblue/dev/str-v1.5/.env.local');
+  }
+
+  const res = await fetch(`${BEDS24_BASE_URL}/authentication/token`, {
+    method: 'GET',
+    headers: { refreshToken, accept: 'application/json' },
+    signal: AbortSignal.timeout(15000),
+  });
+
+  if (!res.ok) {
+    throw new Error(`Beds24 token exchange failed (HTTP ${res.status})`);
+  }
+  const data = (await res.json()) as { token?: string; expiresIn?: number };
+  if (!data.token) {
+    throw new Error('Beds24 token response missing access token');
+  }
+  globalForB24.__strB24Token = {
+    token: data.token,
+    expiresAtMs: now + Math.max(300, Number(data.expiresIn || 3600)) * 1000,
+  };
+  return data.token;
+}
+
+async function beds24GetAllPages(initialUrl: string, maxPages = 30): Promise<Array<Record<string, unknown>>> {
+  let url: string | null = initialUrl;
+  const seen = new Set<string>();
+  const rows: Array<Record<string, unknown>> = [];
+  let pageCount = 0;
+
+  while (url && pageCount < maxPages) {
+    if (seen.has(url)) break;
+    seen.add(url);
+    pageCount++;
+
+    let token = await getBeds24AccessToken(false);
+    let res = await fetch(url, {
+      method: 'GET',
+      headers: { token, accept: 'application/json' },
+      signal: AbortSignal.timeout(25000),
+    });
+
+    if (res.status === 401) {
+      token = await getBeds24AccessToken(true);
+      res = await fetch(url, {
+        method: 'GET',
+        headers: { token, accept: 'application/json' },
+        signal: AbortSignal.timeout(25000),
+      });
+    }
+
+    const remaining = res.headers.get('x-five-min-limit-remaining');
+    if (remaining !== null && remaining !== '' && Number(remaining) < 20) {
+      throw new Error(`Beds24 API credits low (${remaining} remaining); stopped safely.`);
+    }
+
+    if (!res.ok) {
+      throw new Error(`Beds24 GET failed (HTTP ${res.status})`);
+    }
+
+    const payload = (await res.json()) as {
+      data?: Array<Record<string, unknown>>;
+      pages?: { nextPageExists?: boolean; nextPageLink?: string };
+    };
+    if (Array.isArray(payload.data)) {
+      rows.push(...payload.data);
+    }
+
+    const next = payload.pages?.nextPageExists ? String(payload.pages.nextPageLink || '') : '';
+    url = next && next.startsWith(`${BEDS24_BASE_URL}/`) ? next : null;
+  }
+
+  return rows;
+}
+
+function mapOtaCode(rawChannel: unknown, rawApiSource: unknown): string {
+  const s = `${String(rawChannel || '')} ${String(rawApiSource || '')}`.toLowerCase();
+  if (s.includes('airbnb')) return 'ABB';
+  if (s.includes('booking')) return 'BKG';
+  if (s.includes('agoda')) return 'AGD';
+  if (s.includes('expedia')) return 'EXP';
+  return 'DIR';
+}
+
+function detectRegion(name: string): string {
+  const s = name.toLowerCase();
+  if (s.includes('pier') || s.includes('otaru') || s.includes('shirakaba')) return 'Otaru';
+  if (s.includes('tokinoma') || s.includes('furano')) return 'Furano';
+  return 'Sapporo';
+}
+
+/**
+ * Live manual Beds24 v2 guest message dispatch.
+ * Enforces placeholder block, Settings Safety gate (write_on + send_mode),
+ * and strict uncertain-outcome classification (never auto-retries after timeout/5xx).
+ */
+export async function dispatchGuestMessage(
+  db: DatabaseSync,
+  input: {
+    beds24BookingId: string;
+    body: string;
+    idempotencyKey: string;
+  }
+): Promise<Beds24SendResult> {
+  if (/\{\{[^}]+\}\}|\[(?:DOOR CODE|WIFI)\]/i.test(input.body)) {
+    return {
+      status: 'failed',
+      beds24MessageId: null,
+      mode: 'SHADOW_SAFE',
+      detail: 'Blocked: message contains an unresolved template placeholder.',
+    };
+  }
+
+  const settings = readSettings(db);
+  if (!settings.write_on || settings.send_mode === 'SHADOW_SAFE') {
+    return {
+      status: 'failed',
+      beds24MessageId: null,
+      mode: 'SHADOW_SAFE',
+      detail: 'Read-only mode: sending and updates are disabled.',
+    };
+  }
+
+  if (!isBeds24Configured()) {
+    return {
+      status: 'failed',
+      beds24MessageId: null,
+      mode: 'LIVE_MANUAL',
+      detail: 'Beds24 connection token is not configured.',
+    };
+  }
+
+  const payload = [{ bookingId: String(input.beds24BookingId), message: input.body }];
+
+  try {
+    let token = await getBeds24AccessToken(false);
+    let res = await fetch(`${BEDS24_BASE_URL}/bookings/messages`, {
+      method: 'POST',
+      headers: {
+        token,
+        'content-type': 'application/json',
+        accept: 'application/json',
+      },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(20000),
+    });
+
+    if (res.status === 401) {
+      token = await getBeds24AccessToken(true);
+      res = await fetch(`${BEDS24_BASE_URL}/bookings/messages`, {
+        method: 'POST',
+        headers: {
+          token,
+          'content-type': 'application/json',
+          accept: 'application/json',
+        },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(20000),
+      });
+    }
+
+    const rawText = await res.text();
+
+    if (res.status === 401 || res.status === 403) {
+      return {
+        status: 'failed',
+        beds24MessageId: null,
+        mode: 'LIVE_MANUAL',
+        detail: `Beds24 rejected sending (HTTP ${res.status} — check message-send permission on token).`,
+      };
+    }
+
+    if (res.status >= 500 || res.status === 408 || res.status === 429) {
+      return {
+        status: 'check',
+        beds24MessageId: null,
+        mode: 'LIVE_MANUAL',
+        detail: `Uncertain delivery (HTTP ${res.status}) — verify thread before retrying.`,
+      };
+    }
+
+    if (!res.ok) {
+      return {
+        status: 'failed',
+        beds24MessageId: null,
+        mode: 'LIVE_MANUAL',
+        detail: `Beds24 send failed (HTTP ${res.status}): ${rawText.slice(0, 160)}`,
+      };
+    }
+
+    let parsed: unknown = null;
+    try {
+      parsed = JSON.parse(rawText);
+    } catch {
+      return {
+        status: 'check',
+        beds24MessageId: null,
+        mode: 'LIVE_MANUAL',
+        detail: 'Beds24 returned unreadable response — verify thread before retrying.',
+      };
+    }
+
+    const first = Array.isArray(parsed)
+      ? (parsed[0] as Record<string, unknown> | undefined)
+      : (parsed as Record<string, unknown> | null);
+
+    if (first && (first.success === false || first.errors)) {
+      const errTxt = typeof first.errors === 'string' ? first.errors : JSON.stringify(first.errors || first);
+      return {
+        status: 'failed',
+        beds24MessageId: null,
+        mode: 'LIVE_MANUAL',
+        detail: `Beds24 declined message: ${errTxt.slice(0, 160)}`,
+      };
+    }
+
+    const nestedNew = (first?.new as Record<string, unknown> | undefined) || undefined;
+    const rawId = first?.id ?? nestedNew?.id ?? null;
+    const msgId = rawId !== null && rawId !== undefined && String(rawId).trim() !== ''
+      ? String(rawId).trim()
+      : `local:${input.idempotencyKey}`;
+
+    return {
+      status: 'sent',
+      beds24MessageId: msgId,
+      mode: 'LIVE_MANUAL',
+      detail: 'Delivered to guest via Beds24.',
+    };
+  } catch (error) {
+    return {
+      status: 'check',
+      beds24MessageId: null,
+      mode: 'LIVE_MANUAL',
+      detail: `Uncertain delivery (${error instanceof Error ? error.message : 'network timeout'}) — verify thread before retrying.`,
+    };
+  }
+}
+
+export async function verifyUncertainMessageDelivery(
+  db: DatabaseSync,
+  input: {
+    reservationId: number;
+    beds24BookingId: string;
+    expectedBody: string;
+  }
+): Promise<Beds24VerifyResult> {
+  const localMatch = db
+    .prepare(
+      `SELECT beds24_message_id FROM messages
+       WHERE reservation_id = ? AND direction = 'host' AND trim(body_original) = trim(?)
+       ORDER BY sent_at DESC LIMIT 1`
+    )
+    .get(input.reservationId, input.expectedBody) as { beds24_message_id: string | null } | undefined;
+
+  if (localMatch) {
+    return {
+      confirmedDelivered: true,
+      beds24MessageId: localMatch.beds24_message_id,
+      detail: 'Found matching delivered host message in thread history.',
+    };
+  }
+  return {
+    confirmedDelivered: false,
+    beds24MessageId: null,
+    detail: 'Read-only check found no delivered copy.',
+  };
+}
+
+/**
+ * Read-only real Beds24 v2 sync: pulls Properties/Rooms, Active/Upcoming/Recent Bookings,
+ * and Guest/Host Messages into local SQLite. Zero writes to Beds24.
+ */
+export async function runIncrementalSync(db: DatabaseSync): Promise<Beds24SyncSummary> {
+  const now = new Date().toISOString();
+
+  if (!isBeds24Configured()) {
+    const counts = db
+      .prepare(
+        `SELECT
+           (SELECT COUNT(*) FROM properties WHERE active = 1) AS prop_count,
+           (SELECT COUNT(*) FROM reservations WHERE status IN ('confirmed', 'enquiry')) AS res_count,
+           (SELECT COUNT(*) FROM messages) AS msg_count`
+      )
+      .get() as { prop_count: number; res_count: number; msg_count: number };
+
+    return {
+      mode: 'SHADOW_SAFE',
+      propertiesSynced: counts.prop_count,
+      bookingsChecked: counts.res_count,
+      messagesChecked: counts.msg_count,
+      updated: 0,
+      detail: 'Add BEDS24_REFRESH_TOKEN to .env.local to pull live read-only Beds24 data.',
+    };
+  }
+
+  // 1. Ensure canonical 14 short unit names & regions (Shirakaba = Otaru)
+  const propMap = consolidateCanonicalProperties(db);
+  const b24PropIds = new Set<string>(
+    (db.prepare('SELECT DISTINCT beds24_property_id FROM properties WHERE beds24_property_id IS NOT NULL').all() as Array<{
+      beds24_property_id: string;
+    }>).map((r) => r.beds24_property_id)
+  );
+  const propertiesSynced = b24PropIds.size;
+
+  // Remove sample DEMO-* rows once real Beds24 properties exist
+  if (propertiesSynced > 0) {
+    db.prepare(`DELETE FROM reservations WHERE beds24_ref LIKE 'DEMO-%'`).run();
+  }
+
+  // 2. Pull real bookings (departures from 7 days ago onwards, excluding black blocks)
+  const fromDate = new Date(Date.now() - 7 * 86400_000).toISOString().slice(0, 10);
+  const bookingsUrl = `${BEDS24_BASE_URL}/bookings?departureFrom=${fromDate}&includeInvoiceItems=true`;
+  const rawBookings = await beds24GetAllPages(bookingsUrl, 25);
+
+  const upsertBooking = db.prepare(
+    `INSERT INTO reservations (
+       beds24_ref, reservation_no, property_id, status, ota, checkin, checkout, nights,
+       guest_first, guest_last, guest_lang, lang_source, adults, children, act_ttl, phone, email, country,
+       subtotal, cleaning_fee, commission, payout, clean_status, received_at, modified_at, synced_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(beds24_ref) DO UPDATE SET
+       reservation_no = excluded.reservation_no,
+       property_id = excluded.property_id,
+       status = CASE WHEN reservations.clean_status = 'Done' AND reservations.status = 'archived' THEN 'archived' ELSE excluded.status END,
+       ota = excluded.ota,
+       checkin = excluded.checkin,
+       checkout = excluded.checkout,
+       nights = excluded.nights,
+       adults = excluded.adults,
+       children = excluded.children,
+       act_ttl = COALESCE(reservations.act_ttl, excluded.act_ttl),
+       guest_lang = CASE WHEN reservations.lang_source = 'manual' THEN reservations.guest_lang ELSE excluded.guest_lang END,
+       lang_source = CASE WHEN reservations.lang_source = 'manual' THEN 'manual' ELSE excluded.lang_source END,
+       phone = COALESCE(NULLIF(reservations.phone, ''), excluded.phone),
+       email = COALESCE(NULLIF(reservations.email, ''), excluded.email),
+       country = COALESCE(excluded.country, reservations.country),
+       subtotal = COALESCE(excluded.subtotal, reservations.subtotal),
+       cleaning_fee = COALESCE(excluded.cleaning_fee, reservations.cleaning_fee),
+       commission = COALESCE(excluded.commission, reservations.commission),
+       payout = COALESCE(excluded.payout, reservations.payout),
+       received_at = COALESCE(reservations.received_at, excluded.received_at),
+       modified_at = excluded.modified_at,
+       synced_at = excluded.synced_at`
+  );
+  const insertStage = db.prepare(
+    `INSERT OR IGNORE INTO reservation_stages (reservation_id, stage_key, state) VALUES (?, ?, 'N_Send')`
+  );
+
+  const b24BookingToLocalId = new Map<string, number>();
+  let updated = 0;
+
+  db.exec('BEGIN');
+  try {
+    for (const b of rawBookings) {
+      const b24Ref = String(b.id || '').trim();
+      const rawStatus = String(b.status || '').toLowerCase();
+      if (!b24Ref || rawStatus === 'black') continue;
+
+      const pId = String(b.propertyId || '').trim();
+      const rId = String(b.roomId || '').trim();
+      const localPropId = propMap.get(`${pId}:${rId}`) ?? propMap.get(`${pId}:`);
+      if (!localPropId) continue;
+
+      const checkin = String(b.arrival || '').slice(0, 10);
+      const checkout = String(b.departure || '').slice(0, 10);
+      if (!checkin || !checkout) continue;
+
+      const status =
+        rawStatus === 'cancelled'
+          ? 'cancelled'
+          : rawStatus === 'inquiry' || rawStatus === 'request'
+            ? 'enquiry'
+            : 'confirmed';
+
+      const nights = Math.max(1, Math.round((Date.parse(checkout) - Date.parse(checkin)) / 86400_000) || 1);
+      const adults = Number(b.numAdult || 1);
+      const children = Number(b.numChild || 0);
+      const phone = b.phone ? String(b.phone) : b.mobile ? String(b.mobile) : null;
+      const country = b.country2 ? String(b.country2) : b.country ? String(b.country) : null;
+      const resolvedLang = resolveGuestLanguage({
+        otaLanguage: b.lang ? String(b.lang) : null,
+        country,
+        phone,
+      });
+      const fin = parseBeds24Financials(b);
+
+      const propRegionRow = db.prepare('SELECT region FROM properties WHERE id = ?').get(localPropId) as
+        | { region: string }
+        | undefined;
+      const defaultClean = propRegionRow?.region === 'Sapporo' ? 'Skip' : 'N_Send';
+
+      upsertBooking.run(
+        b24Ref,
+        String(b.apiReference || b24Ref),
+        localPropId,
+        status,
+        mapOtaCode(b.channel, b.apiSource),
+        checkin,
+        checkout,
+        nights,
+        String(b.firstName || 'Guest').trim(),
+        String(b.lastName || '').trim(),
+        resolvedLang.lang,
+        resolvedLang.source,
+        adults,
+        children,
+        adults + children,
+        phone,
+        b.email ? String(b.email) : null,
+        country,
+        fin.subtotal,
+        fin.cleaning,
+        fin.commission,
+        fin.payout,
+        defaultClean,
+        b.bookingTime ? String(b.bookingTime) : null,
+        String(b.modifiedTime || now),
+        now
+      );
+
+      const localRow = db.prepare('SELECT id FROM reservations WHERE beds24_ref = ?').get(b24Ref) as { id: number };
+      b24BookingToLocalId.set(b24Ref, localRow.id);
+      for (const stage of STAGE_KEYS) {
+        insertStage.run(localRow.id, stage);
+      }
+      updated++;
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+
+  // 3. Pull real messages per property (read-only, last 30 days)
+  let messagesChecked = 0;
+  const newGuestMsgResIds = new Set<number>();
+  const upsertMsg = db.prepare(
+    `INSERT OR IGNORE INTO messages (beds24_message_id, reservation_id, direction, source, sent_at, body_original)
+     VALUES (?, ?, ?, ?, ?, ?)`
+  );
+
+  for (const pId of b24PropIds) {
+    const msgs = await beds24GetAllPages(`${BEDS24_BASE_URL}/bookings/messages?propertyId=${encodeURIComponent(pId)}&maxAge=30`, 15);
+    db.exec('BEGIN');
+    try {
+      for (const m of msgs) {
+        const msgId = String(m.id || '').trim();
+        const bookingRef = String(m.bookingId || '').trim();
+        const body = String(m.message || '').trim();
+        if (!msgId || !bookingRef || !body) continue;
+
+        let localResId = b24BookingToLocalId.get(bookingRef);
+        if (!localResId) {
+          const found = db.prepare('SELECT id FROM reservations WHERE beds24_ref = ?').get(bookingRef) as
+            | { id: number }
+            | undefined;
+          localResId = found?.id;
+        }
+        if (!localResId) continue;
+
+        const source = String(m.source || 'guest').toLowerCase();
+        const direction = source === 'guest' ? 'guest' : 'host';
+        const sentAt = String(m.time || now);
+        const info = upsertMsg.run(msgId, localResId, direction, source, sentAt, body);
+        if (Number(info.changes) > 0 && direction === 'guest') {
+          newGuestMsgResIds.add(localResId);
+        }
+        messagesChecked++;
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  // Clear RNR / retired status whenever ANY brand-new guest message arrives (confirmed or enquiry)
+  if (newGuestMsgResIds.size > 0) {
+    const clearRnr = db.prepare(`UPDATE reservations SET reply_not_required = 0, retired_at = NULL WHERE id = ?`);
+    for (const rid of newGuestMsgResIds) clearRnr.run(rid);
+  }
+
+  // Recompute needs_reply accurately from newest message per booking & restore retired enquiries on fresh guest msg
+  db.exec(`
+    UPDATE reservations
+    SET retired_at = NULL, reply_not_required = 0
+    WHERE status = 'enquiry' AND retired_at IS NOT NULL
+      AND EXISTS (
+        SELECT 1 FROM messages m
+        WHERE m.reservation_id = reservations.id AND m.direction = 'guest' AND m.sent_at > reservations.retired_at
+      );
+
+    UPDATE reservations
+    SET needs_reply = CASE
+      WHEN reply_not_required = 1 THEN 0
+      WHEN (
+        SELECT direction FROM messages m
+        WHERE m.reservation_id = reservations.id
+        ORDER BY m.sent_at DESC, m.id DESC LIMIT 1
+      ) = 'guest' THEN 1
+      ELSE 0
+    END
+    WHERE status IN ('confirmed', 'enquiry');
+  `);
+
+  retireStaleEnquiries(db);
+  // Proactively backfill derived act_clean / mgmt_fee / margin from property_economics on every sync
+  db.exec(`
+    UPDATE reservations
+    SET
+      act_clean = COALESCE(act_clean, (SELECT clean_cost FROM property_economics e WHERE e.property_id = reservations.property_id), 0),
+      mgmt_fee = COALESCE(mgmt_fee, ROUND(COALESCE(subtotal, payout, 0) * COALESCE((SELECT mgmt_fee_pct FROM property_economics e WHERE e.property_id = reservations.property_id), 0) / 100.0)),
+      margin = COALESCE(margin, ROUND(payout - COALESCE(act_clean, (SELECT clean_cost FROM property_economics e WHERE e.property_id = reservations.property_id), 0) - COALESCE(mgmt_fee, ROUND(COALESCE(subtotal, payout, 0) * COALESCE((SELECT mgmt_fee_pct FROM property_economics e WHERE e.property_id = reservations.property_id), 0) / 100.0))))
+    WHERE status IN ('confirmed', 'archived')
+      AND payout IS NOT NULL AND payout > 0
+      AND (act_clean IS NULL OR mgmt_fee IS NULL OR margin IS NULL);
+  `);
+  refreshAllPipelineHealth(db);
+
+  if (updated > 0 || messagesChecked > 0) {
+    emitAppEvent({ type: 'sync_completed' });
+    scheduleInstantMirrorUpdate(db);
+  }
+
+  return {
+    mode: 'LIVE',
+    propertiesSynced,
+    bookingsChecked: rawBookings.length,
+    messagesChecked,
+    updated,
+    detail: `Synced ${propertiesSynced} units, ${updated} active bookings, ${messagesChecked} messages (read-only).`,
+  };
+}
+
+/**
+ * Lightweight message-only read-only poll for fast background polling (default every 3 min).
+ */
+export async function syncMessagesOnly(db: DatabaseSync): Promise<{ messagesChecked: number; inserted: number }> {
+  if (!isBeds24Configured()) {
+    return { messagesChecked: 0, inserted: 0 };
+  }
+
+  const now = new Date().toISOString();
+  const b24PropIds = new Set<string>(
+    (db.prepare('SELECT DISTINCT beds24_property_id FROM properties WHERE beds24_property_id IS NOT NULL').all() as Array<{
+      beds24_property_id: string;
+    }>).map((r) => r.beds24_property_id)
+  );
+
+  let messagesChecked = 0;
+  let inserted = 0;
+  const newGuestMsgResIds = new Set<number>();
+  const upsertMsg = db.prepare(
+    `INSERT OR IGNORE INTO messages (beds24_message_id, reservation_id, direction, source, sent_at, body_original)
+     VALUES (?, ?, ?, ?, ?, ?)`
+  );
+
+  for (const pId of b24PropIds) {
+    const msgs = await beds24GetAllPages(
+      `${BEDS24_BASE_URL}/bookings/messages?propertyId=${encodeURIComponent(pId)}&maxAge=7`,
+      10
+    );
+    db.exec('BEGIN');
+    try {
+      for (const m of msgs) {
+        const msgId = String(m.id || '').trim();
+        const bookingRef = String(m.bookingId || '').trim();
+        const body = String(m.message || '').trim();
+        if (!msgId || !bookingRef || !body) continue;
+
+        const found = db.prepare('SELECT id FROM reservations WHERE beds24_ref = ?').get(bookingRef) as
+          | { id: number }
+          | undefined;
+        if (!found) continue;
+
+        const source = String(m.source || 'guest').toLowerCase();
+        const direction = source === 'guest' ? 'guest' : 'host';
+        const sentAt = String(m.time || now);
+        const info = upsertMsg.run(msgId, found.id, direction, source, sentAt, body);
+        if (Number(info.changes) > 0) {
+          inserted++;
+          if (direction === 'guest') newGuestMsgResIds.add(found.id);
+        }
+        messagesChecked++;
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  if (newGuestMsgResIds.size > 0) {
+    const clearRnr = db.prepare(`UPDATE reservations SET reply_not_required = 0, retired_at = NULL WHERE id = ?`);
+    for (const rid of newGuestMsgResIds) clearRnr.run(rid);
+  }
+
+  if (inserted > 0) {
+    db.exec(`
+      UPDATE reservations
+      SET retired_at = NULL, reply_not_required = 0
+      WHERE status = 'enquiry' AND retired_at IS NOT NULL
+        AND EXISTS (
+          SELECT 1 FROM messages m
+          WHERE m.reservation_id = reservations.id AND m.direction = 'guest' AND m.sent_at > reservations.retired_at
+        );
+
+      UPDATE reservations
+      SET needs_reply = CASE
+        WHEN reply_not_required = 1 THEN 0
+        WHEN (
+          SELECT direction FROM messages m
+          WHERE m.reservation_id = reservations.id
+          ORDER BY m.sent_at DESC, m.id DESC LIMIT 1
+        ) = 'guest' THEN 1
+        ELSE 0
+      END
+      WHERE status IN ('confirmed', 'enquiry');
+    `);
+    retireStaleEnquiries(db);
+    emitAppEvent({ type: 'sync_completed' });
+    scheduleInstantMirrorUpdate(db);
+  } else {
+    retireStaleEnquiries(db);
+  }
+
+  return { messagesChecked, inserted };
+}

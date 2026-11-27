@@ -1,0 +1,1048 @@
+'use client';
+
+import {
+  BookPlus,
+  Check,
+  ChevronRight,
+  Copy,
+  Download,
+  Plus,
+  Sparkles,
+  X,
+} from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import type { FinancialUnitRow, ReportPeriodKey } from '@/lib/services/reports';
+import type { UiLang, UserSessionInfo } from '@/lib/types';
+
+type ReportsSubTab = 'financial' | 'tax' | 'reviews';
+type DotColor = 'green' | 'amber' | 'red';
+
+interface TrendPoint {
+  month: string;
+  label: string;
+  isCurrent: boolean;
+  isFuture: boolean;
+  grossRevenue: number;
+  grossMargin: number;
+  occPct: number;
+}
+
+interface FinancialResponse {
+  range: { start: string; end: string; label: string };
+  kpis: {
+    grossRevenue: number;
+    payout: number;
+    commission: number;
+    cleaningCost: number;
+    mgmtFee: number;
+    grossMargin: number;
+    grossMarginPct: number;
+    fixedCost: number;
+    netProfit: number;
+    occPct: number;
+    adr: number;
+    revpar: number;
+    bookings: number;
+    occupiedNights: number;
+    availableNights: number;
+    missingIssueCount: number;
+  } | null;
+  monthlyTrend?: TrendPoint[];
+  units: FinancialUnitRow[];
+  regions: Array<{
+    region: string;
+    units: number;
+    bookings: number;
+    occPct: number;
+    grossRevenue: number;
+    payout: number;
+    grossMargin: number;
+    grossMarginPct: number | null;
+    netProfit: number;
+    adr: number | null;
+    revpar: number | null;
+  }>;
+  channels: Array<{
+    ota: string;
+    bookings: number;
+    nights: number;
+    grossRevenue: number;
+    commission: number;
+    payout: number;
+    effectiveCommPct: number;
+  }>;
+  issues: Array<{ ref: string; unit: string; checkin: string; detail: string }>;
+}
+
+interface TaxResponse {
+  month: string;
+  totalTaxDue: number;
+  totalGuestNights: number;
+  byJurisdiction: Array<{ jurisdiction: string; guestNights: number; taxDue: number; stays: number }>;
+  byUnit: Array<{
+    propertyId: number;
+    unit: string;
+    region: string;
+    stayNights: number;
+    guestNights: number;
+    prefecturalTax: number;
+    municipalTax: number;
+    totalTax: number;
+    missingRateCount: number;
+  }>;
+}
+
+interface ReviewItem {
+  id: number;
+  property_id: number;
+  unit: string;
+  region: string;
+  ota: string;
+  review_date: string;
+  reviewer_name: string | null;
+  overall_score: number | null;
+  score_scale: number;
+  comments: string | null;
+  positive_text: string | null;
+  negative_text: string | null;
+  host_reply: string | null;
+  draft_reply: string | null;
+  reply_status: string;
+  isRecent?: boolean;
+}
+
+interface ReviewsResponse {
+  summary: { total: number; unreplied: number; unrepliedRecent?: number; openActions: number };
+  reviews: ReviewItem[];
+  scorecards: Array<{
+    propertyId: number;
+    unit: string;
+    region: string;
+    totalReviews: number;
+    unreplied: number;
+    abbScore: number | null;
+    abbCount: number;
+    bkgScore: number | null;
+    bkgCount: number;
+    cleanliness: number | null;
+    location: number | null;
+    valueScore: number | null;
+    alert: boolean;
+  }>;
+  actions: Array<{
+    id: number;
+    property_id: number;
+    unit: string;
+    region: string;
+    category: string;
+    title: string;
+    detail: string | null;
+    assignee: string;
+    due_date: string | null;
+    status: 'open' | 'in_progress' | 'done';
+    pushed_kb_id: number | null;
+  }>;
+}
+
+function fmtYen(n: number | null | undefined): string {
+  if (n === null || n === undefined) return '—';
+  const r = Math.round(n);
+  return `${r < 0 ? '-' : ''}¥${Math.abs(r).toLocaleString()}`;
+}
+
+function fmtCompactYen(n: number | null | undefined): string {
+  if (n === null || n === undefined) return '—';
+  const abs = Math.abs(n);
+  const sign = n < 0 ? '-' : '';
+  if (abs >= 1_000_000) return `${sign}¥${(abs / 1_000_000).toFixed(1)}M`;
+  if (abs >= 10_000) return `${sign}¥${Math.round(abs / 1000)}k`;
+  return `${sign}¥${Math.round(abs).toLocaleString()}`;
+}
+
+function downloadCsv(filename: string, rows: string[][]) {
+  const csv = rows.map((r) => r.map((cell) => `"${String(cell ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+function Dot({ color }: { color: DotColor }) {
+  const cls = color === 'green' ? 'bg-emerald-500' : color === 'amber' ? 'bg-amber-400' : 'bg-red-500';
+  return <span className={`inline-block w-2 h-2 rounded-full shrink-0 ${cls}`} />;
+}
+
+function MinimalTrendChart({ trend }: { trend: TrendPoint[] }) {
+  const [activeIdx, setActiveIdx] = useState<number>(() => {
+    const cur = trend.findIndex((t) => t.isCurrent);
+    return cur >= 0 ? cur : Math.max(0, trend.length - 1);
+  });
+  if (!trend.length) return null;
+  const maxRev = Math.max(100_000, ...trend.map((t) => t.grossRevenue));
+  const selected = trend[Math.min(activeIdx, trend.length - 1)];
+
+  return (
+    <div className="rounded-3xl bg-[var(--surface)] border border-[var(--border)] p-4 sm:p-5 flex flex-col justify-between gap-3 flex-1 min-h-0">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-baseline gap-2.5">
+          <span className="text-[22px] sm:text-[26px] font-bold tracking-tight tabular-nums">
+            {fmtCompactYen(selected.grossRevenue)}
+          </span>
+          <span className="text-[12.5px] font-semibold text-[var(--ok)] tabular-nums">
+            {fmtCompactYen(selected.grossMargin)}
+          </span>
+        </div>
+        <span className="text-[12px] font-semibold text-[var(--text-secondary)] tabular-nums">
+          {selected.label} · {selected.occPct}%
+        </span>
+      </div>
+
+      <div className="grid grid-cols-12 gap-1.5 sm:gap-2 items-end h-[120px] lg:h-auto lg:flex-1 lg:min-h-[150px] pt-2">
+        {trend.map((pt, idx) => {
+          const revH = Math.max(6, Math.round((pt.grossRevenue / maxRev) * 100));
+          const margH = Math.max(2, Math.round((Math.max(0, pt.grossMargin) / maxRev) * 100));
+          const isActive = idx === activeIdx;
+          return (
+            <button
+              key={pt.month}
+              type="button"
+              onMouseEnter={() => setActiveIdx(idx)}
+              onClick={() => setActiveIdx(idx)}
+              className="h-full flex flex-col items-center justify-end gap-1 cursor-pointer"
+            >
+              <div className="w-full flex-1 flex items-end justify-center">
+                <div
+                  className={`w-full max-w-[26px] rounded-t-md relative overflow-hidden transition-all ${
+                    isActive ? 'bg-[var(--accent)]/45 ring-2 ring-[var(--accent)]' : 'bg-[var(--accent)]/22'
+                  }`}
+                  style={{ height: `${revH}%` }}
+                >
+                  <div
+                    className={`absolute bottom-0 left-0 right-0 rounded-t-sm ${isActive ? 'bg-emerald-500' : 'bg-emerald-500/75'}`}
+                    style={{ height: `${Math.min(100, Math.round((margH / Math.max(1, revH)) * 100))}%` }}
+                  />
+                </div>
+              </div>
+              <span className={`text-[10px] tabular-nums ${isActive ? 'font-bold text-[var(--accent)]' : 'text-[var(--text-secondary)]'}`}>
+                {pt.label.slice(0, 3)}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function MinimalCostBar({ kpis }: { kpis: NonNullable<FinancialResponse['kpis']> }) {
+  const base = Math.max(1, kpis.grossRevenue);
+  const segs = [
+    { label: 'Profit', val: Math.max(0, kpis.netProfit), color: 'bg-emerald-500' },
+    { label: 'Clean', val: Math.max(0, kpis.cleaningCost), color: 'bg-sky-500' },
+    { label: 'OTA', val: Math.max(0, kpis.commission), color: 'bg-amber-400' },
+    { label: 'Mgmt', val: Math.max(0, kpis.mgmtFee + kpis.fixedCost), color: 'bg-violet-500' },
+  ];
+
+  return (
+    <div className="rounded-3xl bg-[var(--surface)] border border-[var(--border)] p-4 sm:p-5 space-y-3 shrink-0">
+      <div className="w-full h-3 rounded-full bg-[var(--surface-2)] overflow-hidden flex gap-0.5">
+        {segs.map((s) => {
+          const pct = (s.val / base) * 100;
+          if (pct < 0.5) return null;
+          return <div key={s.label} className={`h-full ${s.color}`} style={{ width: `${pct}%` }} />;
+        })}
+      </div>
+      <div className="grid grid-cols-4 gap-2 text-[11.5px] sm:text-[12px]">
+        {segs.map((s) => (
+          <div key={s.label} className="flex items-center gap-1.5 min-w-0">
+            <span className={`w-2 h-2 rounded-full shrink-0 ${s.color}`} />
+            <span className="text-[var(--text-secondary)] truncate">{s.label}</span>
+            <strong className="ml-auto tabular-nums hidden sm:inline">{fmtCompactYen(s.val)}</strong>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export function ReportsView({
+  lang,
+  sseTick,
+  onOpenTaxSettings,
+}: {
+  user: UserSessionInfo;
+  lang: UiLang;
+  sseTick: number;
+  onOpenTaxSettings?: () => void;
+}) {
+  const [subTab, setSubTab] = useState<ReportsSubTab>('financial');
+  const [period, setPeriod] = useState<ReportPeriodKey>('this_month');
+  const [listMode, setListMode] = useState<'units' | 'regions' | 'otas'>('units');
+  const [taxMonth, setTaxMonth] = useState<string>(new Date().toISOString().slice(0, 7));
+  const [reviewSub, setReviewSub] = useState<'inbox' | 'scorecards' | 'actions'>('inbox');
+  const [showOlderReviews, setShowOlderReviews] = useState(false);
+
+  const [selectedUnitSheet, setSelectedUnitSheet] = useState<FinancialUnitRow | null>(null);
+  const [selectedTaxUnit, setSelectedTaxUnit] = useState<TaxResponse['byUnit'][number] | null>(null);
+  const [selectedReview, setSelectedReview] = useState<ReviewItem | null>(null);
+  const [showIssuesModal, setShowIssuesModal] = useState(false);
+
+  const [financial, setFinancial] = useState<FinancialResponse | null>(null);
+  const [tax, setTax] = useState<TaxResponse | null>(null);
+  const [reviewsData, setReviewsData] = useState<ReviewsResponse | null>(null);
+  const [replyDrafts, setReplyDrafts] = useState<Record<number, string>>({});
+  const [addingAction, setAddingAction] = useState(false);
+  const [actionDraft, setActionDraft] = useState({ propertyId: '', category: 'Guide', title: '', detail: '', assignee: 'Owner' });
+
+  const [busy, setBusy] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+  const showToast = useCallback((text: string) => setToast(text), []);
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(null), 2400);
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  const loadFinancial = useCallback(async () => {
+    const res = await fetch(`/api/reports?view=financial&period=${period}`);
+    if (res.ok) setFinancial(await res.json());
+  }, [period]);
+
+  const loadTax = useCallback(async () => {
+    const res = await fetch(`/api/reports?view=tax&month=${encodeURIComponent(taxMonth)}`);
+    if (res.ok) setTax(await res.json());
+  }, [taxMonth]);
+
+  const loadReviews = useCallback(async () => {
+    const res = await fetch('/api/reports?view=reviews');
+    if (res.ok) {
+      const json = (await res.json()) as ReviewsResponse;
+      setReviewsData(json);
+      if (!actionDraft.propertyId && json.scorecards.length) {
+        setActionDraft((d) => ({ ...d, propertyId: String(json.scorecards[0].propertyId) }));
+      }
+    }
+  }, [actionDraft.propertyId]);
+
+  useEffect(() => {
+    void loadFinancial();
+  }, [loadFinancial, sseTick]);
+
+  useEffect(() => {
+    void loadTax();
+  }, [loadTax, sseTick]);
+
+  useEffect(() => {
+    void loadReviews();
+  }, [loadReviews, sseTick]);
+
+  const recentUnreplied = useMemo(
+    () => (reviewsData?.reviews || []).filter((r) => r.reply_status !== 'replied' && r.isRecent),
+    [reviewsData]
+  );
+  const allUnreplied = useMemo(
+    () => (reviewsData?.reviews || []).filter((r) => r.reply_status !== 'replied'),
+    [reviewsData]
+  );
+  const displayedReviews = showOlderReviews ? allUnreplied : recentUnreplied;
+
+  const rankedUnits = useMemo(
+    () => [...(financial?.units || [])].sort((a, b) => (b.grossMargin || -1) - (a.grossMargin || -1)),
+    [financial]
+  );
+  const maxUnitRev = useMemo(() => Math.max(10_000, ...rankedUnits.map((u) => u.grossRevenue || 0)), [rankedUnits]);
+
+  async function draftReply(reviewId: number) {
+    setBusy(true);
+    try {
+      const res = await fetch('/api/reports', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'draft_reply', reviewId }),
+      });
+      const json = await res.json();
+      if (res.ok) {
+        setReplyDrafts((prev) => ({ ...prev, [reviewId]: json.draft }));
+        showToast('Draft ready');
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function markReplied(reviewId: number, text: string) {
+    if (!text.trim()) return;
+    setBusy(true);
+    try {
+      const res = await fetch('/api/reports', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'mark_replied', reviewId, replyText: text }),
+      });
+      if (res.ok) {
+        showToast('Marked replied');
+        setSelectedReview(null);
+        await loadReviews();
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveAction(payload: {
+    actionId?: number;
+    propertyId: number;
+    category?: string;
+    title: string;
+    detail?: string;
+    assignee?: string;
+    status?: 'open' | 'in_progress' | 'done';
+    publishToKb?: boolean;
+  }) {
+    setBusy(true);
+    try {
+      const res = await fetch('/api/reports', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'save_action', ...payload }),
+      });
+      if (res.ok) {
+        setAddingAction(false);
+        showToast(payload.publishToKb ? 'Pushed to KB' : 'Saved');
+        await loadReviews();
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function exportFinancialCsv() {
+    if (!financial) return;
+    downloadCsv(`pnl-${period}.csv`, [
+      ['Unit', 'Region', 'Bookings', 'Occ %', 'Gross', 'Payout', 'Cleaning', 'Mgmt', 'Margin', 'Net'],
+      ...financial.units.map((u) => [
+        u.unit, u.region, String(u.bookings), `${u.occPct}%`,
+        String(u.grossRevenue ?? ''), String(u.payout ?? ''), String(u.cleaningCost ?? ''),
+        String(u.mgmtFee ?? ''), String(u.grossMargin ?? ''), String(u.netProfit ?? ''),
+      ]),
+    ]);
+    showToast('CSV exported');
+  }
+
+  function exportTaxCsv() {
+    if (!tax) return;
+    downloadCsv(`tax-${tax.month}.csv`, [
+      ['Month', 'Unit', 'Region', 'Nights', 'Guest-Nights', 'Prefectural', 'Municipal', 'Total'],
+      ...tax.byUnit.map((u) => [
+        tax.month, u.unit, u.region, String(u.stayNights), String(u.guestNights),
+        String(u.prefecturalTax), String(u.municipalTax), String(u.totalTax),
+      ]),
+    ]);
+    showToast('CSV exported');
+  }
+
+  return (
+    <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-[var(--bg)] relative" data-ui-lang={lang}>
+      {toast && (
+        <div className="fixed top-4 right-4 z-50 px-3.5 py-1.5 rounded-full bg-[var(--surface)] border border-[var(--border-strong)] text-[12.5px] font-medium shadow-lg">
+          {toast}
+        </div>
+      )}
+
+      {/* UNIT P&L SHEET */}
+      {selectedUnitSheet && (
+        <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4" onClick={() => setSelectedUnitSheet(null)}>
+          <div className="rounded-t-3xl sm:rounded-3xl bg-[var(--surface)] border border-[var(--border-strong)] max-w-md w-full p-5 space-y-4 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+            <div className="w-10 h-1 rounded-full bg-[var(--border-strong)] mx-auto sm:hidden" />
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-[18px] font-bold">{selectedUnitSheet.unit}</h3>
+                <p className="text-[12.5px] text-[var(--text-secondary)]">
+                  {selectedUnitSheet.region} · {selectedUnitSheet.occPct}%
+                </p>
+              </div>
+              <button type="button" onClick={() => setSelectedUnitSheet(null)} className="w-8 h-8 rounded-full bg-[var(--surface-2)] flex items-center justify-center cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="divide-y divide-[var(--border)] rounded-2xl bg-[var(--surface-2)]/55 px-4 text-[13.5px]">
+              {(
+                [
+                  ['Revenue', fmtYen(selectedUnitSheet.grossRevenue)],
+                  ['Payout', fmtYen(selectedUnitSheet.payout)],
+                  ['OTA Fee', fmtYen(selectedUnitSheet.commission)],
+                  ['Cleaning', fmtYen(selectedUnitSheet.cleaningCost)],
+                  ['Mgmt Fee', fmtYen(selectedUnitSheet.mgmtFee)],
+                  ['Margin', `${fmtYen(selectedUnitSheet.grossMargin)} (${selectedUnitSheet.grossMarginPct ?? 0}%)`],
+                  ['Fixed Cost', fmtYen(selectedUnitSheet.fixedCost)],
+                  ['Net Profit', fmtYen(selectedUnitSheet.netProfit)],
+                  ['ADR / RevPAR', `${fmtYen(selectedUnitSheet.adr)} / ${fmtYen(selectedUnitSheet.revpar)}`],
+                ] as const
+              ).map(([k, v]) => (
+                <div key={k} className="py-2.5 flex justify-between gap-2">
+                  <span className="text-[var(--text-secondary)]">{k}</span>
+                  <strong className="tabular-nums">{v}</strong>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAX UNIT SPLIT SHEET */}
+      {selectedTaxUnit && (
+        <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4" onClick={() => setSelectedTaxUnit(null)}>
+          <div className="rounded-t-3xl sm:rounded-3xl bg-[var(--surface)] border border-[var(--border-strong)] max-w-sm w-full p-5 space-y-4 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between">
+              <h3 className="text-[17px] font-bold">{selectedTaxUnit.unit}</h3>
+              <button type="button" onClick={() => setSelectedTaxUnit(null)} className="w-8 h-8 rounded-full bg-[var(--surface-2)] flex items-center justify-center cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="divide-y divide-[var(--border)] rounded-2xl bg-[var(--surface-2)]/55 px-4 text-[13.5px]">
+              <div className="py-2.5 flex justify-between"><span className="text-[var(--text-secondary)]">Guest-Nights</span><strong className="tabular-nums">{selectedTaxUnit.guestNights}</strong></div>
+              <div className="py-2.5 flex justify-between"><span className="text-[var(--text-secondary)]">Prefectural</span><strong className="tabular-nums">{fmtYen(selectedTaxUnit.prefecturalTax)}</strong></div>
+              <div className="py-2.5 flex justify-between"><span className="text-[var(--text-secondary)]">Municipal</span><strong className="tabular-nums">{fmtYen(selectedTaxUnit.municipalTax)}</strong></div>
+              <div className="py-2.5 flex justify-between"><span className="text-[var(--text-secondary)]">Total Due</span><strong className="tabular-nums">{fmtYen(selectedTaxUnit.totalTax)}</strong></div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MISSING DATA MODAL */}
+      {showIssuesModal && financial && (
+        <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4" onClick={() => setShowIssuesModal(false)}>
+          <div className="rounded-t-3xl sm:rounded-3xl bg-[var(--surface)] border border-[var(--border-strong)] max-w-md w-full max-h-[80dvh] flex flex-col overflow-hidden shadow-2xl" onClick={(e) => e.stopPropagation()}>
+            <div className="px-5 py-4 border-b border-[var(--border)] flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Dot color="amber" />
+                <h3 className="text-[16px] font-bold">Missing Data ({financial.issues.length})</h3>
+              </div>
+              <button type="button" onClick={() => setShowIssuesModal(false)} className="w-8 h-8 rounded-full bg-[var(--surface-2)] flex items-center justify-center cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto divide-y divide-[var(--border)] px-5 py-2 text-[13px]">
+              {financial.issues.map((iss, i) => (
+                <div key={i} className="py-2.5 flex justify-between gap-2">
+                  <span className="font-medium">{iss.unit} · {iss.checkin}</span>
+                  <span className="text-amber-500 text-right">{iss.detail}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* REVIEW DETAIL & AI REPLY SHEET */}
+      {selectedReview && (
+        <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4" onClick={() => setSelectedReview(null)}>
+          <div className="rounded-t-3xl sm:rounded-3xl bg-[var(--surface)] border border-[var(--border-strong)] max-w-lg w-full max-h-[85dvh] flex flex-col overflow-hidden shadow-2xl" onClick={(e) => e.stopPropagation()}>
+            <div className="w-10 h-1 rounded-full bg-[var(--border-strong)] mx-auto mt-2.5 sm:hidden" />
+            <div className="px-5 py-4 border-b border-[var(--border)] flex items-center justify-between">
+              <div>
+                <h3 className="text-[17px] font-bold">{selectedReview.unit}</h3>
+                <p className="text-[12px] text-[var(--text-secondary)]">
+                  {selectedReview.ota} · {selectedReview.review_date} · {selectedReview.overall_score ?? '—'}/{selectedReview.score_scale}
+                </p>
+              </div>
+              <button type="button" onClick={() => setSelectedReview(null)} className="w-8 h-8 rounded-full bg-[var(--surface-2)] flex items-center justify-center cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-5 space-y-4">
+              <div className="text-[14px] leading-relaxed space-y-1.5">
+                {selectedReview.comments && <p>{selectedReview.comments}</p>}
+                {selectedReview.positive_text && <p className="text-[var(--ok)] text-[13px]">+ {selectedReview.positive_text}</p>}
+                {selectedReview.negative_text && <p className="text-amber-500 text-[13px]">− {selectedReview.negative_text}</p>}
+              </div>
+
+              {(replyDrafts[selectedReview.id] ?? selectedReview.draft_reply ?? '') && (
+                <textarea
+                  rows={4}
+                  value={replyDrafts[selectedReview.id] ?? selectedReview.draft_reply ?? ''}
+                  onChange={(e) => setReplyDrafts((prev) => ({ ...prev, [selectedReview.id]: e.target.value }))}
+                  className="apple-input w-full p-3 text-[13.5px] leading-relaxed"
+                />
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border)]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const rev = selectedReview;
+                    setSelectedReview(null);
+                    setReviewSub('actions');
+                    setAddingAction(true);
+                    setActionDraft({
+                      propertyId: String(rev.property_id),
+                      category: 'Guide',
+                      title: `Follow up: ${(rev.negative_text || rev.comments || 'Feedback').slice(0, 60)}`,
+                      detail: rev.negative_text || rev.comments || '',
+                      assignee: 'Owner',
+                    });
+                  }}
+                  className="text-[12.5px] font-semibold text-[var(--text-secondary)] cursor-pointer"
+                >
+                  + Action
+                </button>
+                <div className="flex items-center gap-2">
+                  <button type="button" disabled={busy} onClick={() => draftReply(selectedReview.id)} className="apple-btn h-9 px-3 text-[13px]">
+                    <Sparkles className="w-3.5 h-3.5 text-[var(--accent)]" />
+                    <span>AI Reply</span>
+                  </button>
+                  {(replyDrafts[selectedReview.id] ?? selectedReview.draft_reply) && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard.writeText(replyDrafts[selectedReview.id] ?? selectedReview.draft_reply ?? '');
+                          showToast('Copied');
+                        }}
+                        className="apple-btn h-9 px-2.5"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => markReplied(selectedReview.id, replyDrafts[selectedReview.id] ?? selectedReview.draft_reply ?? '')}
+                        className="apple-btn apple-btn-primary h-9 px-3 text-[13px]"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        <span>Done</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MINIMAL HEADER */}
+      <header className="shrink-0 border-b border-[var(--border)] bg-[var(--surface)] px-4 md:px-6 py-2.5">
+        <div className="max-w-[1320px] mx-auto flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <h1 className="text-[17px] md:text-[19px] font-bold tracking-tight">Reports</h1>
+            {subTab === 'financial' && financial && financial.issues.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowIssuesModal(true)}
+                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-amber-500/12 text-amber-500 text-[11.5px] font-semibold cursor-pointer"
+              >
+                <Dot color="amber" />
+                <span>{financial.issues.length}</span>
+              </button>
+            )}
+          </div>
+
+          <div className="inline-flex p-0.5 rounded-xl bg-[var(--surface-2)] border border-[var(--border)]" role="tablist">
+            {(
+              [
+                ['financial', 'P&L', null],
+                ['tax', 'Tax', null],
+                ['reviews', 'Reviews', reviewsData?.summary.unrepliedRecent ?? null],
+              ] as const
+            ).map(([k, lbl, badge]) => (
+              <button
+                key={k}
+                type="button"
+                role="tab"
+                aria-selected={subTab === k}
+                onClick={() => setSubTab(k)}
+                className={`px-3 py-1.5 rounded-[10px] text-[12.5px] font-semibold transition-all flex items-center gap-1.5 cursor-pointer ${
+                  subTab === k ? 'bg-[var(--surface)] text-[var(--text)] shadow-sm' : 'text-[var(--text-secondary)]'
+                }`}
+              >
+                <span>{lbl}</span>
+                {badge ? <Dot color="amber" /> : null}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            {subTab === 'financial' && (
+              <>
+                <div className="hidden sm:inline-flex p-0.5 rounded-lg bg-[var(--surface-2)] border border-[var(--border)]">
+                  {(
+                    [
+                      ['last_month', 'Last'],
+                      ['this_month', 'Now'],
+                      ['future', 'Next'],
+                      ['rolling_12m', '12M'],
+                    ] as const
+                  ).map(([k, label]) => (
+                    <button
+                      key={k}
+                      type="button"
+                      onClick={() => setPeriod(k)}
+                      className={`px-2 py-1 rounded-md text-[11.5px] font-semibold cursor-pointer ${
+                        period === k ? 'bg-[var(--surface)] text-[var(--text)] shadow-sm' : 'text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <button type="button" onClick={exportFinancialCsv} aria-label="Export CSV" className="apple-btn !min-h-[30px] h-8 w-8 !px-0">
+                  <Download className="w-3.5 h-3.5" />
+                </button>
+              </>
+            )}
+
+            {subTab === 'tax' && (
+              <>
+                <input
+                  type="month"
+                  value={taxMonth}
+                  onChange={(e) => setTaxMonth(e.target.value)}
+                  className="apple-input !min-h-[30px] h-8 px-2 text-[12px]"
+                />
+                <button type="button" onClick={exportTaxCsv} aria-label="Export CSV" className="apple-btn apple-btn-primary !min-h-[30px] h-8 w-8 !px-0">
+                  <Download className="w-3.5 h-3.5" />
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      </header>
+
+      {/* BODY */}
+      <div className="flex-1 min-h-0 overflow-y-auto lg:overflow-hidden px-4 md:px-6 py-4">
+        <div className="max-w-[1320px] mx-auto lg:h-full flex flex-col gap-4 pb-6 lg:pb-0">
+          {subTab === 'financial' && financial?.kpis ? (
+            <div className="lg:flex-1 lg:min-h-0 grid grid-cols-1 lg:grid-cols-[1.25fr_1fr] gap-4 lg:overflow-hidden">
+              {/* LEFT: 4 KPI TILES + 12M CHART + COST BAR */}
+              <div className="flex flex-col gap-4 lg:min-h-0">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 shrink-0">
+                  {(
+                    [
+                      ['Revenue', fmtCompactYen(financial.kpis.grossRevenue), `${financial.kpis.bookings} stays`, 'green'],
+                      ['Margin', fmtCompactYen(financial.kpis.grossMargin), `${financial.kpis.grossMarginPct}%`, financial.kpis.grossMarginPct >= 45 ? 'green' : 'amber'],
+                      ['Occupancy', `${financial.kpis.occPct}%`, `${financial.kpis.occupiedNights}n`, financial.kpis.occPct >= 55 ? 'green' : 'amber'],
+                      ['Net Profit', fmtCompactYen(financial.kpis.netProfit), fmtCompactYen(financial.kpis.revpar), financial.kpis.netProfit >= 0 ? 'green' : 'red'],
+                    ] as Array<[string, string, string, DotColor]>
+                  ).map(([lbl, big, sub, dot]) => (
+                    <div key={lbl} className="rounded-3xl bg-[var(--surface)] border border-[var(--border)] p-4 flex flex-col justify-between gap-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[12px] font-semibold text-[var(--text-secondary)]">{lbl}</span>
+                        <Dot color={dot} />
+                      </div>
+                      <div className="text-[22px] font-bold tracking-tight tabular-nums leading-none">{big}</div>
+                      <div className="text-[11.5px] text-[var(--text-secondary)] tabular-nums">{sub}</div>
+                    </div>
+                  ))}
+                </div>
+
+                {financial.monthlyTrend && <MinimalTrendChart trend={financial.monthlyTrend} />}
+                <MinimalCostBar kpis={financial.kpis} />
+              </div>
+
+              {/* RIGHT: SWITCHABLE UNITS / REGIONS / OTAS */}
+              <div className="rounded-3xl bg-[var(--surface)] border border-[var(--border)] flex flex-col min-h-[320px] lg:min-h-0 overflow-hidden">
+                <div className="px-4 py-3 border-b border-[var(--border)] flex items-center justify-between shrink-0">
+                  <div className="inline-flex p-0.5 rounded-xl bg-[var(--surface-2)]">
+                    {(
+                      [
+                        ['units', 'Units'],
+                        ['regions', 'Regions'],
+                        ['otas', 'OTAs'],
+                      ] as const
+                    ).map(([k, lbl]) => (
+                      <button
+                        key={k}
+                        type="button"
+                        onClick={() => setListMode(k)}
+                        className={`px-3 py-1 rounded-lg text-[12px] font-semibold cursor-pointer ${
+                          listMode === k ? 'bg-[var(--surface)] text-[var(--text)] shadow-xs' : 'text-[var(--text-secondary)]'
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                  <span className="text-[12px] font-semibold text-[var(--text-secondary)] tabular-nums">
+                    {financial.range.label.split(' ')[0]}
+                  </span>
+                </div>
+
+                <div className="flex-1 overflow-y-auto divide-y divide-[var(--border)]">
+                  {listMode === 'units' &&
+                    rankedUnits.map((u) => {
+                      const pct = u.grossRevenue ? Math.max(4, Math.round((u.grossRevenue / maxUnitRev) * 100)) : 0;
+                      const dc: DotColor = (u.grossMarginPct ?? 0) >= 45 ? 'green' : (u.grossMarginPct ?? 0) >= 25 ? 'amber' : 'red';
+                      return (
+                        <button
+                          key={u.propertyId}
+                          type="button"
+                          onClick={() => setSelectedUnitSheet(u)}
+                          className="w-full px-4 py-3 text-left hover:bg-[var(--surface-hover)]/45 cursor-pointer space-y-1.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="flex items-center gap-2 font-semibold text-[14px] truncate">
+                              <Dot color={dc} />
+                              <span className="truncate">{u.unit}</span>
+                            </span>
+                            <span className="flex items-center gap-1.5 font-bold text-[13.5px] text-[var(--ok)] tabular-nums shrink-0">
+                              {fmtCompactYen(u.grossMargin)}
+                              <ChevronRight className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2.5">
+                            <div className="flex-1 h-1.5 rounded-full bg-[var(--surface-2)] overflow-hidden">
+                              <div className="h-full rounded-full bg-[var(--accent)]" style={{ width: `${pct}%` }} />
+                            </div>
+                            <span className="text-[11.5px] text-[var(--text-secondary)] tabular-nums shrink-0">{u.occPct}%</span>
+                          </div>
+                        </button>
+                      );
+                    })}
+
+                  {listMode === 'regions' &&
+                    financial.regions.map((r) => (
+                      <div key={r.region} className="px-4 py-3.5 flex items-center justify-between text-[14px]">
+                        <span className="flex items-center gap-2 font-semibold">
+                          <Dot color={r.occPct >= 55 ? 'green' : 'amber'} />
+                          <span>{r.region}</span>
+                        </span>
+                        <span className="font-bold tabular-nums">{fmtCompactYen(r.grossRevenue)} · {r.occPct}%</span>
+                      </div>
+                    ))}
+
+                  {listMode === 'otas' &&
+                    financial.channels.map((c) => (
+                      <div key={c.ota} className="px-4 py-3.5 flex items-center justify-between text-[14px]">
+                        <span className="font-semibold">{c.ota === 'ABB' ? 'Airbnb' : c.ota === 'BKG' ? 'Booking' : c.ota}</span>
+                        <span className="font-bold tabular-nums">{fmtCompactYen(c.grossRevenue)} · {c.effectiveCommPct}%</span>
+                      </div>
+                    ))}
+                </div>
+              </div>
+            </div>
+          ) : subTab === 'tax' && tax ? (
+            <div className="flex-1 min-h-0 flex flex-col gap-4 lg:overflow-hidden">
+              <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 shrink-0">
+                <div className="col-span-2 lg:col-span-1 rounded-3xl bg-[var(--surface)] border border-[var(--border)] p-4 flex flex-col justify-between">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[12px] font-semibold text-[var(--text-secondary)]">Tax Due</span>
+                    <Dot color="green" />
+                  </div>
+                  <div className="text-[24px] font-bold tabular-nums mt-1">{fmtYen(tax.totalTaxDue)}</div>
+                  <div className="flex items-center justify-between mt-1">
+                    <span className="text-[11.5px] text-[var(--text-secondary)]">{tax.totalGuestNights} gn</span>
+                    {onOpenTaxSettings && (
+                      <button type="button" onClick={onOpenTaxSettings} className="text-[11.5px] font-semibold text-[var(--accent)] cursor-pointer">
+                        Rules ›
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {tax.byJurisdiction.map((j) => (
+                  <div key={j.jurisdiction} className="rounded-3xl bg-[var(--surface)] border border-[var(--border)] p-4 flex flex-col justify-between">
+                    <span className="text-[12px] font-semibold text-[var(--text-secondary)] truncate">{j.jurisdiction.replace(' Prefecture', '')}</span>
+                    <div className="text-[20px] font-bold tabular-nums mt-1">{fmtYen(j.taxDue)}</div>
+                    <span className="text-[11.5px] text-[var(--text-secondary)] tabular-nums">{j.guestNights} gn</span>
+                  </div>
+                ))}
+              </div>
+
+              <div className="flex-1 min-h-0 rounded-3xl bg-[var(--surface)] border border-[var(--border)] overflow-y-auto divide-y divide-[var(--border)]">
+                {tax.byUnit.map((u) => (
+                  <button
+                    key={u.propertyId}
+                    type="button"
+                    onClick={() => setSelectedTaxUnit(u)}
+                    className="w-full px-4 py-3 flex items-center justify-between hover:bg-[var(--surface-hover)]/45 cursor-pointer text-[14px]"
+                  >
+                    <span className="font-semibold">{u.unit}</span>
+                    <span className="flex items-center gap-2 font-bold tabular-nums">
+                      {fmtYen(u.totalTax)}
+                      <ChevronRight className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : reviewsData ? (
+            <div className="flex-1 min-h-0 flex flex-col gap-3 lg:overflow-hidden">
+              <div className="flex items-center justify-between gap-2 shrink-0">
+                <div className="inline-flex p-0.5 rounded-xl bg-[var(--surface-2)] border border-[var(--border)]">
+                  {(
+                    [
+                      ['inbox', `New (${recentUnreplied.length})`],
+                      ['scorecards', 'Units'],
+                      ['actions', `Actions (${reviewsData.summary.openActions})`],
+                    ] as const
+                  ).map(([k, label]) => (
+                    <button
+                      key={k}
+                      type="button"
+                      onClick={() => setReviewSub(k)}
+                      className={`px-3 py-1 rounded-[10px] text-[12.5px] font-semibold cursor-pointer ${
+                        reviewSub === k ? 'bg-[var(--surface)] text-[var(--text)] shadow-sm' : 'text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                {reviewSub === 'inbox' && allUnreplied.length > recentUnreplied.length && (
+                  <button
+                    type="button"
+                    onClick={() => setShowOlderReviews((v) => !v)}
+                    className="text-[12px] font-semibold text-[var(--accent)] cursor-pointer"
+                  >
+                    {showOlderReviews ? 'Last 30d' : `All (${allUnreplied.length})`}
+                  </button>
+                )}
+
+                {reviewSub === 'actions' && (
+                  <button type="button" onClick={() => setAddingAction((v) => !v)} className="apple-btn apple-btn-primary !min-h-[32px] h-8 px-3 text-[12.5px]">
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="flex-1 min-h-0 overflow-y-auto">
+                {reviewSub === 'inbox' ? (
+                  <div className="rounded-3xl bg-[var(--surface)] border border-[var(--border)] divide-y divide-[var(--border)] overflow-hidden">
+                    {displayedReviews.length === 0 ? (
+                      <div className="py-14 text-center font-semibold text-[var(--ok)]">All replied</div>
+                    ) : (
+                      displayedReviews.slice(0, 30).map((rev) => {
+                        const ratio = rev.overall_score ? rev.overall_score / rev.score_scale : 1;
+                        return (
+                          <button
+                            key={rev.id}
+                            type="button"
+                            onClick={() => setSelectedReview(rev)}
+                            className="w-full px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-[var(--surface-hover)]/45 cursor-pointer text-left"
+                          >
+                            <span className="flex items-center gap-2.5 min-w-0">
+                              <Dot color={ratio >= 0.9 ? 'green' : ratio >= 0.75 ? 'amber' : 'red'} />
+                              <span className="font-semibold text-[14px] truncate">{rev.unit}</span>
+                              <span className="text-[12px] text-[var(--text-secondary)] tabular-nums shrink-0">{rev.review_date}</span>
+                            </span>
+                            <span className="flex items-center gap-2 font-bold tabular-nums text-[14px] shrink-0">
+                              {rev.overall_score ?? '—'}/{rev.score_scale}
+                              <ChevronRight className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+                            </span>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                ) : reviewSub === 'scorecards' ? (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
+                    {reviewsData.scorecards.map((sc) => (
+                      <div key={sc.propertyId} className="rounded-3xl bg-[var(--surface)] border border-[var(--border)] p-4 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-[14px] truncate">{sc.unit}</span>
+                          <Dot color={sc.alert ? 'amber' : 'green'} />
+                        </div>
+                        <div className="flex items-baseline justify-between tabular-nums">
+                          <span className="text-[22px] font-bold">{sc.abbScore !== null ? `${sc.abbScore}★` : '—'}</span>
+                          <span className="text-[14px] font-semibold text-[var(--text-secondary)]">{sc.bkgScore ?? '—'}</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {addingAction && (
+                      <div className="rounded-3xl bg-[var(--surface)] border border-[var(--accent)]/45 p-4 space-y-3">
+                        <div className="grid grid-cols-2 gap-2">
+                          <select
+                            value={actionDraft.propertyId}
+                            onChange={(e) => setActionDraft({ ...actionDraft, propertyId: e.target.value })}
+                            className="apple-input h-9 px-3 text-[13px]"
+                          >
+                            {reviewsData.scorecards.map((s) => (
+                              <option key={s.propertyId} value={s.propertyId}>{s.unit}</option>
+                            ))}
+                          </select>
+                          <select
+                            value={actionDraft.category}
+                            onChange={(e) => setActionDraft({ ...actionDraft, category: e.target.value })}
+                            className="apple-input h-9 px-3 text-[13px]"
+                          >
+                            {['Guide', 'Cleaning', 'Maintenance', 'Amenities', 'Listing'].map((c) => (
+                              <option key={c} value={c}>{c}</option>
+                            ))}
+                          </select>
+                        </div>
+                        <input
+                          type="text"
+                          value={actionDraft.title}
+                          onChange={(e) => setActionDraft({ ...actionDraft, title: e.target.value })}
+                          placeholder="Action title"
+                          className="apple-input w-full h-9 px-3 text-[13px]"
+                        />
+                        <div className="flex justify-end gap-2">
+                          <button type="button" onClick={() => setAddingAction(false)} className="apple-btn !min-h-[32px] text-[12.5px]">Cancel</button>
+                          <button
+                            type="button"
+                            disabled={busy || !actionDraft.title.trim()}
+                            onClick={() => saveAction({ propertyId: Number(actionDraft.propertyId), category: actionDraft.category, title: actionDraft.title, status: 'open' })}
+                            className="apple-btn apple-btn-primary !min-h-[32px] text-[12.5px]"
+                          >
+                            Save
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="rounded-3xl bg-[var(--surface)] border border-[var(--border)] divide-y divide-[var(--border)] overflow-hidden">
+                      {reviewsData.actions.map((act) => (
+                        <div key={act.id} className="px-4 py-3 flex items-center justify-between gap-3">
+                          <div className="min-w-0 flex items-center gap-2.5">
+                            <Dot color={act.status === 'done' ? 'green' : 'amber'} />
+                            <span className={`font-semibold text-[13.5px] truncate ${act.status === 'done' ? 'line-through opacity-50' : ''}`}>
+                              {act.unit} · {act.title}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {act.status !== 'done' && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => saveAction({ actionId: act.id, propertyId: act.property_id, title: act.title, status: 'done' })}
+                                className="apple-btn !min-h-[30px] h-7 px-2.5 text-[12px]"
+                              >
+                                Done
+                              </button>
+                            )}
+                            {!act.pushed_kb_id && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => saveAction({ actionId: act.id, propertyId: act.property_id, category: act.category, title: act.title, status: 'done', publishToKb: true })}
+                                className="apple-btn !min-h-[30px] h-7 px-2.5 text-[12px] !text-[var(--accent)]"
+                              >
+                                <BookPlus className="w-3.5 h-3.5" />
+                                <span>KB</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="flex-1 flex items-center justify-center text-[13.5px] text-[var(--text-secondary)]">Loading...</div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

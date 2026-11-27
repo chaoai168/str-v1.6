@@ -1,0 +1,896 @@
+import type { DatabaseSync } from 'node:sqlite';
+import { recordAudit } from '../db';
+import {
+  STAGE_KEYS,
+  type CleanStatus,
+  type DraftOrigin,
+  type DraftRecord,
+  type JobRecord,
+  type MessageLang,
+  type MessageRecord,
+  type PropertyRecord,
+  type ReservationStageRecord,
+  type ReservationSummary,
+  type StageKey,
+  type StageState,
+  type UserSessionInfo,
+} from '../types';
+import { assertPropertyAccess } from './auth';
+import { dispatchGuestMessage, verifyUncertainMessageDelivery } from './beds24';
+import { emitAppEvent } from './events';
+import { completeJob, createJob, markJobRunning, runSerializedForReservation } from './jobs';
+import { maybeCreateKbProposalFromHostReply } from './kb';
+import { scheduleInstantMirrorUpdate } from './mirror';
+import { readSettings } from './settings';
+import {
+  applyStageDependencyRules,
+  cleanArchiveCheck,
+  evaluateStagesForReservation,
+  reRenderStagedDrafts,
+  retireStaleEnquiries,
+} from './staging';
+import { buildReservationTemplateVars, computeTemplateHash, renderTemplateBody, resolveEffectiveTemplate } from './templates';
+
+function todayJstDate(): string {
+  const now = new Date();
+  const jst = new Date(now.getTime() + 9 * 3600_000);
+  return jst.toISOString().slice(0, 10);
+}
+
+function daysBetween(a: string, b: string): number {
+  return Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86400_000);
+}
+
+export function listReservationsForUser(
+  db: DatabaseSync,
+  user: UserSessionInfo,
+  search = ''
+): ReservationSummary[] {
+  if (user.role !== 'owner' && !user.allowedPropertyIds.length) {
+    return [];
+  }
+
+  // Ensure stale enquiries (older than enq_retire_hours with no pending guest reply) are retired
+  retireStaleEnquiries(db);
+
+  const where: string[] = [`(r.status = 'confirmed' OR (r.status = 'enquiry' AND r.retired_at IS NULL))`];
+  const params: Array<string | number> = [];
+
+  if (user.role !== 'owner') {
+    const ph = user.allowedPropertyIds.map(() => '?').join(',');
+    where.push(`r.property_id IN (${ph})`);
+    params.push(...user.allowedPropertyIds);
+  }
+
+  const q = search.trim().toLowerCase();
+  if (q) {
+    const like = `%${q}%`;
+    where.push(
+      `(lower(r.guest_first || ' ' || r.guest_last) LIKE ? OR lower(p.code) LIKE ? OR lower(p.name_en) LIKE ? OR lower(p.name_ja) LIKE ? OR lower(r.reservation_no) LIKE ?)`
+    );
+    params.push(like, like, like, like, like);
+  }
+
+  const rows = db
+    .prepare(
+      `SELECT
+         r.id, r.beds24_ref, r.reservation_no, r.property_id,
+         p.code AS property_code, p.name_en AS property_name_en, p.name_ja AS property_name_ja, p.region,
+         r.status, r.ota, r.checkin, r.checkout, r.nights,
+         r.guest_first, r.guest_last, r.guest_lang, r.adults, r.children, r.infants, r.act_ttl,
+         r.payout, r.clean_status, r.reply_not_required, r.needs_reply, r.manual_notes,
+         r.received_at, r.modified_at,
+         (SELECT sent_at FROM messages m WHERE m.reservation_id = r.id ORDER BY m.sent_at DESC LIMIT 1) AS last_message_at,
+         (SELECT substr(body_original, 1, 90) FROM messages m WHERE m.reservation_id = r.id ORDER BY m.sent_at DESC LIMIT 1) AS last_message_preview,
+         (SELECT stage_key FROM reservation_stages s WHERE s.reservation_id = r.id AND s.state IN ('Draft', 'Queued', 'Check', 'Failed') ORDER BY s.id ASC LIMIT 1) AS due_stage
+       FROM reservations r
+       JOIN properties p ON p.id = r.property_id
+       WHERE ${where.join(' AND ')}
+       ORDER BY r.checkin ASC, r.id ASC`
+    )
+    .all(...params) as Array<
+    Omit<ReservationSummary, 'urgency_group' | 'urgency_badge'> & {
+      received_at?: string | null;
+      modified_at?: string | null;
+      act_ttl?: number | null;
+    }
+  >;
+
+  const allStageRows = db
+    .prepare(`SELECT * FROM reservation_stages ORDER BY reservation_id, id ASC`)
+    .all() as unknown as ReservationStageRecord[];
+  const stagesByRes = new Map<number, ReservationStageRecord[]>();
+  for (const s of allStageRows) {
+    const arr = stagesByRes.get(s.reservation_id) || [];
+    arr.push(s);
+    stagesByRes.set(s.reservation_id, arr);
+  }
+
+  const today = todayJstDate();
+  const nowMs = Date.now();
+  const dueWarningHours = readSettings(db).due_warning_hours;
+
+  const enriched: ReservationSummary[] = rows.map((row) => {
+    const daysToCheckin = daysBetween(today, row.checkin);
+    const daysToCheckout = daysBetween(today, row.checkout);
+    const evaluated =
+      row.status === 'enquiry'
+        ? []
+        : evaluateStagesForReservation(row, stagesByRes.get(row.id) || [], nowMs, dueWarningHours);
+
+    const overdueStage = evaluated.find((s) => s.visible && s.urgency === 'red');
+    const dueStage = evaluated.find((s) => s.visible && s.urgency === 'amber');
+
+    // Clean deadline = 15:00 JST on checkout day (archive_at)
+    const cleanDeadlineMs = Date.parse(`${row.checkout}T15:00:00+09:00`);
+    const cleanPending = row.status === 'confirmed' && !['Skip', 'Done'].includes(row.clean_status);
+    const cleanOverdue = cleanPending && Number.isFinite(cleanDeadlineMs) && cleanDeadlineMs < nowMs;
+    const cleanDueSoon =
+      cleanPending &&
+      Number.isFinite(cleanDeadlineMs) &&
+      cleanDeadlineMs >= nowMs &&
+      cleanDeadlineMs <= nowMs + dueWarningHours * 3600_000;
+
+    let urgency_group: ReservationSummary['urgency_group'] = 'upcoming';
+    let urgency_badge = daysToCheckin === 0 ? 'Arriving today' : `In ${daysToCheckin} days`;
+
+    if (row.status === 'enquiry') {
+      urgency_group = row.needs_reply === 1 && row.reply_not_required === 0 ? 'action' : 'enquiry';
+      urgency_badge = row.needs_reply === 1 && row.reply_not_required === 0 ? 'Waiting for reply' : 'Enquiry';
+    } else if (row.needs_reply === 1 && row.reply_not_required === 0) {
+      urgency_group = 'action';
+      urgency_badge = 'Waiting for reply';
+    } else if (overdueStage) {
+      urgency_group = 'action';
+      urgency_badge = `${overdueStage.stage_key.replace('_', ' ')} overdue`;
+    } else if (cleanOverdue) {
+      urgency_group = 'action';
+      urgency_badge = 'Clean overdue';
+    } else if (dueStage) {
+      urgency_group = 'action';
+      urgency_badge = `${dueStage.stage_key.replace('_', ' ')} due`;
+    } else if (cleanDueSoon) {
+      urgency_group = 'action';
+      urgency_badge = 'Clean due';
+    } else if (daysToCheckin <= 0 && daysToCheckout > 0) {
+      urgency_group = 'staying';
+      urgency_badge = 'Staying';
+    } else if (daysToCheckout <= 0) {
+      urgency_group = 'checked_out';
+      urgency_badge = 'Checked out';
+    }
+
+    return {
+      ...row,
+      due_stage: (overdueStage?.stage_key || dueStage?.stage_key || row.due_stage) as StageKey | null,
+      urgency_group,
+      urgency_badge,
+    };
+  });
+
+  const groupRank: Record<ReservationSummary['urgency_group'], number> = {
+    action: 0,
+    staying: 1,
+    upcoming: 2,
+    enquiry: 3,
+    checked_out: 4,
+  };
+
+  enriched.sort((a, b) => {
+    const gr = groupRank[a.urgency_group] - groupRank[b.urgency_group];
+    if (gr !== 0) return gr;
+    // Within ACTION NEEDED, pop "Waiting for reply" to the very top (newest guest message first)
+    const aWaiting = a.needs_reply === 1 && a.reply_not_required === 0 ? 0 : 1;
+    const bWaiting = b.needs_reply === 1 && b.reply_not_required === 0 ? 0 : 1;
+    if (aWaiting !== bWaiting) return aWaiting - bWaiting;
+    if (aWaiting === 0 && a.last_message_at !== b.last_message_at) {
+      return String(b.last_message_at || '').localeCompare(String(a.last_message_at || ''));
+    }
+    if (a.checkin !== b.checkin) return a.checkin.localeCompare(b.checkin);
+    return a.id - b.id;
+  });
+
+  return enriched;
+}
+
+export function getReservationDetail(
+  db: DatabaseSync,
+  user: UserSessionInfo,
+  reservationId: number
+) {
+  const row = db
+    .prepare(
+      `SELECT r.*, p.code AS property_code, p.name_en AS property_name_en, p.name_ja AS property_name_ja,
+              p.region, p.checkin_time, p.checkout_time, p.variables_json
+       FROM reservations r
+       JOIN properties p ON p.id = r.property_id
+       WHERE r.id = ?`
+    )
+    .get(reservationId) as
+    | (ReservationSummary & {
+        checkin_time: string;
+        checkout_time: string;
+        variables_json: string;
+        phone: string | null;
+        email: string | null;
+        country: string | null;
+        subtotal: number | null;
+        cleaning_fee: number | null;
+        commission: number | null;
+        mgmt_fee: number | null;
+        margin: number | null;
+      })
+    | undefined;
+
+  if (!row) return null;
+  assertPropertyAccess(user, row.property_id);
+
+  const stagesRaw = db
+    .prepare('SELECT * FROM reservation_stages WHERE reservation_id = ? ORDER BY id ASC')
+    .all(reservationId) as unknown as ReservationStageRecord[];
+
+  const dueWarningHours = readSettings(db).due_warning_hours;
+  const stages = evaluateStagesForReservation(
+    row as unknown as {
+      ota: string;
+      nights: number;
+      checkin: string;
+      checkout: string;
+      received_at?: string | null;
+      modified_at?: string | null;
+      status: string;
+    },
+    stagesRaw,
+    Date.now(),
+    dueWarningHours
+  );
+
+  const messages = db
+    .prepare('SELECT * FROM messages WHERE reservation_id = ? ORDER BY sent_at ASC, id ASC')
+    .all(reservationId) as unknown as MessageRecord[];
+
+  const activeDraft = db
+    .prepare(
+      `SELECT * FROM drafts
+       WHERE reservation_id = ? AND state IN ('draft', 'sending', 'check', 'failed')
+       ORDER BY updated_at DESC LIMIT 1`
+    )
+    .get(reservationId) as DraftRecord | undefined;
+
+  return {
+    reservation: row,
+    stages,
+    messages,
+    activeDraft: activeDraft ?? null,
+  };
+}
+
+function loadOwnedReservation(db: DatabaseSync, user: UserSessionInfo, reservationId: number) {
+  const row = db
+    .prepare(
+      `SELECT r.*, p.code AS property_code, p.name_en AS property_name_en, p.name_ja AS property_name_ja,
+              p.region, p.checkin_time, p.checkout_time, p.variables_json
+       FROM reservations r
+       JOIN properties p ON p.id = r.property_id
+       WHERE r.id = ?`
+    )
+    .get(reservationId) as
+    | (Record<string, unknown> & {
+        id: number;
+        beds24_ref: string;
+        reservation_no: string;
+        property_id: number;
+        property_code: string;
+        property_name_en: string;
+        property_name_ja: string;
+        region: string;
+        checkin_time: string;
+        checkout_time: string;
+        variables_json: string;
+        guest_first: string;
+        guest_last: string;
+        guest_lang: MessageLang;
+        checkin: string;
+        checkout: string;
+        nights: number;
+        ota: string;
+        adults: number;
+        children: number;
+        clean_status: CleanStatus;
+        reply_not_required: number;
+        needs_reply: number;
+        manual_notes: string;
+      })
+    | undefined;
+
+  if (!row) return null;
+  assertPropertyAccess(user, row.property_id);
+  return row;
+}
+
+export function renderReservationTemplate(
+  db: DatabaseSync,
+  user: UserSessionInfo,
+  reservationId: number,
+  templateKey: string,
+  language: MessageLang
+) {
+  const res = loadOwnedReservation(db, user, reservationId);
+  if (!res) return null;
+
+  const prop = db.prepare('SELECT * FROM properties WHERE id = ?').get(res.property_id) as unknown as PropertyRecord;
+  const resolved = resolveEffectiveTemplate(db, prop.id, templateKey as never, language);
+  if (!resolved) return null;
+
+  const vars = buildReservationTemplateVars(
+    prop,
+    {
+      guest_first: res.guest_first,
+      guest_last: res.guest_last,
+      checkin: res.checkin,
+      checkout: res.checkout,
+      nights: res.nights,
+      reservation_no: res.reservation_no,
+      ota: res.ota,
+      adults: res.adults,
+      children: res.children,
+    },
+    language
+  );
+
+  const { rendered, unresolved } = renderTemplateBody(resolved.template.body, vars);
+  return {
+    rendered,
+    unresolved,
+    templateHash: computeTemplateHash(rendered),
+    isPropertyOverride: resolved.isOverride,
+    fallbackLang: resolved.fallbackLang,
+    language: resolved.template.language,
+  };
+}
+
+/**
+ * Synchronous <50ms SQLite save — keeps origin & template_hash cleanly separate from body.
+ */
+export function saveReservationDraft(
+  db: DatabaseSync,
+  user: UserSessionInfo,
+  reservationId: number,
+  input: {
+    templateKey?: string | null;
+    origin?: DraftOrigin;
+    templateHash?: string | null;
+    language: MessageLang;
+    body: string;
+    bodyJa?: string | null;
+  }
+): DraftRecord {
+  const res = loadOwnedReservation(db, user, reservationId);
+  if (!res) throw new Error('Reservation not found');
+
+  const now = new Date().toISOString();
+  const existing = db
+    .prepare(
+      `SELECT * FROM drafts WHERE reservation_id = ? AND state IN ('draft', 'failed') ORDER BY updated_at DESC LIMIT 1`
+    )
+    .get(reservationId) as DraftRecord | undefined;
+
+  // Determine true origin cleanly: never conflate edited text with raw template text
+  const normalizedBodyHash = computeTemplateHash(input.body);
+  let effectiveOrigin: DraftOrigin = input.origin || 'manual';
+  if (effectiveOrigin === 'template' && input.templateHash && input.templateHash !== normalizedBodyHash) {
+    effectiveOrigin = 'manual';
+  }
+
+  let draftId: number;
+  if (existing) {
+    db.prepare(
+      `UPDATE drafts
+       SET template_key = ?, origin = ?, template_hash = ?, language = ?, body = ?, body_ja = ?,
+           state = 'draft', error_detail = NULL, updated_by = ?, updated_at = ?
+       WHERE id = ?`
+    ).run(
+      input.templateKey ?? null,
+      effectiveOrigin,
+      input.templateHash ?? null,
+      input.language,
+      input.body,
+      input.bodyJa ?? null,
+      user.email,
+      now,
+      existing.id
+    );
+    draftId = existing.id;
+  } else {
+    const ins = db
+      .prepare(
+        `INSERT INTO drafts (reservation_id, template_key, origin, template_hash, language, body, body_ja, state, updated_by, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?)`
+      )
+      .run(
+        reservationId,
+        input.templateKey ?? null,
+        effectiveOrigin,
+        input.templateHash ?? null,
+        input.language,
+        input.body,
+        input.bodyJa ?? null,
+        user.email,
+        now
+      );
+    draftId = Number(ins.lastInsertRowid);
+  }
+
+  const saved = db.prepare('SELECT * FROM drafts WHERE id = ?').get(draftId) as unknown as DraftRecord;
+  recordAudit(db, user.email, 'save_draft', 'draft', draftId, existing ?? null, {
+    reservationId,
+    origin: saved.origin,
+    templateKey: saved.template_key,
+  });
+  emitAppEvent({ type: 'reservation_updated', reservationId, propertyId: res.property_id });
+  scheduleInstantMirrorUpdate(db);
+  return saved;
+}
+
+export function setReplyNotRequired(
+  db: DatabaseSync,
+  user: UserSessionInfo,
+  reservationId: number,
+  active: boolean
+): { reservationId: number; replyNotRequired: boolean } {
+  const res = loadOwnedReservation(db, user, reservationId);
+  if (!res) throw new Error('Reservation not found');
+
+  db.prepare(
+    `UPDATE reservations
+     SET reply_not_required = ?,
+         needs_reply = CASE WHEN ? = 1 THEN 0 ELSE needs_reply END,
+         modified_at = ?
+     WHERE id = ?`
+  ).run(active ? 1 : 0, active ? 1 : 0, new Date().toISOString(), reservationId);
+
+  recordAudit(
+    db,
+    user.email,
+    'set_reply_not_required',
+    'reservation',
+    reservationId,
+    { reply_not_required: res.reply_not_required },
+    { reply_not_required: active ? 1 : 0 }
+  );
+  emitAppEvent({ type: 'reservation_updated', reservationId, propertyId: res.property_id });
+  scheduleInstantMirrorUpdate(db);
+  return { reservationId, replyNotRequired: active };
+}
+
+export function retireEnquiry(
+  db: DatabaseSync,
+  user: UserSessionInfo,
+  reservationId: number
+): { reservationId: number; retiredAt: string } {
+  const res = loadOwnedReservation(db, user, reservationId);
+  if (!res) throw new Error('Reservation not found');
+  const now = new Date().toISOString();
+  db.prepare(
+    `UPDATE reservations
+     SET retired_at = ?, needs_reply = 0, reply_not_required = 1, modified_at = ?
+     WHERE id = ?`
+  ).run(now, now, reservationId);
+  recordAudit(db, user.email, 'retire_enquiry', 'reservation', reservationId, null, { retired_at: now });
+  emitAppEvent({ type: 'reservation_updated', reservationId, propertyId: res.property_id });
+  scheduleInstantMirrorUpdate(db);
+  return { reservationId, retiredAt: now };
+}
+
+export function setCleanStatus(
+  db: DatabaseSync,
+  user: UserSessionInfo,
+  reservationId: number,
+  cleanStatus: CleanStatus
+): { reservationId: number; cleanStatus: CleanStatus; archived: boolean } {
+  const res = loadOwnedReservation(db, user, reservationId);
+  if (!res) throw new Error('Reservation not found');
+
+  db.prepare(`UPDATE reservations SET clean_status = ?, modified_at = ? WHERE id = ?`).run(
+    cleanStatus,
+    new Date().toISOString(),
+    reservationId
+  );
+
+  const archived = cleanArchiveCheck(db, reservationId);
+
+  recordAudit(
+    db,
+    user.email,
+    'set_clean_status',
+    'reservation',
+    reservationId,
+    { clean_status: res.clean_status },
+    { clean_status: cleanStatus, archived }
+  );
+  emitAppEvent({ type: 'reservation_updated', reservationId, propertyId: res.property_id });
+  scheduleInstantMirrorUpdate(db);
+  return { reservationId, cleanStatus, archived };
+}
+
+export function updateStageState(
+  db: DatabaseSync,
+  user: UserSessionInfo,
+  reservationId: number,
+  stageKey: StageKey,
+  state: StageState
+): ReservationStageRecord {
+  const res = loadOwnedReservation(db, user, reservationId);
+  if (!res) throw new Error('Reservation not found');
+  if (!STAGE_KEYS.includes(stageKey)) throw new Error('Invalid stage key');
+
+  const now = new Date().toISOString();
+  const sentAt = state === 'Y_Sent' ? now : null;
+
+  db.prepare(
+    `INSERT INTO reservation_stages (reservation_id, stage_key, state, sent_at, updated_at, updated_by)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(reservation_id, stage_key) DO UPDATE SET
+       state = excluded.state,
+       sent_at = COALESCE(excluded.sent_at, reservation_stages.sent_at),
+       updated_at = excluded.updated_at,
+       updated_by = excluded.updated_by`
+  ).run(reservationId, stageKey, state, sentAt, now, user.email);
+
+  applyStageDependencyRules(db, reservationId, stageKey, state, user.email);
+
+  const row = db
+    .prepare('SELECT * FROM reservation_stages WHERE reservation_id = ? AND stage_key = ?')
+    .get(reservationId, stageKey) as unknown as ReservationStageRecord;
+
+  recordAudit(db, user.email, 'update_stage', 'reservation_stage', `${reservationId}:${stageKey}`, null, {
+    state,
+  });
+  emitAppEvent({ type: 'reservation_updated', reservationId, propertyId: res.property_id });
+  scheduleInstantMirrorUpdate(db);
+  return row;
+}
+
+export function updateReservationEditableFields(
+  db: DatabaseSync,
+  user: UserSessionInfo,
+  reservationId: number,
+  patch: {
+    guestFirst?: string;
+    guestLast?: string;
+    actTtl?: number;
+    guestLang?: MessageLang;
+    phone?: string;
+    email?: string;
+  }
+): { reRenderedDrafts: number } {
+  const res = loadOwnedReservation(db, user, reservationId);
+  if (!res) throw new Error('Reservation not found');
+
+  const now = new Date().toISOString();
+  const updates: string[] = ['modified_at = ?'];
+  const params: Array<string | number | null> = [now];
+  let shouldReRender = false;
+
+  if (patch.guestFirst !== undefined) {
+    updates.push('guest_first = ?');
+    params.push(patch.guestFirst.trim());
+    shouldReRender = true;
+  }
+  if (patch.guestLast !== undefined) {
+    updates.push('guest_last = ?');
+    params.push(patch.guestLast.trim());
+    shouldReRender = true;
+  }
+  if (patch.actTtl !== undefined && Number.isFinite(patch.actTtl) && patch.actTtl > 0) {
+    updates.push('act_ttl = ?');
+    params.push(Math.round(patch.actTtl));
+    shouldReRender = true;
+  }
+  if (patch.guestLang !== undefined) {
+    updates.push('guest_lang = ?', `lang_source = 'manual'`);
+    params.push(patch.guestLang);
+    shouldReRender = true;
+  }
+  if (patch.phone !== undefined) {
+    updates.push('phone = ?');
+    params.push(patch.phone.trim() || null);
+  }
+  if (patch.email !== undefined) {
+    updates.push('email = ?');
+    params.push(patch.email.trim() || null);
+  }
+
+  params.push(reservationId);
+  db.prepare(`UPDATE reservations SET ${updates.join(', ')} WHERE id = ?`).run(...params);
+
+  const reRenderedDrafts = shouldReRender ? reRenderStagedDrafts(db, reservationId, user.email) : 0;
+
+  recordAudit(db, user.email, 'update_reservation_fields', 'reservation', reservationId, null, {
+    ...patch,
+    reRenderedDrafts,
+  });
+  emitAppEvent({ type: 'reservation_updated', reservationId, propertyId: res.property_id });
+  scheduleInstantMirrorUpdate(db);
+  return { reRenderedDrafts };
+}
+
+export function updateManualNotes(
+  db: DatabaseSync,
+  user: UserSessionInfo,
+  reservationId: number,
+  notes: string
+): void {
+  const res = loadOwnedReservation(db, user, reservationId);
+  if (!res) throw new Error('Reservation not found');
+
+  db.prepare(`UPDATE reservations SET manual_notes = ?, modified_at = ? WHERE id = ?`).run(
+    notes.slice(0, 4000),
+    new Date().toISOString(),
+    reservationId
+  );
+  recordAudit(db, user.email, 'update_notes', 'reservation', reservationId, null, { length: notes.length });
+  emitAppEvent({ type: 'reservation_updated', reservationId, propertyId: res.property_id });
+  scheduleInstantMirrorUpdate(db);
+}
+
+/**
+ * Idempotent, per-reservation serialized message send.
+ * - Immediately creates/returns the job & claims 'sending' state.
+ * - Never sends twice for the same idempotencyKey.
+ * - Never sends while an earlier 'check' (uncertain outcome) exists on the same reservation.
+ * - On delivery success, automatically triggers the closed-loop KB learner!
+ */
+export async function executeSendMessage(
+  db: DatabaseSync,
+  user: UserSessionInfo,
+  input: {
+    reservationId: number;
+    body: string;
+    bodyJa?: string | null;
+    language: MessageLang;
+    templateKey?: string | null;
+    origin?: DraftOrigin;
+    idempotencyKey: string;
+  }
+): Promise<{ job: JobRecord; deduplicated: boolean; kbProposalCreated: boolean }> {
+  const res = loadOwnedReservation(db, user, input.reservationId);
+  if (!res) throw new Error('Reservation not found');
+  if (res.status === 'cancelled') throw new Error('Blocked: booking is cancelled.');
+
+  const body = input.body.trim();
+  if (!body) throw new Error('Message body cannot be empty');
+
+  // Guard: block identical host message sent to the same booking within the last 5 minutes
+  const fiveMinAgo = new Date(Date.now() - 5 * 60_000).toISOString();
+  const recentDup = db
+    .prepare(
+      `SELECT id FROM messages
+       WHERE reservation_id = ? AND direction = 'host' AND trim(body_original) = trim(?) AND sent_at >= ?
+       LIMIT 1`
+    )
+    .get(input.reservationId, body, fiveMinAgo) as { id: number } | undefined;
+  if (recentDup) {
+    throw new Error('Identical message was already delivered to this guest moments ago.');
+  }
+
+  // Guard: refuse a new send if an earlier uncertain 'check' send has not been verified yet
+  const uncertain = db
+    .prepare(`SELECT id FROM drafts WHERE reservation_id = ? AND state = 'check' LIMIT 1`)
+    .get(input.reservationId) as { id: number } | undefined;
+  if (uncertain) {
+    throw new Error('Earlier send has an uncertain outcome. Run Verify in Status before sending again.');
+  }
+
+  const targetLabel = `${res.property_code} · ${res.guest_first}${input.templateKey ? ` (${input.templateKey.replace('_', ' ')})` : ''}`;
+  const { job, deduplicated } = createJob(db, {
+    lane: 'fast',
+    action: 'send_message',
+    targetLabel,
+    reservationId: res.id,
+    propertyId: res.property_id,
+    idempotencyKey: input.idempotencyKey,
+    createdBy: user.email,
+  });
+
+  if (deduplicated) {
+    return { job, deduplicated: true, kbProposalCreated: false };
+  }
+
+  return runSerializedForReservation(res.id, async () => {
+    markJobRunning(db, job.id);
+    const now = new Date().toISOString();
+
+    // Atomic claim in drafts table
+    const draftIns = db
+      .prepare(
+        `INSERT INTO drafts (
+           reservation_id, template_key, origin, language, body, body_ja, state,
+           idempotency_key, updated_by, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, 'sending', ?, ?, ?)`
+      )
+      .run(
+        res.id,
+        input.templateKey ?? null,
+        input.origin || 'manual',
+        input.language,
+        body,
+        input.bodyJa ?? null,
+        input.idempotencyKey,
+        user.email,
+        now
+      );
+    const draftId = Number(draftIns.lastInsertRowid);
+
+    const delivery = await dispatchGuestMessage(db, {
+      beds24BookingId: res.beds24_ref,
+      body,
+      idempotencyKey: input.idempotencyKey,
+    });
+
+    if (delivery.status === 'sent') {
+      const sentIso = new Date().toISOString();
+      db.prepare(
+        `UPDATE drafts SET state = 'sent', beds24_message_id = ?, error_detail = NULL, updated_at = ? WHERE id = ?`
+      ).run(delivery.beds24MessageId, sentIso, draftId);
+
+      // Clear any lingering working draft row on this reservation
+      db.prepare(`DELETE FROM drafts WHERE reservation_id = ? AND state = 'draft'`).run(res.id);
+
+      const msgIns = db
+        .prepare(
+          `INSERT INTO messages (beds24_message_id, reservation_id, direction, source, sent_at, body_original, body_ja, source_lang, translation_status)
+           VALUES (?, ?, 'host', ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          delivery.beds24MessageId,
+          res.id,
+          delivery.mode === 'SHADOW_SAFE' ? 'shadow_safe' : 'beds24',
+          sentIso,
+          body,
+          input.bodyJa ?? (input.language === 'ja' ? body : null),
+          input.language,
+          input.bodyJa || input.language === 'ja' ? 'done' : 'none'
+        );
+      const insertedMsgId = Number(msgIns.lastInsertRowid);
+
+      db.prepare(`UPDATE reservations SET needs_reply = 0, reply_not_required = 0, modified_at = ? WHERE id = ?`).run(
+        sentIso,
+        res.id
+      );
+
+      // Mark corresponding stage Sent if a template was used
+      if (input.templateKey) {
+        const mappedStage: StageKey | null =
+          input.templateKey === 'Review_ABB' || input.templateKey === 'Review_BKG'
+            ? 'Review'
+            : STAGE_KEYS.includes(input.templateKey as StageKey)
+              ? (input.templateKey as StageKey)
+              : null;
+        if (mappedStage) {
+          updateStageState(db, user, res.id, mappedStage, 'Y_Sent');
+        }
+      }
+
+      // Closed reinforcing KB loop: inspect latest guest question + this host reply
+      let kbProposalCreated = false;
+      if (input.origin !== 'template') {
+        const lastGuest = db
+          .prepare(
+            `SELECT body_original FROM messages
+             WHERE reservation_id = ? AND direction = 'guest'
+             ORDER BY sent_at DESC LIMIT 1`
+          )
+          .get(res.id) as { body_original: string } | undefined;
+
+        if (lastGuest) {
+          try {
+            const prop = await maybeCreateKbProposalFromHostReply(db, {
+              reservationId: res.id,
+              propertyId: res.property_id,
+              propertyCode: res.property_code,
+              region: res.region,
+              guestMessage: lastGuest.body_original,
+              hostReply: body,
+              sourceMessageId: insertedMsgId,
+            });
+            kbProposalCreated = Boolean(prop);
+          } catch {
+            // KB learning failure must never roll back a delivered message
+          }
+        }
+      }
+
+      const finalJob = completeJob(db, job.id, {
+        status: 'completed',
+        summary: delivery.detail,
+        detail: { mode: delivery.mode, beds24MessageId: delivery.beds24MessageId, kbProposalCreated },
+      });
+
+      recordAudit(db, user.email, 'send_message', 'reservation', res.id, null, {
+        mode: delivery.mode,
+        beds24MessageId: delivery.beds24MessageId,
+        templateKey: input.templateKey ?? null,
+        kbProposalCreated,
+      });
+      emitAppEvent({ type: 'message_added', reservationId: res.id, propertyId: res.property_id });
+      return { job: finalJob, deduplicated: false, kbProposalCreated };
+    }
+
+    // Either 'check' (uncertain) or 'failed' (rejected before delivery)
+    db.prepare(`UPDATE drafts SET state = ?, error_detail = ?, updated_at = ? WHERE id = ?`).run(
+      delivery.status,
+      delivery.detail,
+      new Date().toISOString(),
+      draftId
+    );
+
+    const finalJob = completeJob(db, job.id, {
+      status: delivery.status,
+      summary: delivery.detail,
+      errorMessage: delivery.detail,
+      detail: { draftId, mode: delivery.mode },
+    });
+
+    emitAppEvent({ type: 'reservation_updated', reservationId: res.id, propertyId: res.property_id });
+    return { job: finalJob, deduplicated: false, kbProposalCreated: false };
+  });
+}
+
+export async function verifyJobOutcome(
+  db: DatabaseSync,
+  user: UserSessionInfo,
+  jobId: string
+): Promise<{ job: JobRecord; verifiedDelivered: boolean; detail: string }> {
+  const job = db.prepare('SELECT * FROM jobs WHERE id = ?').get(jobId) as JobRecord | undefined;
+  if (!job || !job.reservation_id) {
+    throw new Error('Verifiable job not found');
+  }
+  const res = loadOwnedReservation(db, user, job.reservation_id);
+  if (!res) throw new Error('Reservation not found');
+
+  const checkDraft = db
+    .prepare(`SELECT * FROM drafts WHERE reservation_id = ? AND state = 'check' ORDER BY updated_at DESC LIMIT 1`)
+    .get(res.id) as DraftRecord | undefined;
+
+  if (!checkDraft) {
+    const updated = completeJob(db, job.id, {
+      status: 'completed',
+      summary: 'No uncertain draft remains on this reservation.',
+    });
+    return { job: updated, verifiedDelivered: false, detail: 'No uncertain draft remains.' };
+  }
+
+  const verification = await verifyUncertainMessageDelivery(db, {
+    reservationId: res.id,
+    beds24BookingId: res.beds24_ref,
+    expectedBody: checkDraft.body,
+  });
+
+  const now = new Date().toISOString();
+  if (verification.confirmedDelivered) {
+    db.prepare(`UPDATE drafts SET state = 'sent', beds24_message_id = ?, error_detail = NULL, updated_at = ? WHERE id = ?`).run(
+      verification.beds24MessageId,
+      now,
+      checkDraft.id
+    );
+    const updated = completeJob(db, job.id, {
+      status: 'completed',
+      summary: `Verified delivered: ${verification.detail}`,
+    });
+    return { job: updated, verifiedDelivered: true, detail: verification.detail };
+  }
+
+  // Confirmed NOT delivered -> safely clear 'check' back to editable 'draft'
+  db.prepare(`UPDATE drafts SET state = 'draft', error_detail = ?, updated_at = ? WHERE id = ?`).run(
+    verification.detail,
+    now,
+    checkDraft.id
+  );
+  const updated = completeJob(db, job.id, {
+    status: 'failed',
+    summary: `Verified not delivered: ${verification.detail}`,
+    errorMessage: verification.detail,
+  });
+  return { job: updated, verifiedDelivered: false, detail: verification.detail };
+}

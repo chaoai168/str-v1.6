@@ -1,0 +1,829 @@
+import type { DatabaseSync } from 'node:sqlite';
+import { recordAudit } from '../db';
+import type { UserSessionInfo } from '../types';
+import { assertPropertyAccess } from './auth';
+import { emitAppEvent } from './events';
+import { refreshAllPipelineHealth } from './health';
+import { createKbEntry } from './kb';
+import { scheduleInstantMirrorUpdate } from './mirror';
+
+export type ReportPeriodKey = 'last_month' | 'this_month' | 'future' | 'rolling_12m' | 'custom';
+
+export interface FinancialUnitRow {
+  propertyId: number;
+  unit: string;
+  region: string;
+  availableNights: number;
+  occupiedNights: number;
+  occPct: number;
+  bookings: number;
+  grossRevenue: number | null;
+  payout: number | null;
+  commission: number | null;
+  cleaningCost: number | null;
+  mgmtFee: number | null;
+  grossMargin: number | null;
+  grossMarginPct: number | null;
+  fixedCost: number;
+  netProfit: number | null;
+  adr: number | null;
+  revpar: number | null;
+  alos: number | null;
+  missingCount: number;
+}
+
+export interface TaxRuleRecord {
+  id: number;
+  jurisdiction: string;
+  scope_region: string;
+  tier_label: string;
+  min_nightly_jpy: number;
+  max_nightly_jpy: number | null;
+  tax_per_person_night: number;
+  effective_from: string;
+  active: number;
+  note: string | null;
+}
+
+function dayNum(iso: string): number {
+  const [y, m, d] = iso.split('-').map(Number);
+  return Math.floor(Date.UTC(y, m - 1, d) / 86_400_000);
+}
+
+function fromDayNum(n: number): string {
+  return new Date(n * 86_400_000).toISOString().slice(0, 10);
+}
+
+function resolvePeriodRange(period: ReportPeriodKey, customStart?: string, customEnd?: string) {
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const [y, m] = todayIso.split('-').map(Number);
+
+  if (period === 'last_month') {
+    const start = new Date(Date.UTC(y, m - 2, 1)).toISOString().slice(0, 10);
+    const end = new Date(Date.UTC(y, m - 1, 1)).toISOString().slice(0, 10);
+    return { start, end, label: `${start.slice(0, 7)} (Last Month)` };
+  }
+  if (period === 'this_month') {
+    const start = new Date(Date.UTC(y, m - 1, 1)).toISOString().slice(0, 10);
+    const end = new Date(Date.UTC(y, m, 1)).toISOString().slice(0, 10);
+    return { start, end, label: `${start.slice(0, 7)} (This Month)` };
+  }
+  if (period === 'rolling_12m') {
+    const start = new Date(Date.UTC(y - 1, m, 1)).toISOString().slice(0, 10);
+    const end = new Date(Date.UTC(y, m, 1)).toISOString().slice(0, 10);
+    return { start, end, label: 'Rolling 12 Months' };
+  }
+  if (period === 'custom' && customStart && customEnd && customEnd > customStart) {
+    return { start: customStart, end: customEnd, label: `${customStart} → ${customEnd}` };
+  }
+  // Future: tomorrow through +180 days (or latest checkout)
+  const start = fromDayNum(dayNum(todayIso) + 1);
+  const end = fromDayNum(dayNum(todayIso) + 181);
+  return { start, end, label: 'Future Booked (Next 180d)' };
+}
+
+function getScopedProperties(db: DatabaseSync, user: UserSessionInfo) {
+  const where =
+    user.role === 'owner'
+      ? 'p.active = 1'
+      : user.allowedPropertyIds.length
+        ? `p.active = 1 AND p.id IN (${user.allowedPropertyIds.map(() => '?').join(',')})`
+        : '1 = 0';
+  const params = user.role === 'owner' ? [] : user.allowedPropertyIds;
+  return db
+    .prepare(
+      `SELECT p.id, p.code, p.name_en, p.region,
+              COALESCE(e.fixed_monthly_cost, 0) AS fixed_monthly_cost,
+              COALESCE(e.clean_cost, 0) AS default_clean_cost,
+              COALESCE(e.mgmt_fee_pct, 0) AS default_mgmt_pct
+       FROM properties p
+       LEFT JOIN property_economics e ON e.property_id = p.id
+       WHERE ${where}
+       ORDER BY CASE p.region WHEN 'Furano' THEN 0 WHEN 'Otaru' THEN 1 ELSE 2 END, p.name_en`
+    )
+    .all(...params) as Array<{
+    id: number;
+    code: string;
+    name_en: string;
+    region: string;
+    fixed_monthly_cost: number;
+    default_clean_cost: number;
+    default_mgmt_pct: number;
+  }>;
+}
+
+/**
+ * Managerial Accounting P&L Report (preserves 06_Reports.gs strict non-zero missing-data rule!)
+ */
+export function getFinancialReport(
+  db: DatabaseSync,
+  user: UserSessionInfo,
+  opts: { period?: ReportPeriodKey; startDate?: string; endDate?: string } = {}
+) {
+  const period = opts.period || 'this_month';
+  const range = resolvePeriodRange(period, opts.startDate, opts.endDate);
+  const pStart = dayNum(range.start);
+  const pEnd = dayNum(range.end);
+  const periodDays = Math.max(1, pEnd - pStart);
+  const monthFactor = periodDays / 30;
+
+  const props = getScopedProperties(db, user);
+  const propIds = props.map((p) => p.id);
+  if (!propIds.length) {
+    return { range, kpis: null, units: [], regions: [], channels: [], issues: [] };
+  }
+
+  const ph = propIds.map(() => '?').join(',');
+  const bookings = db
+    .prepare(
+      `SELECT r.id, r.beds24_ref, r.reservation_no, r.property_id, r.ota,
+              r.checkin, r.checkout, r.nights, r.subtotal, r.cleaning_fee,
+              r.commission, r.payout, r.act_clean, r.mgmt_fee, r.margin
+       FROM reservations r
+       WHERE r.status IN ('confirmed', 'archived')
+         AND r.property_id IN (${ph})
+         AND r.checkin < ? AND r.checkout > ?`
+    )
+    .all(...propIds, range.end, range.start) as Array<{
+    id: number;
+    beds24_ref: string;
+    reservation_no: string;
+    property_id: number;
+    ota: string;
+    checkin: string;
+    checkout: string;
+    nights: number;
+    subtotal: number | null;
+    cleaning_fee: number | null;
+    commission: number | null;
+    payout: number | null;
+    act_clean: number | null;
+    mgmt_fee: number | null;
+    margin: number | null;
+  }>;
+
+  const issues: Array<{ ref: string; unit: string; checkin: string; detail: string }> = [];
+  const channelMap = new Map<
+    string,
+    { ota: string; bookings: number; nights: number; grossRevenue: number; commission: number; payout: number }
+  >();
+
+  const unitRows: FinancialUnitRow[] = props.map((p) => {
+    const unitBookings = bookings.filter((b) => b.property_id === p.id);
+    const occupiedSet = new Set<number>();
+    let rev = 0,
+      revKnown = 0;
+    let pay = 0,
+      payKnown = 0;
+    let comm = 0,
+      commKnown = 0;
+    let clean = 0,
+      cleanKnown = 0;
+    let mgmt = 0,
+      mgmtKnown = 0;
+    let marg = 0,
+      margKnown = 0;
+    let missingCount = 0;
+    let totalStayNightsForAlos = 0;
+
+    for (const b of unitBookings) {
+      const bStart = dayNum(b.checkin);
+      const bEnd = dayNum(b.checkout);
+      if (bEnd <= bStart) {
+        missingCount++;
+        issues.push({ ref: b.reservation_no || b.beds24_ref, unit: p.name_en, checkin: b.checkin, detail: 'Checkout <= Check-in' });
+        continue;
+      }
+      const ovStart = Math.max(bStart, pStart);
+      const ovEnd = Math.min(bEnd, pEnd);
+      const ovNights = Math.max(0, ovEnd - ovStart);
+      if (ovNights === 0) continue;
+
+      for (let d = ovStart; d < ovEnd; d++) occupiedSet.add(d);
+      const weight = ovNights / (bEnd - bStart);
+      totalStayNightsForAlos += bEnd - bStart;
+
+      const missingFields: string[] = [];
+      const gross =
+        b.subtotal !== null || b.cleaning_fee !== null ? (b.subtotal || 0) + (b.cleaning_fee || 0) : null;
+      if (gross !== null) {
+        rev += gross * weight;
+        revKnown++;
+      } else missingFields.push('Subtotal');
+
+      if (b.payout !== null) {
+        pay += b.payout * weight;
+        payKnown++;
+      } else missingFields.push('Payout');
+
+      if (b.commission !== null) {
+        comm += b.commission * weight;
+        commKnown++;
+      } else missingFields.push('Commission');
+
+      const cleanVal = b.act_clean !== null ? b.act_clean : p.default_clean_cost > 0 ? p.default_clean_cost : null;
+      if (cleanVal !== null) {
+        clean += cleanVal * weight;
+        cleanKnown++;
+      } else missingFields.push('Act_Clean');
+
+      if (b.mgmt_fee !== null) {
+        mgmt += b.mgmt_fee * weight;
+        mgmtKnown++;
+      } else missingFields.push('Mgmt_Fee');
+
+      if (b.margin !== null) {
+        marg += b.margin * weight;
+        margKnown++;
+      } else missingFields.push('Margin');
+
+      if (missingFields.length > 0) {
+        missingCount++;
+        issues.push({
+          ref: b.reservation_no || b.beds24_ref,
+          unit: p.name_en,
+          checkin: b.checkin,
+          detail: `Missing ${missingFields.join(', ')}`,
+        });
+      }
+
+      // OTA Channel rollup
+      const otaKey = (b.ota || 'Direct').toUpperCase();
+      const ch = channelMap.get(otaKey) || {
+        ota: otaKey,
+        bookings: 0,
+        nights: 0,
+        grossRevenue: 0,
+        commission: 0,
+        payout: 0,
+      };
+      ch.bookings += 1;
+      ch.nights += ovNights;
+      if (gross !== null) ch.grossRevenue += gross * weight;
+      if (b.commission !== null) ch.commission += b.commission * weight;
+      if (b.payout !== null) ch.payout += b.payout * weight;
+      channelMap.set(otaKey, ch);
+    }
+
+    const occupiedNights = occupiedSet.size;
+    const grossRevenue = revKnown > 0 ? Math.round(rev) : null;
+    const payout = payKnown > 0 ? Math.round(pay) : null;
+    const commission = commKnown > 0 ? Math.round(comm) : null;
+    const cleaningCost = cleanKnown > 0 ? Math.round(clean) : null;
+    const mgmtFee = mgmtKnown > 0 ? Math.round(mgmt) : null;
+    const grossMargin = margKnown > 0 ? Math.round(marg) : null;
+    const fixedCost = Math.round(p.fixed_monthly_cost * monthFactor);
+    const netProfit = grossMargin !== null ? grossMargin - fixedCost : null;
+
+    return {
+      propertyId: p.id,
+      unit: p.name_en,
+      region: p.region,
+      availableNights: periodDays,
+      occupiedNights,
+      occPct: Math.round((occupiedNights / periodDays) * 100),
+      bookings: unitBookings.length,
+      grossRevenue,
+      payout,
+      commission,
+      cleaningCost,
+      mgmtFee,
+      grossMargin,
+      grossMarginPct: grossMargin !== null && grossRevenue && grossRevenue > 0 ? Math.round((grossMargin / grossRevenue) * 1000) / 10 : null,
+      fixedCost,
+      netProfit,
+      adr: grossRevenue !== null && occupiedNights > 0 ? Math.round(grossRevenue / occupiedNights) : null,
+      revpar: grossRevenue !== null ? Math.round(grossRevenue / periodDays) : null,
+      alos: unitBookings.length > 0 ? Math.round((totalStayNightsForAlos / unitBookings.length) * 10) / 10 : null,
+      missingCount,
+    };
+  });
+
+  // Region subtotals
+  const regions = ['Furano', 'Otaru', 'Sapporo']
+    .map((reg) => {
+      const members = unitRows.filter((u) => u.region === reg);
+      if (!members.length) return null;
+      const avail = members.reduce((s, m) => s + m.availableNights, 0);
+      const occ = members.reduce((s, m) => s + m.occupiedNights, 0);
+      const gross = members.reduce((s, m) => s + (m.grossRevenue || 0), 0);
+      const payout = members.reduce((s, m) => s + (m.payout || 0), 0);
+      const margin = members.reduce((s, m) => s + (m.grossMargin || 0), 0);
+      const fixed = members.reduce((s, m) => s + m.fixedCost, 0);
+      return {
+        region: reg,
+        units: members.length,
+        bookings: members.reduce((s, m) => s + m.bookings, 0),
+        occPct: avail > 0 ? Math.round((occ / avail) * 100) : 0,
+        grossRevenue: gross,
+        payout,
+        grossMargin: margin,
+        grossMarginPct: gross > 0 ? Math.round((margin / gross) * 1000) / 10 : null,
+        netProfit: margin - fixed,
+        adr: occ > 0 ? Math.round(gross / occ) : null,
+        revpar: avail > 0 ? Math.round(gross / avail) : null,
+      };
+    })
+    .filter(Boolean);
+
+  // Portfolio KPI totals
+  const totalAvail = unitRows.reduce((s, u) => s + u.availableNights, 0);
+  const totalOcc = unitRows.reduce((s, u) => s + u.occupiedNights, 0);
+  const totalBookings = unitRows.reduce((s, u) => s + u.bookings, 0);
+  const totalGross = unitRows.reduce((s, u) => s + (u.grossRevenue || 0), 0);
+  const totalPayout = unitRows.reduce((s, u) => s + (u.payout || 0), 0);
+  const totalComm = unitRows.reduce((s, u) => s + (u.commission || 0), 0);
+  const totalClean = unitRows.reduce((s, u) => s + (u.cleaningCost || 0), 0);
+  const totalMgmt = unitRows.reduce((s, u) => s + (u.mgmtFee || 0), 0);
+  const totalMargin = unitRows.reduce((s, u) => s + (u.grossMargin || 0), 0);
+  const totalFixed = unitRows.reduce((s, u) => s + u.fixedCost, 0);
+
+  const channels = [...channelMap.values()].map((c) => ({
+    ...c,
+    grossRevenue: Math.round(c.grossRevenue),
+    commission: Math.round(c.commission),
+    payout: Math.round(c.payout),
+    effectiveCommPct: c.grossRevenue > 0 ? Math.round((c.commission / c.grossRevenue) * 1000) / 10 : 0,
+  }));
+
+  // 12-Month Visual Trend Series (past 6 months + current + next 5 months booked pace)
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const [ty, tm] = todayIso.split('-').map(Number);
+  const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const trendStart = new Date(Date.UTC(ty, tm - 6, 1)).toISOString().slice(0, 10);
+  const trendEnd = new Date(Date.UTC(ty, tm + 6, 1)).toISOString().slice(0, 10);
+  const trendBookings = db
+    .prepare(
+      `SELECT property_id, checkin, checkout, subtotal, cleaning_fee, margin
+       FROM reservations
+       WHERE status IN ('confirmed', 'archived') AND property_id IN (${ph})
+         AND checkin < ? AND checkout > ?`
+    )
+    .all(...propIds, trendEnd, trendStart) as Array<{
+    property_id: number;
+    checkin: string;
+    checkout: string;
+    subtotal: number | null;
+    cleaning_fee: number | null;
+    margin: number | null;
+  }>;
+
+  const monthlyTrend = [];
+  for (let offset = -5; offset <= 6; offset++) {
+    const mStartDt = new Date(Date.UTC(ty, tm - 1 + offset, 1));
+    const mEndDt = new Date(Date.UTC(ty, tm + offset, 1));
+    const mStart = dayNum(mStartDt.toISOString().slice(0, 10));
+    const mEnd = dayNum(mEndDt.toISOString().slice(0, 10));
+    const mDays = mEnd - mStart;
+    let mRev = 0;
+    let mMargin = 0;
+    let mOcc = 0;
+    for (const b of trendBookings) {
+      const bs = dayNum(b.checkin);
+      const be = dayNum(b.checkout);
+      if (be <= bs) continue;
+      const ov = Math.max(0, Math.min(be, mEnd) - Math.max(bs, mStart));
+      if (!ov) continue;
+      const w = ov / (be - bs);
+      mOcc += ov;
+      if (b.subtotal !== null || b.cleaning_fee !== null) mRev += ((b.subtotal || 0) + (b.cleaning_fee || 0)) * w;
+      if (b.margin !== null) mMargin += b.margin * w;
+    }
+    const ym = mStartDt.toISOString().slice(0, 7);
+    monthlyTrend.push({
+      month: ym,
+      label: monthNames[mStartDt.getUTCMonth()],
+      isCurrent: offset === 0,
+      isFuture: offset > 0,
+      grossRevenue: Math.round(mRev),
+      grossMargin: Math.round(mMargin),
+      occPct: Math.min(100, Math.round((mOcc / Math.max(1, mDays * props.length)) * 100)),
+    });
+  }
+
+  return {
+    range,
+    kpis: {
+      grossRevenue: totalGross,
+      payout: totalPayout,
+      commission: totalComm,
+      cleaningCost: totalClean,
+      mgmtFee: totalMgmt,
+      grossMargin: totalMargin,
+      grossMarginPct: totalGross > 0 ? Math.round((totalMargin / totalGross) * 1000) / 10 : 0,
+      fixedCost: totalFixed,
+      netProfit: totalMargin - totalFixed,
+      occPct: totalAvail > 0 ? Math.round((totalOcc / totalAvail) * 100) : 0,
+      adr: totalOcc > 0 ? Math.round(totalGross / totalOcc) : 0,
+      revpar: totalAvail > 0 ? Math.round(totalGross / totalAvail) : 0,
+      bookings: totalBookings,
+      occupiedNights: totalOcc,
+      availableNights: totalAvail,
+      missingIssueCount: issues.length,
+    },
+    monthlyTrend,
+    units: unitRows,
+    regions,
+    channels,
+    issues,
+  };
+}
+
+/**
+ * Hokkaido Prefecture + Municipal Accommodation Tax Ledger (driven by editable `tax_rules` in Settings)
+ */
+export function getTaxRules(db: DatabaseSync): TaxRuleRecord[] {
+  return db
+    .prepare(
+      `SELECT id, jurisdiction, scope_region, tier_label, min_nightly_jpy, max_nightly_jpy,
+              tax_per_person_night, effective_from, active, note
+       FROM tax_rules
+       ORDER BY CASE scope_region WHEN 'ALL' THEN 0 ELSE 1 END, jurisdiction, min_nightly_jpy`
+    )
+    .all() as unknown as TaxRuleRecord[];
+}
+
+export function saveTaxRule(
+  db: DatabaseSync,
+  actorEmail: string,
+  rule: Partial<TaxRuleRecord> & {
+    jurisdiction: string;
+    scope_region: string;
+    tier_label: string;
+    min_nightly_jpy: number;
+    tax_per_person_night: number;
+    effective_from: string;
+  }
+): TaxRuleRecord {
+  const now = new Date().toISOString();
+  if (rule.id) {
+    db.prepare(
+      `UPDATE tax_rules
+       SET jurisdiction = ?, scope_region = ?, tier_label = ?, min_nightly_jpy = ?,
+           max_nightly_jpy = ?, tax_per_person_night = ?, effective_from = ?, active = ?, note = ?, updated_at = ?
+       WHERE id = ?`
+    ).run(
+      rule.jurisdiction,
+      rule.scope_region,
+      rule.tier_label,
+      rule.min_nightly_jpy,
+      rule.max_nightly_jpy ?? null,
+      rule.tax_per_person_night,
+      rule.effective_from,
+      rule.active ?? 1,
+      rule.note ?? null,
+      now,
+      rule.id
+    );
+    recordAudit(db, actorEmail, 'tax_rule.update', 'tax_rule', rule.id, null, rule);
+    return db.prepare('SELECT * FROM tax_rules WHERE id = ?').get(rule.id) as unknown as TaxRuleRecord;
+  }
+  const res = db
+    .prepare(
+      `INSERT INTO tax_rules (
+         jurisdiction, scope_region, tier_label, min_nightly_jpy, max_nightly_jpy,
+         tax_per_person_night, effective_from, active, note, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      rule.jurisdiction,
+      rule.scope_region,
+      rule.tier_label,
+      rule.min_nightly_jpy,
+      rule.max_nightly_jpy ?? null,
+      rule.tax_per_person_night,
+      rule.effective_from,
+      rule.active ?? 1,
+      rule.note ?? null,
+      now
+    );
+  recordAudit(db, actorEmail, 'tax_rule.create', 'tax_rule', Number(res.lastInsertRowid), null, rule);
+  return db.prepare('SELECT * FROM tax_rules WHERE id = ?').get(Number(res.lastInsertRowid)) as unknown as TaxRuleRecord;
+}
+
+export function getTaxReport(db: DatabaseSync, user: UserSessionInfo, month?: string) {
+  const targetMonth = month && /^\d{4}-\d{2}$/.test(month) ? month : new Date().toISOString().slice(0, 7);
+  const [y, m] = targetMonth.split('-').map(Number);
+  const start = new Date(Date.UTC(y, m - 1, 1)).toISOString().slice(0, 10);
+  const end = new Date(Date.UTC(y, m, 1)).toISOString().slice(0, 10);
+  const pStart = dayNum(start);
+  const pEnd = dayNum(end);
+
+  const props = getScopedProperties(db, user);
+  const rules = getTaxRules(db).filter((r) => r.active === 1 && r.effective_from <= end);
+  const propIds = props.map((p) => p.id);
+  if (!propIds.length) return { month: targetMonth, rules, byJurisdiction: [], byUnit: [], totalTaxDue: 0, totalGuestNights: 0 };
+
+  const ph = propIds.map(() => '?').join(',');
+  const bookings = db
+    .prepare(
+      `SELECT r.reservation_no, r.property_id, r.checkin, r.checkout, r.nights,
+              r.subtotal, COALESCE(r.act_ttl, r.adults + r.children) AS guests
+       FROM reservations r
+       WHERE r.status IN ('confirmed', 'archived')
+         AND r.property_id IN (${ph})
+         AND r.checkin < ? AND r.checkout > ?`
+    )
+    .all(...propIds, end, start) as Array<{
+    reservation_no: string;
+    property_id: number;
+    checkin: string;
+    checkout: string;
+    nights: number;
+    subtotal: number | null;
+    guests: number;
+  }>;
+
+  const jurisdictionTotals = new Map<string, { jurisdiction: string; guestNights: number; taxDue: number; stays: number }>();
+
+  const byUnit = props.map((p) => {
+    const unitStays = bookings.filter((b) => b.property_id === p.id);
+    let stayNights = 0;
+    let guestNights = 0;
+    let prefTax = 0;
+    let muniTax = 0;
+    let missingRateCount = 0;
+
+    for (const b of unitStays) {
+      const ovNights = Math.max(0, Math.min(dayNum(b.checkout), pEnd) - Math.max(dayNum(b.checkin), pStart));
+      if (ovNights <= 0) continue;
+      const g = Math.max(1, b.guests || 1);
+      const gn = ovNights * g;
+      stayNights += ovNights;
+      guestNights += gn;
+
+      if (b.subtotal === null || b.nights <= 0 || !b.guests || b.guests <= 0) {
+        missingRateCount++;
+        if (b.subtotal === null || b.nights <= 0) continue;
+      }
+      // Accommodation-only rate per person per night (excluding cleaning fee!)
+      const ppn = Math.round(b.subtotal / b.nights / g);
+
+      for (const rule of rules) {
+        if (rule.scope_region !== 'ALL' && rule.scope_region !== p.region) continue;
+        if (ppn < rule.min_nightly_jpy) continue;
+        if (rule.max_nightly_jpy !== null && ppn > rule.max_nightly_jpy) continue;
+        const tax = gn * rule.tax_per_person_night;
+        if (rule.scope_region === 'ALL') prefTax += tax;
+        else muniTax += tax;
+
+        const j = jurisdictionTotals.get(rule.jurisdiction) || {
+          jurisdiction: rule.jurisdiction,
+          guestNights: 0,
+          taxDue: 0,
+          stays: 0,
+        };
+        j.guestNights += gn;
+        j.taxDue += tax;
+        j.stays += 1;
+        jurisdictionTotals.set(rule.jurisdiction, j);
+      }
+    }
+
+    return {
+      propertyId: p.id,
+      unit: p.name_en,
+      region: p.region,
+      stayNights,
+      guestNights,
+      prefecturalTax: prefTax,
+      municipalTax: muniTax,
+      totalTax: prefTax + muniTax,
+      missingRateCount,
+    };
+  });
+
+  const totalTaxDue = byUnit.reduce((s, u) => s + u.totalTax, 0);
+  const totalGuestNights = byUnit.reduce((s, u) => s + u.guestNights, 0);
+
+  return {
+    month: targetMonth,
+    rules,
+    byJurisdiction: [...jurisdictionTotals.values()],
+    byUnit,
+    totalTaxDue,
+    totalGuestNights,
+  };
+}
+
+/**
+ * Reviews Inbox, Scorecards & Closed-Loop Action Tracker
+ */
+export function getReviewsWorkspace(db: DatabaseSync, user: UserSessionInfo) {
+  const props = getScopedProperties(db, user);
+  const propIds = props.map((p) => p.id);
+  if (!propIds.length) return { reviews: [], scorecards: [], actions: [], summary: { total: 0, unreplied: 0, openActions: 0 } };
+  const ph = propIds.map(() => '?').join(',');
+
+  const reviews = db
+    .prepare(
+      `SELECT r.*, p.name_en AS unit, p.region
+       FROM reviews r
+       JOIN properties p ON p.id = r.property_id
+       WHERE r.property_id IN (${ph})
+       ORDER BY CASE WHEN r.reply_status != 'replied' THEN 0 ELSE 1 END, r.review_date DESC
+       LIMIT 250`
+    )
+    .all(...propIds) as Array<Record<string, unknown>>;
+
+  const scorecards = props.map((p) => {
+    const unitRevs = reviews.filter((r) => Number(r.property_id) === p.id);
+    const abb = unitRevs.filter((r) => r.ota === 'ABB' && r.overall_score !== null);
+    const bkg = unitRevs.filter((r) => r.ota === 'BKG' && r.overall_score !== null);
+    const avg = (arr: Array<Record<string, unknown>>, field = 'overall_score') => {
+      const nums = arr.map((x) => Number(x[field])).filter((n) => Number.isFinite(n) && n > 0);
+      return nums.length ? Math.round((nums.reduce((a, b) => a + b, 0) / nums.length) * 100) / 100 : null;
+    };
+    const abbAvg = avg(abb);
+    const bkgAvg = avg(bkg);
+    return {
+      propertyId: p.id,
+      unit: p.name_en,
+      region: p.region,
+      totalReviews: unitRevs.length,
+      unreplied: unitRevs.filter((r) => r.reply_status !== 'replied').length,
+      abbScore: abbAvg,
+      abbCount: abb.length,
+      bkgScore: bkgAvg,
+      bkgCount: bkg.length,
+      cleanliness: avg(unitRevs, 'cleanliness'),
+      location: avg(unitRevs, 'location'),
+      valueScore: avg(unitRevs, 'value_score'),
+      alert: (abbAvg !== null && abbAvg < 4.7) || (bkgAvg !== null && bkgAvg < 8.5),
+    };
+  });
+
+  const actions = db
+    .prepare(
+      `SELECT a.*, p.name_en AS unit, p.region
+       FROM review_actions a
+       JOIN properties p ON p.id = a.property_id
+       WHERE a.property_id IN (${ph})
+       ORDER BY CASE a.status WHEN 'open' THEN 0 WHEN 'in_progress' THEN 1 ELSE 2 END, a.id DESC`
+    )
+    .all(...propIds) as Array<Record<string, unknown>>;
+
+  const cutoff30 = new Date(Date.now() - 30 * 86_400_000).toISOString().slice(0, 10);
+  const reviewsWithRecency: Array<Record<string, unknown> & { isRecent: boolean }> = reviews.map((r) => ({
+    ...r,
+    isRecent: String(r.review_date || '') >= cutoff30,
+  }));
+
+  return {
+    reviews: reviewsWithRecency,
+    scorecards,
+    actions,
+    summary: {
+      total: reviewsWithRecency.length,
+      unreplied: reviewsWithRecency.filter((r) => r.reply_status !== 'replied').length,
+      unrepliedRecent: reviewsWithRecency.filter((r) => r.reply_status !== 'replied' && r.isRecent).length,
+      openActions: actions.filter((a) => a.status !== 'done').length,
+    },
+  };
+}
+
+export function generateReviewReplyDraft(db: DatabaseSync, user: UserSessionInfo, reviewId: number): string {
+  const rev = db
+    .prepare(
+      `SELECT r.*, p.name_en AS unit, p.name_ja AS unit_ja
+       FROM reviews r JOIN properties p ON p.id = r.property_id
+       WHERE r.id = ?`
+    )
+    .get(reviewId) as
+    | {
+        property_id: number;
+        unit: string;
+        unit_ja: string;
+        reviewer_name: string | null;
+        language: string | null;
+        overall_score: number | null;
+        score_scale: number;
+        comments: string | null;
+        positive_text: string | null;
+        negative_text: string | null;
+      }
+    | undefined;
+  if (!rev) throw new Error('Review not found');
+  assertPropertyAccess(user, rev.property_id);
+
+  const isJa = (rev.language || '').toLowerCase().startsWith('ja') || /[\u3040-\u30ff\u4e00-\u9faf]/.test(rev.comments || '');
+  const guest = rev.reviewer_name?.trim() || (isJa ? 'お客様' : 'there');
+  const hasNeg = Boolean(rev.negative_text?.trim() || (rev.overall_score !== null && rev.overall_score / rev.score_scale < 0.85));
+
+  const draft = isJa
+    ? `${guest}様\n\nこの度は${rev.unit_ja || rev.unit}にご宿泊いただき、温かいレビューをお寄せくださり誠にありがとうございます。${
+        hasNeg
+          ? '\n\nご指摘いただいた点につきましては真摯に受け止め、より快適にお過ごしいただけるよう速やかに改善を進めてまいります。'
+          : '\n\n快適にお過ごしいただけたご様子を伺い、スタッフ一同大変嬉しく存じます。'
+      }\n\nまた北海道にお越しの際は、ぜひお迎えできますことを心より楽しみにしております。\n\n${rev.unit_ja || rev.unit} チーム`
+    : `Dear ${guest},\n\nThank you very much for staying at ${rev.unit} and taking the time to share your review.${
+        hasNeg
+          ? '\n\nWe sincerely appreciate your constructive feedback and are addressing the points you raised so future stays are even smoother.'
+          : '\n\nWe are delighted to hear you enjoyed your stay and hope it made your Hokkaido trip memorable.'
+      }\n\nWe would love to welcome you back anytime.\n\nWarm regards,\nThe ${rev.unit} Team`;
+
+  db.prepare(`UPDATE reviews SET draft_reply = ?, reply_status = CASE WHEN reply_status = 'replied' THEN 'replied' ELSE 'drafted' END, updated_at = ? WHERE id = ?`).run(
+    draft,
+    new Date().toISOString(),
+    reviewId
+  );
+  return draft;
+}
+
+export function markReviewReplied(db: DatabaseSync, user: UserSessionInfo, reviewId: number, replyText: string) {
+  const rev = db.prepare('SELECT property_id FROM reviews WHERE id = ?').get(reviewId) as { property_id: number } | undefined;
+  if (!rev) throw new Error('Review not found');
+  assertPropertyAccess(user, rev.property_id);
+  const now = new Date().toISOString();
+  db.prepare(
+    `UPDATE reviews SET host_reply = ?, draft_reply = ?, reply_date = ?, reply_status = 'replied', updated_at = ? WHERE id = ?`
+  ).run(replyText.trim(), replyText.trim(), now.slice(0, 10), now, reviewId);
+  refreshAllPipelineHealth(db);
+  emitAppEvent({ type: 'reviews_updated', propertyId: rev.property_id });
+}
+
+export function upsertReviewAction(
+  db: DatabaseSync,
+  user: UserSessionInfo,
+  input: {
+    id?: number;
+    propertyId: number;
+    category?: string;
+    title: string;
+    detail?: string | null;
+    assignee?: string;
+    dueDate?: string | null;
+    status?: 'open' | 'in_progress' | 'done';
+    publishToKb?: boolean;
+  }
+) {
+  assertPropertyAccess(user, input.propertyId);
+  const now = new Date().toISOString();
+  let actionId = input.id;
+
+  if (actionId) {
+    db.prepare(
+      `UPDATE review_actions
+       SET category = COALESCE(?, category), title = ?, detail = ?, assignee = COALESCE(?, assignee),
+           due_date = ?, status = COALESCE(?, status), updated_at = ?
+       WHERE id = ?`
+    ).run(
+      input.category || null,
+      input.title.trim(),
+      input.detail ?? null,
+      input.assignee || null,
+      input.dueDate ?? null,
+      input.status || null,
+      now,
+      actionId
+    );
+  } else {
+    const res = db
+      .prepare(
+        `INSERT INTO review_actions (property_id, category, title, detail, assignee, due_date, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        input.propertyId,
+        input.category || 'Maintenance',
+        input.title.trim(),
+        input.detail ?? null,
+        input.assignee || 'Owner',
+        input.dueDate ?? null,
+        input.status || 'open',
+        now,
+        now
+      );
+    actionId = Number(res.lastInsertRowid);
+  }
+
+  // Zero-silo loop: 1-click Publish resolved review improvement directly into Property KB!
+  let pushedKbId: number | null = null;
+  if (input.publishToKb) {
+    const kbEntry = createKbEntry(
+      db,
+      {
+        scope: 'property',
+        propertyId: input.propertyId,
+        category: input.category === 'Guide' || input.category === 'Listing' ? 'checkin' : 'amenities',
+        question: input.title.trim(),
+        answerEn: input.detail?.trim() || `• Confirmed guest note from review improvement: ${input.title.trim()}`,
+        sourceType: 'manual',
+        sourceRef: `review_action:${actionId}`,
+        needsReview: false,
+        evidenceStatus: 'Verified',
+      },
+      user.email
+    );
+    pushedKbId = kbEntry.id;
+    db.prepare(`UPDATE review_actions SET pushed_kb_id = ?, status = 'done', updated_at = ? WHERE id = ?`).run(
+      pushedKbId,
+      now,
+      actionId
+    );
+  }
+
+  emitAppEvent({ type: 'reviews_updated', propertyId: input.propertyId });
+  scheduleInstantMirrorUpdate(db);
+  return { id: actionId, pushedKbId };
+}

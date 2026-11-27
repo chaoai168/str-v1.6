@@ -1,0 +1,19 @@
+# Secrets & Environment
+.env*
+
+# Local SQLite Database, Backups, Exports & Legacy Imports (PII & Runtime State)
+data/str-unified.sqlite*
+data/backups/
+data/exports/
+data/import/
+
+# Build Artifacts & Dependencies
+.next*
+node_modules/
+tsconfig.tsbuildinfo
+__pycache__/
+*.pyc
+
+# Logs & OS Metadata
+*.log
+.DS_Store
