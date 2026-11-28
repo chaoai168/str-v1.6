@@ -307,6 +307,41 @@ function toNum(v: unknown): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
+/** Exact V1.3.4 Revenue = Subtotal + Guest Cleaning (falls back to Payout if Subtotal missing). */
+export function computeReservationRevenue(
+  subtotal: number | null | undefined,
+  cleaningFee: number | null | undefined,
+  payout?: number | null
+): number | null {
+  if (subtotal !== null && subtotal !== undefined && Number.isFinite(subtotal)) {
+    const clean = cleaningFee !== null && cleaningFee !== undefined && Number.isFinite(cleaningFee) ? cleaningFee : 0;
+    return subtotal + clean;
+  }
+  if (payout !== null && payout !== undefined && Number.isFinite(payout)) {
+    return payout;
+  }
+  return null;
+}
+
+/** Exact V1.3.4 Gross Margin % = round(margin / revenue * 100). */
+export function computeGrossMarginPct(
+  margin: number | null | undefined,
+  revenue: number | null | undefined
+): number | null {
+  if (
+    margin === null ||
+    margin === undefined ||
+    !Number.isFinite(margin) ||
+    revenue === null ||
+    revenue === undefined ||
+    !Number.isFinite(revenue) ||
+    revenue <= 0
+  ) {
+    return null;
+  }
+  return Math.round((margin / revenue) * 100);
+}
+
 /**
  * Re-renders any untouched staged template drafts on this reservation
  * whenever First/Last name, Act_TTL, or Guest Language changes.

@@ -1048,7 +1048,10 @@ export function MessagesView({
         const otaLabel = ota === 'BKG' ? 'BKG ID' : ota === 'ABB' ? 'ABB ID' : 'OTA ID';
         const fmtNum = (n: number | null | undefined) =>
           n === null || n === undefined ? '—' : `¥${Math.round(n).toLocaleString()}`;
-        const rev = activeRes.subtotal ?? activeRes.payout;
+        const rev =
+          activeRes.subtotal !== null && activeRes.subtotal !== undefined
+            ? activeRes.subtotal + (activeRes.cleaning_fee ?? 0)
+            : activeRes.payout;
         const cleanCost = activeRes.act_clean ?? activeRes.cleaning_fee;
         const gmPct =
           activeRes.margin !== null && activeRes.margin !== undefined && rev && rev > 0

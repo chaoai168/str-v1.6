@@ -317,6 +317,14 @@ export async function verifyUncertainMessageDelivery(
   };
 }
 
+export function computeBackfillMaxAgeDays(oldestReceivedIso: string | null | undefined, nowMs = Date.now()): number {
+  if (!oldestReceivedIso) return 180;
+  const parsed = Date.parse(oldestReceivedIso);
+  if (!Number.isFinite(parsed)) return 180;
+  const days = Math.ceil((nowMs - parsed) / 86_400_000) + 7;
+  return Math.max(30, Math.min(999, days));
+}
+
 /**
  * Read-only real Beds24 v2 sync: pulls Properties/Rooms, Active/Upcoming/Recent Bookings,
  * and Guest/Host Messages into local SQLite. Zero writes to Beds24.
@@ -358,6 +366,11 @@ export async function runIncrementalSync(db: DatabaseSync): Promise<Beds24SyncSu
     db.prepare(`DELETE FROM reservations WHERE beds24_ref LIKE 'DEMO-%'`).run();
   }
 
+  // Snapshot existing beds24_refs before upsert so newly discovered older bookings get full message history
+  const preExistingRefs = new Set<string>(
+    (db.prepare('SELECT beds24_ref FROM reservations').all() as Array<{ beds24_ref: string }>).map((r) => r.beds24_ref)
+  );
+
   // 2. Pull real bookings (departures from 7 days ago onwards, excluding black blocks)
   const fromDate = new Date(Date.now() - 7 * 86400_000).toISOString().slice(0, 10);
   const bookingsUrl = `${BEDS24_BASE_URL}/bookings?departureFrom=${fromDate}&includeInvoiceItems=true`;
@@ -385,10 +398,30 @@ export async function runIncrementalSync(db: DatabaseSync): Promise<Beds24SyncSu
        phone = COALESCE(NULLIF(reservations.phone, ''), excluded.phone),
        email = COALESCE(NULLIF(reservations.email, ''), excluded.email),
        country = COALESCE(excluded.country, reservations.country),
-       subtotal = COALESCE(excluded.subtotal, reservations.subtotal),
-       cleaning_fee = COALESCE(excluded.cleaning_fee, reservations.cleaning_fee),
-       commission = COALESCE(excluded.commission, reservations.commission),
-       payout = COALESCE(excluded.payout, reservations.payout),
+       subtotal = CASE
+         WHEN excluded.subtotal IS NOT NULL AND (excluded.subtotal > 0 OR COALESCE(reservations.subtotal, 0) = 0)
+           THEN excluded.subtotal
+         ELSE reservations.subtotal
+       END,
+       cleaning_fee = CASE
+         WHEN excluded.cleaning_fee IS NOT NULL AND (excluded.cleaning_fee > 0 OR COALESCE(reservations.cleaning_fee, 0) = 0)
+           THEN excluded.cleaning_fee
+         ELSE reservations.cleaning_fee
+       END,
+       commission = CASE
+         WHEN excluded.commission IS NOT NULL AND (excluded.commission > 0 OR COALESCE(reservations.commission, 0) = 0)
+           THEN excluded.commission
+         ELSE reservations.commission
+       END,
+       payout = CASE
+         WHEN excluded.payout IS NULL THEN reservations.payout
+         WHEN (COALESCE(excluded.commission, 0) = 0 AND COALESCE(reservations.commission, 0) > 0)
+           OR (COALESCE(excluded.cleaning_fee, 0) = 0 AND COALESCE(reservations.cleaning_fee, 0) > 0)
+           THEN COALESCE(reservations.payout, excluded.payout)
+         WHEN excluded.payout > 0 OR COALESCE(reservations.payout, 0) = 0
+           THEN excluded.payout
+         ELSE reservations.payout
+       END,
        received_at = COALESCE(reservations.received_at, excluded.received_at),
        modified_at = excluded.modified_at,
        synced_at = excluded.synced_at`
@@ -398,6 +431,8 @@ export async function runIncrementalSync(db: DatabaseSync): Promise<Beds24SyncSu
   );
 
   const b24BookingToLocalId = new Map<string, number>();
+  const newlySeenOlderBookingRefs: string[] = [];
+  const olderCutoffMs = Date.now() - 25 * 86_400_000;
   let updated = 0;
 
   db.exec('BEGIN');
@@ -440,6 +475,7 @@ export async function runIncrementalSync(db: DatabaseSync): Promise<Beds24SyncSu
         | undefined;
       const defaultClean = propRegionRow?.region === 'Sapporo' ? 'Skip' : 'N_Send';
 
+      const bookingTimeStr = b.bookingTime ? String(b.bookingTime) : null;
       upsertBooking.run(
         b24Ref,
         String(b.apiReference || b24Ref),
@@ -464,13 +500,16 @@ export async function runIncrementalSync(db: DatabaseSync): Promise<Beds24SyncSu
         fin.commission,
         fin.payout,
         defaultClean,
-        b.bookingTime ? String(b.bookingTime) : null,
+        bookingTimeStr,
         String(b.modifiedTime || now),
         now
       );
 
       const localRow = db.prepare('SELECT id FROM reservations WHERE beds24_ref = ?').get(b24Ref) as { id: number };
       b24BookingToLocalId.set(b24Ref, localRow.id);
+      if (!preExistingRefs.has(b24Ref) && bookingTimeStr && Date.parse(bookingTimeStr) < olderCutoffMs) {
+        newlySeenOlderBookingRefs.push(b24Ref);
+      }
       for (const stage of STAGE_KEYS) {
         insertStage.run(localRow.id, stage);
       }
@@ -482,7 +521,24 @@ export async function runIncrementalSync(db: DatabaseSync): Promise<Beds24SyncSu
     throw err;
   }
 
-  // 3. Pull real messages per property (read-only, last 30 days)
+  // 3. Pull real messages per property (read-only; auto-backfill full history once if never backfilled)
+  const backfillRow = db.prepare(`SELECT value FROM settings WHERE key = 'messages_backfill_done_at'`).get() as
+    | { value: string }
+    | undefined;
+  const needsFullBackfill = !backfillRow?.value;
+  let messageMaxAge = 30;
+  let messageMaxPages = 15;
+  if (needsFullBackfill) {
+    const oldestRow = db
+      .prepare(
+        `SELECT MIN(received_at) AS oldest_rec FROM reservations
+         WHERE status IN ('confirmed', 'enquiry') AND checkout >= date('now', '-7 days') AND received_at IS NOT NULL`
+      )
+      .get() as { oldest_rec: string | null } | undefined;
+    messageMaxAge = computeBackfillMaxAgeDays(oldestRow?.oldest_rec);
+    messageMaxPages = 40;
+  }
+
   let messagesChecked = 0;
   const newGuestMsgResIds = new Set<number>();
   const upsertMsg = db.prepare(
@@ -490,8 +546,8 @@ export async function runIncrementalSync(db: DatabaseSync): Promise<Beds24SyncSu
      VALUES (?, ?, ?, ?, ?, ?)`
   );
 
-  for (const pId of b24PropIds) {
-    const msgs = await beds24GetAllPages(`${BEDS24_BASE_URL}/bookings/messages?propertyId=${encodeURIComponent(pId)}&maxAge=30`, 15);
+  const insertMessageBatch = (msgs: Array<Record<string, unknown>>, allowClearRnrOnRecentOnly: boolean) => {
+    const recentCutoffMs = Date.now() - 30 * 86_400_000;
     db.exec('BEGIN');
     try {
       for (const m of msgs) {
@@ -514,7 +570,9 @@ export async function runIncrementalSync(db: DatabaseSync): Promise<Beds24SyncSu
         const sentAt = String(m.time || now);
         const info = upsertMsg.run(msgId, localResId, direction, source, sentAt, body);
         if (Number(info.changes) > 0 && direction === 'guest') {
-          newGuestMsgResIds.add(localResId);
+          if (!allowClearRnrOnRecentOnly || Date.parse(sentAt) >= recentCutoffMs) {
+            newGuestMsgResIds.add(localResId);
+          }
         }
         messagesChecked++;
       }
@@ -522,6 +580,31 @@ export async function runIncrementalSync(db: DatabaseSync): Promise<Beds24SyncSu
     } catch (err) {
       db.exec('ROLLBACK');
       throw err;
+    }
+  };
+
+  for (const pId of b24PropIds) {
+    const msgs = await beds24GetAllPages(
+      `${BEDS24_BASE_URL}/bookings/messages?propertyId=${encodeURIComponent(pId)}&maxAge=${messageMaxAge}`,
+      messageMaxPages
+    );
+    insertMessageBatch(msgs, needsFullBackfill);
+  }
+
+  if (needsFullBackfill) {
+    db.prepare(
+      `INSERT INTO settings (key, value, updated_by, updated_at)
+       VALUES ('messages_backfill_done_at', ?, 'system', ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+    ).run(now, now);
+  } else if (newlySeenOlderBookingRefs.length > 0) {
+    // Pull complete message thread for any newly seen booking made >25 days ago
+    for (const ref of newlySeenOlderBookingRefs.slice(0, 20)) {
+      const msgs = await beds24GetAllPages(
+        `${BEDS24_BASE_URL}/bookings/messages?bookingId=${encodeURIComponent(ref)}`,
+        10
+      );
+      insertMessageBatch(msgs, true);
     }
   }
 
@@ -556,12 +639,26 @@ export async function runIncrementalSync(db: DatabaseSync): Promise<Beds24SyncSu
 
   retireStaleEnquiries(db);
   // Proactively backfill derived act_clean / mgmt_fee / margin from property_economics on every sync
+  // Exact V1.3.4 rule: mgmt_fee = (payout - guest cleaning_fee) * mgmt_fee_pct
   db.exec(`
     UPDATE reservations
     SET
       act_clean = COALESCE(act_clean, (SELECT clean_cost FROM property_economics e WHERE e.property_id = reservations.property_id), 0),
-      mgmt_fee = COALESCE(mgmt_fee, ROUND(COALESCE(subtotal, payout, 0) * COALESCE((SELECT mgmt_fee_pct FROM property_economics e WHERE e.property_id = reservations.property_id), 0) / 100.0)),
-      margin = COALESCE(margin, ROUND(payout - COALESCE(act_clean, (SELECT clean_cost FROM property_economics e WHERE e.property_id = reservations.property_id), 0) - COALESCE(mgmt_fee, ROUND(COALESCE(subtotal, payout, 0) * COALESCE((SELECT mgmt_fee_pct FROM property_economics e WHERE e.property_id = reservations.property_id), 0) / 100.0))))
+      mgmt_fee = COALESCE(
+        mgmt_fee,
+        ROUND(MAX(0, payout - COALESCE(cleaning_fee, 0)) * COALESCE((SELECT mgmt_fee_pct FROM property_economics e WHERE e.property_id = reservations.property_id), 0) / 100.0)
+      ),
+      margin = COALESCE(
+        margin,
+        ROUND(
+          payout
+          - COALESCE(act_clean, (SELECT clean_cost FROM property_economics e WHERE e.property_id = reservations.property_id), 0)
+          - COALESCE(
+              mgmt_fee,
+              ROUND(MAX(0, payout - COALESCE(cleaning_fee, 0)) * COALESCE((SELECT mgmt_fee_pct FROM property_economics e WHERE e.property_id = reservations.property_id), 0) / 100.0)
+            )
+        )
+      )
     WHERE status IN ('confirmed', 'archived')
       AND payout IS NOT NULL AND payout > 0
       AND (act_clean IS NULL OR mgmt_fee IS NULL OR margin IS NULL);
