@@ -18,7 +18,6 @@ import {
   GitBranch,
   Globe,
   KeyRound,
-  Mail,
   MapPin,
   MessageSquareText,
   Plus,
@@ -1443,10 +1442,13 @@ export function PropertiesView({
                           <Clock className="w-4 h-4" />
                         </div>
                         <div className="min-w-0">
-                          <div className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-secondary)]">
+                          <div className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-secondary)] truncate" title="Check-in / Out">
                             Check-in / Out
                           </div>
-                          <div className="text-[14px] font-semibold text-[var(--text)] tabular-nums truncate">
+                          <div
+                            className="text-[14px] font-semibold text-[var(--text)] tabular-nums truncate"
+                            title={`${currentProperty.checkin_time || '15:00'} – ${currentProperty.checkout_time || '10:00'}`}
+                          >
                             {currentProperty.checkin_time || '15:00'} – {currentProperty.checkout_time || '10:00'}
                           </div>
                         </div>
@@ -1458,8 +1460,11 @@ export function PropertiesView({
                             <Wifi className="w-4 h-4" />
                           </div>
                           <div className="min-w-0">
-                            <div className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-secondary)]">Wi-Fi</div>
-                            <div className="text-[13.5px] font-semibold text-[var(--text)] truncate">
+                            <div className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-secondary)] truncate" title="Wi-Fi">Wi-Fi</div>
+                            <div
+                              className="text-[13.5px] font-semibold text-[var(--text)] truncate"
+                              title={currentProperty.quick.wifi_id || 'Not set'}
+                            >
                               {currentProperty.quick.wifi_id || 'Not set'}
                             </div>
                           </div>
@@ -1469,6 +1474,7 @@ export function PropertiesView({
                             type="button"
                             onClick={() => copyText(currentProperty.quick.wifi_password, 'wifi', 'Wi-Fi password')}
                             className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11.5px] font-medium bg-[var(--surface-2)] hover:bg-[var(--surface-hover)] text-[var(--text-secondary)] hover:text-[var(--text)] cursor-pointer"
+                            title="Copy Wi-Fi password"
                           >
                             {copiedKey === 'wifi' ? <Check className="w-3 h-3 text-[var(--ok)]" /> : <Copy className="w-3 h-3" />}
                             <span>Pass</span>
@@ -1482,10 +1488,13 @@ export function PropertiesView({
                             <KeyRound className="w-4 h-4" />
                           </div>
                           <div className="min-w-0">
-                            <div className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-secondary)]">
+                            <div className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-secondary)] truncate" title="Keybox / Code">
                               Keybox / Code
                             </div>
-                            <div className="text-[14px] font-semibold text-[var(--text)] tabular-nums truncate">
+                            <div
+                              className="text-[14px] font-semibold text-[var(--text)] tabular-nums truncate"
+                              title={currentProperty.quick.door_code ? (revealDoorCode ? currentProperty.quick.door_code : 'Click eye to reveal') : 'Not set'}
+                            >
                               {currentProperty.quick.door_code ? (revealDoorCode ? currentProperty.quick.door_code : '••••••') : 'Not set'}
                             </div>
                           </div>
@@ -1496,6 +1505,7 @@ export function PropertiesView({
                               type="button"
                               onClick={() => setRevealDoorCode((v) => !v)}
                               className="p-1.5 rounded-md hover:bg-[var(--surface-hover)] text-[var(--text-secondary)] cursor-pointer"
+                              title={revealDoorCode ? 'Hide door code' : 'Show door code'}
                             >
                               {revealDoorCode ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                             </button>
@@ -1503,6 +1513,7 @@ export function PropertiesView({
                               type="button"
                               onClick={() => copyText(currentProperty.quick.door_code, 'door', 'door code')}
                               className="p-1.5 rounded-md hover:bg-[var(--surface-hover)] text-[var(--text-secondary)] cursor-pointer"
+                              title="Copy door code"
                             >
                               {copiedKey === 'door' ? <Check className="w-3.5 h-3.5 text-[var(--ok)]" /> : <Copy className="w-3.5 h-3.5" />}
                             </button>
@@ -1513,35 +1524,43 @@ export function PropertiesView({
                       <div className="px-4 py-3 flex items-center justify-between gap-2">
                         <div className="flex items-center gap-3 min-w-0">
                           <div className="w-8 h-8 rounded-lg bg-violet-500/12 text-violet-600 dark:text-violet-400 flex items-center justify-center shrink-0">
-                            <Mail className="w-4 h-4" />
+                            <MapPin className="w-4 h-4" />
                           </div>
                           <div className="min-w-0">
-                            <div className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-secondary)]">ID Email</div>
-                            <div className="text-[13.5px] font-semibold text-[var(--text)] truncate">
-                              {currentProperty.quick.id_email || 'id@hokkaidoseasons.com'}
+                            <div className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-secondary)] truncate" title="Mapcode">Mapcode</div>
+                            <div
+                              className="text-[13.5px] font-semibold text-[var(--text)] tabular-nums truncate"
+                              title={currentProperty.quick.map_code || 'Not set'}
+                            >
+                              {currentProperty.quick.map_code || 'Not set'}
                             </div>
                           </div>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            copyText(currentProperty.quick.id_email || 'id@hokkaidoseasons.com', 'id_email', 'ID Email')
-                          }
-                          className="p-1.5 rounded-md hover:bg-[var(--surface-hover)] text-[var(--text-secondary)] cursor-pointer shrink-0"
-                        >
-                          {copiedKey === 'id_email' ? <Check className="w-3.5 h-3.5 text-[var(--ok)]" /> : <Copy className="w-3.5 h-3.5" />}
-                        </button>
+                        {currentProperty.quick.map_code && (
+                          <button
+                            type="button"
+                            onClick={() => copyText(currentProperty.quick.map_code, 'mapcode', 'Mapcode')}
+                            className="p-1.5 rounded-md hover:bg-[var(--surface-hover)] text-[var(--text-secondary)] cursor-pointer shrink-0"
+                            title="Copy Mapcode"
+                          >
+                            {copiedKey === 'mapcode' ? <Check className="w-3.5 h-3.5 text-[var(--ok)]" /> : <Copy className="w-3.5 h-3.5" />}
+                          </button>
+                        )}
                       </div>
                     </div>
 
-                    {/* Address + Mapcode + Links + Inline Edit Details trigger */}
-                    <div className="px-4 py-2.5 border-t border-[var(--border)] bg-[var(--surface-2)]/40 flex flex-wrap items-center justify-between gap-2 text-[13px]">
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 min-w-0">
+                    {/* Address + Links + Inline Edit Details trigger (strictly 1 row; hover shows full address) */}
+                    <div className="px-4 py-2.5 border-t border-[var(--border)] bg-[var(--surface-2)]/40 flex flex-nowrap items-center justify-between gap-3 text-[13px] min-w-0">
+                      <div
+                        className="flex flex-nowrap items-center gap-3 min-w-0 flex-1 overflow-hidden"
+                        title={[currentProperty.quick.address_en, currentProperty.quick.address_jp].filter(Boolean).join(' · ')}
+                      >
                         {currentProperty.quick.address_en && (
                           <button
                             type="button"
                             onClick={() => copyText(currentProperty.quick.address_en, 'addr_en', 'English address')}
-                            className="text-left text-[var(--text)]/90 hover:text-[var(--accent)] cursor-pointer truncate max-w-full"
+                            title={currentProperty.quick.address_en}
+                            className="text-left text-[var(--text)]/90 hover:text-[var(--accent)] cursor-pointer truncate min-w-0 shrink"
                           >
                             {currentProperty.quick.address_en}
                           </button>
@@ -1550,30 +1569,15 @@ export function PropertiesView({
                           <button
                             type="button"
                             onClick={() => copyText(currentProperty.quick.address_jp, 'addr_jp', 'Japanese address')}
-                            className="text-left text-[var(--text-secondary)] hover:text-[var(--accent)] cursor-pointer truncate max-w-full"
+                            title={currentProperty.quick.address_jp}
+                            className="text-left text-[var(--text-secondary)] hover:text-[var(--accent)] cursor-pointer truncate min-w-0 shrink"
                           >
                             {currentProperty.quick.address_jp}
                           </button>
                         )}
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-2">
-                        {currentProperty.quick.map_code && (
-                          <button
-                            type="button"
-                            onClick={() => copyText(currentProperty.quick.map_code, 'mapcode', 'Mapcode')}
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[12px] font-medium tabular-nums bg-[var(--surface)] border border-[var(--border)] text-[var(--text)] hover:border-[var(--accent)] hover:text-[var(--accent)] cursor-pointer"
-                            title="Copy Mapcode"
-                          >
-                            <MapPin className="w-3 h-3 text-violet-500" />
-                            <span>{currentProperty.quick.map_code}</span>
-                            {copiedKey === 'mapcode' ? (
-                              <Check className="w-3 h-3 text-[var(--ok)]" />
-                            ) : (
-                              <Copy className="w-3 h-3 opacity-60" />
-                            )}
-                          </button>
-                        )}
+                      <div className="flex flex-nowrap items-center gap-2 shrink-0">
                         {currentProperty.quick.google_maps_url && (
                           <a
                             href={currentProperty.quick.google_maps_url}
@@ -1943,7 +1947,7 @@ export function PropertiesView({
                                   <div className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${meta.tintClass}`}>
                                     <Icon className="w-4 h-4" strokeWidth={1.9} />
                                   </div>
-                                  <h3 className="text-[15px] font-semibold tracking-[-0.01em] text-[var(--text)] truncate">
+                                  <h3 className="text-[15px] font-semibold tracking-[-0.01em] text-[var(--text)] truncate" title={entry.question}>
                                     {entry.question}
                                   </h3>
                                 </div>
@@ -2235,10 +2239,13 @@ export function PropertiesView({
                           }`}
                         >
                           <div className="min-w-0">
-                            <div className="text-[13.5px] truncate">
+                            <div
+                              className="text-[13.5px] truncate"
+                              title={formatTemplateDisplayName(tk, currentProperty?.code, hasOverride)}
+                            >
                               {formatTemplateDisplayName(tk, currentProperty?.code, hasOverride)}
                             </div>
-                            <div className="text-[11px] text-[var(--text-secondary)] truncate">{STAGE_LABELS[tk]}</div>
+                            <div className="text-[11px] text-[var(--text-secondary)] truncate" title={STAGE_LABELS[tk]}>{STAGE_LABELS[tk]}</div>
                           </div>
                           {hasOverride && (
                             <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent)] shrink-0">
@@ -2271,7 +2278,7 @@ export function PropertiesView({
                                 active ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-semibold' : 'text-[var(--text)] hover:bg-[var(--surface-hover)]'
                               }`}
                             >
-                              <span className="text-[13px] truncate">{faq.title}</span>
+                              <span className="text-[13px] truncate" title={faq.title}>{faq.title}</span>
                               <span className={`w-2 h-2 rounded-full shrink-0 ${faq.needs_review === 1 ? 'bg-amber-500' : 'bg-[var(--ok)]/75'}`} />
                             </button>
                           );
