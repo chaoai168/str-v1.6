@@ -2408,7 +2408,8 @@ export function PropertiesView({
                         ))}
                       </div>
 
-                      {!addingFaq && (
+                      {!addingFaq &&
+                        !(selectedItem.kind === 'stage' && typeof selectedProp === 'number' && !effectiveStage?.isOverride) && (
                         <div className="inline-flex p-0.5 rounded-lg bg-[var(--surface-2)] border border-[var(--border)]">
                           <button
                             type="button"
@@ -2433,7 +2434,9 @@ export function PropertiesView({
                     </div>
                   </div>
 
-                  {templateMode === 'preview' && !addingFaq ? (
+                  {(templateMode === 'preview' ||
+                    (selectedItem.kind === 'stage' && typeof selectedProp === 'number' && !effectiveStage?.isOverride)) &&
+                  !addingFaq ? (
                     <div className="p-5 space-y-4">
                       <div className="flex items-center justify-between text-[12.5px] text-[var(--text-secondary)]">
                         <span>
@@ -2503,16 +2506,18 @@ export function PropertiesView({
                               <span>Revert to Global</span>
                             </button>
                           )}
-                          <button type="button" onClick={() => setTemplateMode('edit')} className="apple-btn !min-h-[34px] h-8 px-3 text-[13px]">
-                            <Edit3 className="w-3.5 h-3.5" />
-                            <span>
-                              {selectedItem.kind === 'stage'
-                                ? effectiveStage?.isOverride
-                                  ? `Edit ${formatTemplateDisplayName(selectedItem.key, currentProperty?.code, true)}`
-                                  : 'Edit Global'
-                                : 'Edit Template'}
-                            </span>
-                          </button>
+                          {!(selectedItem.kind === 'stage' && typeof selectedProp === 'number' && !effectiveStage?.isOverride) && (
+                            <button type="button" onClick={() => setTemplateMode('edit')} className="apple-btn !min-h-[34px] h-8 px-3 text-[13px]">
+                              <Edit3 className="w-3.5 h-3.5" />
+                              <span>
+                                {selectedItem.kind === 'stage'
+                                  ? effectiveStage?.isOverride
+                                    ? `Edit ${formatTemplateDisplayName(selectedItem.key, currentProperty?.code, true)}`
+                                    : 'Edit Global'
+                                  : 'Edit Template'}
+                              </span>
+                            </button>
+                          )}
                           {selectedItem.kind === 'faq' && selectedFaq?.needs_review === 1 && (
                             <button
                               type="button"
