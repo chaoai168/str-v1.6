@@ -143,6 +143,8 @@ export function renderTemplateBody(
   return { rendered, unresolved };
 }
 
+export const DEFAULT_ID_EMAIL = 'id@hokkaidoseasons.com';
+
 export function buildReservationTemplateVars(
   property: PropertyRecord,
   reservation: {
@@ -172,6 +174,7 @@ export function buildReservationTemplateVars(
 
   return {
     ...propVars,
+    id_email: String(propVars.id_email || DEFAULT_ID_EMAIL),
     property_code: property.code,
     property_name: displayPropName,
     property_name_ja: String(propVars.property_display_name_ja || property.name_ja),

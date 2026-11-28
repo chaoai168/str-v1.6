@@ -86,6 +86,7 @@ export async function GET(request: Request) {
           wifi_id: vars.wifi_id || '',
           wifi_password: vars.wifi_password || '',
           door_code: vars.door_code || '',
+          id_email: vars.id_email || 'id@hokkaidoseasons.com',
           contact_email: vars.contact_email || '',
           parking_en: vars.parking_en || '',
           parking_ja: vars.parking_ja || '',

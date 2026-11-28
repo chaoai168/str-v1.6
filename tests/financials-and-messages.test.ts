@@ -6,6 +6,8 @@ import { after, describe, it } from 'node:test';
 import { getDb } from '../src/lib/db';
 import { computeBackfillMaxAgeDays } from '../src/lib/services/beds24';
 import { computeGrossMarginPct, computeReservationRevenue } from '../src/lib/services/staging';
+import { buildReservationTemplateVars, DEFAULT_ID_EMAIL, renderTemplateBody } from '../src/lib/services/templates';
+import type { PropertyRecord } from '../src/lib/types';
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'str-fin-msg-test-'));
 const dbFile = path.join(tmpDir, 'str-fin-msg.sqlite');
@@ -120,5 +122,43 @@ describe('Financial Preservation, Revenue Math, and Message Backfill', () => {
       value_json: string;
     };
     assert.equal(JSON.parse(row.value_json), stamp);
+  });
+
+  it('resolves {{id_email}} to default id@hokkaidoseasons.com and honors per-unit override', () => {
+    const baseProp = {
+      id: 13,
+      code: 'TOKINOMA',
+      name_en: 'Tokinoma',
+      name_ja: '時の間',
+      region: 'Furano',
+      checkin_time: '15:00',
+      checkout_time: '10:00',
+      variables_json: '{}',
+      active: 1,
+      beds24_property_id: '339017',
+      beds24_room_id: '700877',
+      updated_at: '2026-11-28T00:00:00Z',
+    } as unknown as PropertyRecord;
+    const res = {
+      guest_first: 'Juliana',
+      guest_last: 'Hill',
+      checkin: '2026-12-10',
+      checkout: '2026-12-15',
+      nights: 5,
+      reservation_no: '5990613427',
+      ota: 'BKG',
+      adults: 5,
+      children: 4,
+    };
+
+    const defaultVars = buildReservationTemplateVars(baseProp, res, 'en');
+    assert.equal(defaultVars.id_email, DEFAULT_ID_EMAIL);
+    const renderedDefault = renderTemplateBody('Send ID to {{id_email}}.', defaultVars);
+    assert.equal(renderedDefault.rendered, 'Send ID to id@hokkaidoseasons.com.');
+    assert.deepEqual(renderedDefault.unresolved, []);
+
+    const overrideProp = { ...baseProp, variables_json: JSON.stringify({ id_email: 'custom@example.com' }) };
+    const overrideVars = buildReservationTemplateVars(overrideProp, res, 'en');
+    assert.equal(overrideVars.id_email, 'custom@example.com');
   });
 });
