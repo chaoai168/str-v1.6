@@ -26,7 +26,6 @@ import {
   Sparkles,
   TrainFront,
   Trash2,
-  UtensilsCrossed,
   Wifi,
   X,
 } from 'lucide-react';
@@ -116,9 +115,8 @@ const CATEGORY_ORDER: Record<KbCategory, number> = {
   parking: 6,
   house_rules: 7,
   transit: 8,
-  dining: 9,
-  local: 10,
-  policy: 11,
+  local: 9,
+  policy: 10,
   conflict: 99,
 };
 
@@ -133,7 +131,7 @@ function getCategoryMeta(cat: KbCategory, title?: string) {
   }
   switch (cat) {
     case 'amenities':
-      return { icon: BedDouble, label: 'Spaces & Beds', tintClass: 'bg-blue-500/12 text-blue-600 dark:text-blue-400' };
+      return { icon: BedDouble, label: 'Spaces & Notes', tintClass: 'bg-blue-500/12 text-blue-600 dark:text-blue-400' };
     case 'checkin':
     case 'checkout':
     case 'luggage':
@@ -146,8 +144,6 @@ function getCategoryMeta(cat: KbCategory, title?: string) {
       return { icon: ShieldCheck, label: 'House Rules', tintClass: 'bg-rose-500/12 text-rose-600 dark:text-rose-400' };
     case 'transit':
       return { icon: TrainFront, label: 'Transit & Access', tintClass: 'bg-sky-500/12 text-sky-600 dark:text-sky-400' };
-    case 'dining':
-      return { icon: UtensilsCrossed, label: 'Dining & Cafes', tintClass: 'bg-amber-500/15 text-amber-600 dark:text-amber-400' };
     case 'local':
       return { icon: ShoppingBag, label: 'Essentials', tintClass: 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400' };
     case 'conflict':
@@ -898,7 +894,7 @@ export function KnowledgeView({
                   }
                 }}
                 className="apple-btn apple-btn-primary !min-h-[38px] h-[38px] w-[38px] !px-0 shrink-0"
-                aria-label={activeView === 'faqs' ? 'New FAQ' : 'New Fact'}
+                aria-label={activeView === 'faqs' ? 'New FAQ' : 'Create'}
               >
                 <Plus className="w-4 h-4" />
               </button>
@@ -1082,7 +1078,7 @@ export function KnowledgeView({
                   className="apple-btn apple-btn-primary !min-h-[32px] h-8 px-3 text-[13px]"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  <span>New Fact</span>
+                  <span>Create</span>
                 </button>
               )}
             </div>

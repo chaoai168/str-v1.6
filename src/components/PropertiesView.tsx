@@ -30,12 +30,13 @@ import {
   Sparkles,
   TrainFront,
   Trash2,
-  UtensilsCrossed,
   Wifi,
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { PropertySpecs } from '@/lib/property-specs';
 import type { PropertyEconomicsRecord } from '@/lib/services/pricing';
+import { PropertySpecsCard } from './PropertySpecsCard';
 import {
   KB_CATEGORIES,
   MESSAGE_LANGS,
@@ -87,6 +88,7 @@ interface KbProperty {
   checkin_time: string;
   checkout_time: string;
   needsReviewCount: number;
+  specs: PropertySpecs;
   quick: PropertyQuickVars;
 }
 
@@ -145,17 +147,16 @@ const STAGE_LABELS: Record<TemplateKey, string> = {
 const REGION_ORDER = ['Furano', 'Otaru', 'Sapporo'];
 
 const CATEGORY_ORDER: Record<KbCategory, number> = {
-  amenities: 1,
-  checkin: 2,
-  checkout: 3,
-  luggage: 4,
-  wifi: 5,
-  parking: 6,
-  house_rules: 7,
-  transit: 8,
-  dining: 9,
-  local: 10,
-  policy: 11,
+  checkin: 1,
+  checkout: 2,
+  luggage: 3,
+  wifi: 4,
+  parking: 5,
+  house_rules: 6,
+  transit: 7,
+  local: 8,
+  amenities: 9,
+  policy: 10,
   conflict: 99,
 };
 
@@ -166,7 +167,7 @@ function getCategoryMeta(cat: KbCategory, title?: string) {
   }
   switch (cat) {
     case 'amenities':
-      return { icon: BedDouble, label: 'Spaces & Beds', tintClass: 'bg-blue-500/12 text-blue-600 dark:text-blue-400' };
+      return { icon: BedDouble, label: 'Spaces & Notes', tintClass: 'bg-blue-500/12 text-blue-600 dark:text-blue-400' };
     case 'checkin':
     case 'checkout':
     case 'luggage':
@@ -179,8 +180,6 @@ function getCategoryMeta(cat: KbCategory, title?: string) {
       return { icon: ShieldCheck, label: 'House Rules', tintClass: 'bg-rose-500/12 text-rose-600 dark:text-rose-400' };
     case 'transit':
       return { icon: TrainFront, label: 'Transit & Access', tintClass: 'bg-sky-500/12 text-sky-600 dark:text-sky-400' };
-    case 'dining':
-      return { icon: UtensilsCrossed, label: 'Dining & Cafes', tintClass: 'bg-amber-500/15 text-amber-600 dark:text-amber-400' };
     case 'local':
       return { icon: ShoppingBag, label: 'Essentials', tintClass: 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400' };
     case 'conflict':
@@ -1359,7 +1358,7 @@ export function PropertiesView({
                   className="apple-btn apple-btn-primary !min-h-[32px] h-8 px-3 text-[13px]"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  <span>New Fact</span>
+                  <span>Create</span>
                 </button>
               ) : null}
             </div>
@@ -1734,6 +1733,20 @@ export function PropertiesView({
                       </div>
                     )}
                   </div>
+                )}
+
+                {/* STRUCTURED UNIT SPECS (Floors, Bedroom-by-Bedroom, Toilets, Baths, Equipment & Rules) */}
+                {currentProperty && (
+                  <PropertySpecsCard
+                    propertyId={currentProperty.id}
+                    propertyName={currentProperty.name_en}
+                    specs={currentProperty.specs}
+                    isOwner={isOwner}
+                    onSaved={async () => {
+                      await loadKb(selectedProp);
+                    }}
+                    onToast={showToast}
+                  />
                 )}
 
                 {/* Open Decisions Banner */}

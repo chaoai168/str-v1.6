@@ -839,14 +839,6 @@ function main() {
           answerJa: profile.transitJa,
         },
         {
-          category: 'dining',
-          question: 'Nearby Dining & Cafes',
-          answerEn: profile.dining,
-          answerJa: profile.diningJa,
-          needsReview: true,
-          reviewNote: 'Verified local dining picks — edit or Verify to lock in.',
-        },
-        {
           category: 'local',
           question: 'Groceries, Convenience & Essentials',
           answerEn: profile.groceries,

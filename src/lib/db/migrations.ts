@@ -475,6 +475,14 @@ export const MIGRATIONS: Migration[] = [
       );
     `,
   },
+  {
+    version: 5,
+    name: 'structured_property_specs_and_archive_dining',
+    sql: `
+      ALTER TABLE properties ADD COLUMN specs_json TEXT NOT NULL DEFAULT '{}';
+      UPDATE kb_entries SET status = 'archived', needs_review = 0 WHERE category = 'dining';
+    `,
+  },
 ];
 
 export function runMigrations(db: DatabaseSync): void {
