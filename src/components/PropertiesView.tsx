@@ -1041,16 +1041,16 @@ export function PropertiesView({
         </div>
       )}
 
-      {/* LEFT PROPERTY RAIL (Desktop / iPad) */}
-      <aside className="hidden md:flex w-[228px] shrink-0 flex-col border-r border-[var(--border)] bg-[var(--surface)] min-h-0">
-        <div className="px-4 pt-4 pb-2.5 flex items-center justify-between">
+      {/* LEFT PROPERTY RAIL (Desktop / iPad / Split-screen) */}
+      <aside className="hidden min-[600px]:flex w-[168px] md:w-[192px] lg:w-[216px] shrink-0 flex-col border-r border-[var(--border)] bg-[var(--surface)] min-h-0">
+        <div className="px-3 lg:px-4 pt-4 pb-2.5 flex items-center justify-between gap-1">
           <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--text-secondary)]">
             Properties
           </span>
-          <span className="text-[11px] text-[var(--text-secondary)] tabular-nums">{properties.length} units</span>
+          <span className="text-[11px] text-[var(--text-secondary)] tabular-nums shrink-0">{properties.length} units</span>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-2.5 pb-3 space-y-4">
+        <div className="flex-1 overflow-y-auto px-1.5 lg:px-2.5 pb-3 space-y-4">
           <button
             type="button"
             onClick={() => {
@@ -1144,7 +1144,7 @@ export function PropertiesView({
 
       {/* MOBILE NATIVE iOS PORTFOLIO LIST (Tap any unit -> slides into Detail with < Properties back bar!) */}
       {!mobilePropOpen && (
-        <div className="md:hidden flex-1 min-h-0 overflow-y-auto px-4 py-4 space-y-5">
+        <div className="min-[600px]:hidden flex-1 min-h-0 overflow-y-auto px-4 py-4 space-y-5">
           <div className="flex items-center justify-between">
             <div>
               <h1 className="text-[26px] font-bold tracking-tight text-[var(--text)]">Properties</h1>
@@ -1239,11 +1239,11 @@ export function PropertiesView({
         </div>
       )}
 
-      {/* MAIN CONTENT CANVAS (Always visible on desktop; visible on mobile when drilled into a property!) */}
-      <section className={`${mobilePropOpen ? 'flex' : 'hidden md:flex'} flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden`}>
-        <header className="shrink-0 border-b border-[var(--border)] bg-[var(--surface)] px-4 md:px-6 py-2.5 md:py-3">
+      {/* MAIN CONTENT CANVAS (Always visible >=600px; visible on mobile when drilled into a property!) */}
+      <section className={`${mobilePropOpen ? 'flex' : 'hidden min-[600px]:flex'} flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden`}>
+        <header className="shrink-0 border-b border-[var(--border)] bg-[var(--surface)] px-3 md:px-5 lg:px-6 py-2.5 lg:py-3">
           {/* Mobile iOS Back Bar + 4-Segment Control */}
-          <div className="md:hidden space-y-2.5">
+          <div className="min-[600px]:hidden space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <button
                 type="button"
@@ -1306,11 +1306,11 @@ export function PropertiesView({
             </div>
           </div>
 
-          {/* Desktop Single-Row Header */}
-          <div className="hidden md:flex max-w-[1180px] mx-auto items-center justify-between gap-3">
-            <div className="flex items-center gap-2 min-w-0 shrink-0">
+          {/* Desktop / Split-screen Header */}
+          <div className="hidden min-[600px]:flex flex-wrap lg:flex-nowrap max-w-[1180px] mx-auto items-center justify-between gap-2 lg:gap-3">
+            <div className="flex items-center gap-2 min-w-0 shrink-0 order-1">
               <h1
-                className="text-[20px] font-semibold tracking-tight text-[var(--text)] whitespace-nowrap"
+                className="text-[18px] lg:text-[20px] font-semibold tracking-tight text-[var(--text)] whitespace-nowrap"
                 title={selectedProp === 'global' ? 'Global Defaults' : currentProperty?.name_en || 'Properties'}
               >
                 {selectedProp === 'global' ? (
@@ -1327,18 +1327,18 @@ export function PropertiesView({
                   'Properties'
                 )}
               </h1>
-              <span className="text-[12px] font-medium px-2 py-0.5 rounded-full bg-[var(--surface-2)] text-[var(--text-secondary)] border border-[var(--border)] whitespace-nowrap">
+              <span className="text-[11.5px] lg:text-[12px] font-medium px-2 py-0.5 rounded-full bg-[var(--surface-2)] text-[var(--text-secondary)] border border-[var(--border)] whitespace-nowrap">
                 {selectedProp === 'global' ? 'All 14 Units' : currentProperty?.region || ''}
               </span>
             </div>
 
-            <div className="inline-flex items-center p-0.5 rounded-xl bg-[var(--surface-2)] border border-[var(--border)]" role="tablist">
+            <div className="order-3 lg:order-2 w-full lg:w-auto inline-flex items-center p-0.5 rounded-xl bg-[var(--surface-2)] border border-[var(--border)] overflow-x-auto" role="tablist">
               <button
                 type="button"
                 role="tab"
                 aria-selected={activeView === 'overview'}
                 onClick={() => setActiveView('overview')}
-                className={`px-3.5 py-1.5 rounded-[10px] text-[13px] font-medium transition-all cursor-pointer ${
+                className={`flex-1 lg:flex-none px-2.5 lg:px-3.5 py-1.5 rounded-[10px] text-[12.5px] lg:text-[13px] font-medium transition-all cursor-pointer whitespace-nowrap ${
                   activeView === 'overview' ? 'bg-[var(--surface)] text-[var(--text)] shadow-sm' : 'text-[var(--text-secondary)] hover:text-[var(--text)]'
                 }`}
               >
@@ -1352,7 +1352,7 @@ export function PropertiesView({
                   setActiveView('review');
                   setReviewScope('property');
                 }}
-                className={`px-3.5 py-1.5 rounded-[10px] text-[13px] font-medium transition-all flex items-center gap-1.5 cursor-pointer ${
+                className={`flex-1 lg:flex-none px-2.5 lg:px-3.5 py-1.5 rounded-[10px] text-[12.5px] lg:text-[13px] font-medium transition-all flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap ${
                   activeView === 'review' ? 'bg-[var(--surface)] text-[var(--text)] shadow-sm' : 'text-[var(--text-secondary)] hover:text-[var(--text)]'
                 }`}
               >
@@ -1368,7 +1368,7 @@ export function PropertiesView({
                 role="tab"
                 aria-selected={activeView === 'templates'}
                 onClick={() => setActiveView('templates')}
-                className={`px-3.5 py-1.5 rounded-[10px] text-[13px] font-medium transition-all flex items-center gap-1.5 cursor-pointer ${
+                className={`flex-1 lg:flex-none px-2.5 lg:px-3.5 py-1.5 rounded-[10px] text-[12.5px] lg:text-[13px] font-medium transition-all flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap ${
                   activeView === 'templates' ? 'bg-[var(--surface)] text-[var(--text)] shadow-sm' : 'text-[var(--text-secondary)] hover:text-[var(--text)]'
                 }`}
               >
@@ -1380,7 +1380,7 @@ export function PropertiesView({
                   role="tab"
                   aria-selected={activeView === 'costs'}
                   onClick={() => setActiveView('costs')}
-                  className={`px-3.5 py-1.5 rounded-[10px] text-[13px] font-medium transition-all cursor-pointer ${
+                  className={`flex-1 lg:flex-none px-2.5 lg:px-3.5 py-1.5 rounded-[10px] text-[12.5px] lg:text-[13px] font-medium transition-all cursor-pointer whitespace-nowrap ${
                     activeView === 'costs' ? 'bg-[var(--surface)] text-[var(--text)] shadow-sm' : 'text-[var(--text-secondary)] hover:text-[var(--text)]'
                   }`}
                 >
@@ -1389,7 +1389,7 @@ export function PropertiesView({
               )}
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 order-2 lg:order-3">
               <div className="relative">
                 <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-secondary)] pointer-events-none" />
                 <input
@@ -1397,7 +1397,7 @@ export function PropertiesView({
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder="Search..."
-                  className="apple-input h-8 pl-8 pr-7 text-[13px] w-40 lg:w-48"
+                  className="apple-input h-8 pl-8 pr-7 text-[13px] w-28 md:w-36 lg:w-44"
                 />
                 {search && (
                   <button
@@ -1445,7 +1445,7 @@ export function PropertiesView({
         </header>
 
         {/* SCROLLABLE BODY */}
-        <div className="flex-1 min-h-0 overflow-y-auto px-4 md:px-6 py-5">
+        <div className="flex-1 min-h-0 overflow-y-auto px-3 md:px-5 lg:px-6 py-4 lg:py-5">
           <div className="max-w-[1180px] mx-auto">
             {loading ? (
               <div className="py-16 text-center text-[14px] text-[var(--text-secondary)]">Loading Property Workspace...</div>
@@ -1934,7 +1934,7 @@ export function PropertiesView({
                 )}
 
                 {/* 2-Column Bento Cards */}
-                <div className="grid grid-cols-1 xl:grid-cols-2 gap-4 items-stretch">
+                <div className="grid grid-cols-1 min-[960px]:grid-cols-2 gap-4 items-stretch">
                   {coreEntries.map((entry) => {
                     const meta = getCategoryMeta(entry.category, entry.question);
                     const Icon = meta.icon;
@@ -2044,7 +2044,7 @@ export function PropertiesView({
                         Open focused review →
                       </button>
                     </div>
-                    <div className="grid grid-cols-1 xl:grid-cols-2 gap-3.5">
+                    <div className="grid grid-cols-1 min-[960px]:grid-cols-2 gap-3.5">
                       {conflictEntries.map((entry) => (
                         <article
                           key={entry.id}
@@ -2218,9 +2218,9 @@ export function PropertiesView({
               </div>
             ) : activeView === 'templates' ? (
               /* ====================== UNIFIED TEMPLATES (M_TEMP) & FAQS STUDIO ====================== */
-              <div className="grid grid-cols-1 lg:grid-cols-[270px_minmax(0,1fr)] gap-4 items-start pb-8">
+              <div className="grid grid-cols-1 min-[820px]:grid-cols-[205px_minmax(0,1fr)] xl:grid-cols-[255px_minmax(0,1fr)] gap-4 items-start pb-8">
                 {/* Mobile selector */}
-                <div className="lg:hidden">
+                <div className="min-[820px]:hidden">
                   <select
                     aria-label="Select template or FAQ"
                     value={selectedItem.kind === 'stage' ? `stage:${selectedItem.key}` : `faq:${selectedItem.key}`}
@@ -2253,7 +2253,7 @@ export function PropertiesView({
                 </div>
 
                 {/* Desktop Unified Left List */}
-                <div className="hidden lg:block rounded-2xl bg-[var(--surface)] border border-[var(--border)] overflow-hidden">
+                <div className="hidden min-[820px]:block rounded-2xl bg-[var(--surface)] border border-[var(--border)] overflow-hidden">
                   <div className="px-3.5 py-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)] bg-[var(--surface-2)]/60 border-b border-[var(--border)]">
                     Scheduled Stages ({TEMPLATE_KEYS.length})
                   </div>
