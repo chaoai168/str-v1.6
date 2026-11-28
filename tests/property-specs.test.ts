@@ -10,7 +10,13 @@ import {
   normalizePropertySpecs,
   parsePropertySpecsJson,
 } from '../src/lib/property-specs';
-import { getActiveKbForProperty, listFaqsForProperty, listKbEntriesForUser, upsertFaqTemplate } from '../src/lib/services/kb';
+import {
+  deleteFaqTemplate,
+  getActiveKbForProperty,
+  listFaqsForProperty,
+  listKbEntriesForUser,
+  upsertFaqTemplate,
+} from '../src/lib/services/kb';
 import { KB_CATEGORIES, type UserSessionInfo } from '../src/lib/types';
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'str-specs-test-'));
@@ -104,9 +110,9 @@ describe('Structured Property Specs & Dining Removal', () => {
     assert.equal(summary.includes('Permit'), false);
   });
 
-  it('saves and lists Global FAQs (propertyId=null) cleanly', () => {
+  it('saves, lists, and deletes Global FAQs (propertyId=null) cleanly', () => {
     const db = getDb();
-    upsertFaqTemplate(
+    const created = upsertFaqTemplate(
       db,
       {
         propertyId: null,
@@ -119,5 +125,9 @@ describe('Structured Property Specs & Dining Removal', () => {
     );
     const globalFaqs = listFaqsForProperty(db, ownerUser, null, 'en');
     assert.equal(globalFaqs.some((f) => f.faq_key === 'early_checkin_global'), true);
+
+    assert.equal(deleteFaqTemplate(db, created.id, ownerUser.email), true);
+    const afterDelete = listFaqsForProperty(db, ownerUser, null, 'en');
+    assert.equal(afterDelete.some((f) => f.faq_key === 'early_checkin_global'), false);
   });
 });
