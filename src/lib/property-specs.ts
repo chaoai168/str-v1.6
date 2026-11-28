@@ -28,7 +28,7 @@ export interface BedroomSpec {
   doubles: number;
   singles: number;
   sofaBeds: number;
-  futons: number;
+  bunkBeds: number;
   note: string;
 }
 
@@ -114,11 +114,11 @@ export const VERIFIED_DEFAULT_SPECS: Record<string, Partial<PropertySpecs>> = {
     maxGuests: 16,
     permitNo: 'NA',
     bedrooms: [
-      { name: 'BR1', floor: 'NA', doubles: 2, singles: 0, sofaBeds: 0, futons: 0, note: '' },
-      { name: 'BR2', floor: 'NA', doubles: 2, singles: 0, sofaBeds: 0, futons: 0, note: '' },
-      { name: 'BR3', floor: 'NA', doubles: 2, singles: 0, sofaBeds: 0, futons: 0, note: '' },
-      { name: 'BR4', floor: 'NA', doubles: 0, singles: 2, sofaBeds: 0, futons: 0, note: '' },
-      { name: 'BR5', floor: 'NA', doubles: 0, singles: 2, sofaBeds: 0, futons: 0, note: '' },
+      { name: 'BR1', floor: 'NA', doubles: 2, singles: 0, sofaBeds: 0, bunkBeds: 0, note: '' },
+      { name: 'BR2', floor: 'NA', doubles: 2, singles: 0, sofaBeds: 0, bunkBeds: 0, note: '' },
+      { name: 'BR3', floor: 'NA', doubles: 2, singles: 0, sofaBeds: 0, bunkBeds: 0, note: '' },
+      { name: 'BR4', floor: 'NA', doubles: 0, singles: 2, sofaBeds: 0, bunkBeds: 0, note: '' },
+      { name: 'BR5', floor: 'NA', doubles: 0, singles: 2, sofaBeds: 0, bunkBeds: 0, note: '' },
     ],
     toilets: [],
     baths: [],
@@ -145,9 +145,9 @@ export const VERIFIED_DEFAULT_SPECS: Record<string, Partial<PropertySpecs>> = {
     maxGuests: 12,
     permitNo: 'NA',
     bedrooms: [
-      { name: 'BR1', floor: 'NA', doubles: 0, singles: 0, sofaBeds: 0, futons: 0, note: 'Verify beds' },
-      { name: 'BR2', floor: 'NA', doubles: 0, singles: 0, sofaBeds: 0, futons: 0, note: 'Verify beds' },
-      { name: 'BR3', floor: 'NA', doubles: 0, singles: 0, sofaBeds: 0, futons: 0, note: 'Verify beds' },
+      { name: 'BR1', floor: 'NA', doubles: 0, singles: 0, sofaBeds: 0, bunkBeds: 0, note: 'Verify beds' },
+      { name: 'BR2', floor: 'NA', doubles: 0, singles: 0, sofaBeds: 0, bunkBeds: 0, note: 'Verify beds' },
+      { name: 'BR3', floor: 'NA', doubles: 0, singles: 0, sofaBeds: 0, bunkBeds: 0, note: 'Verify beds' },
     ],
     toilets: [
       { label: 'Toilet 1', floor: 'NA', washlet: 'NA' },
@@ -279,7 +279,7 @@ export const VERIFIED_DEFAULT_SPECS: Record<string, Partial<PropertySpecs>> = {
     areaSqm: 25,
     maxGuests: 4,
     permitNo: 'Permit #84',
-    bedrooms: [{ name: 'Sleeping Zone', floor: '2F', doubles: 1, singles: 1, sofaBeds: 1, futons: 0, note: 'Wide partition' }],
+    bedrooms: [{ name: 'Sleeping Zone', floor: '2F', doubles: 1, singles: 1, sofaBeds: 1, bunkBeds: 0, note: 'Wide partition' }],
     toilets: [{ label: 'Toilet 1', floor: '2F', washlet: 'NA' }],
     baths: [{ label: 'Bath 1', floor: '2F', type: 'Tub + Shower', barrierFree: 'No' }],
     kitchen: 'Full (IH)',
@@ -304,7 +304,7 @@ export const VERIFIED_DEFAULT_SPECS: Record<string, Partial<PropertySpecs>> = {
     areaSqm: 29.9,
     maxGuests: 6,
     permitNo: 'Permit #84',
-    bedrooms: [{ name: 'Open Plan', floor: '2F', doubles: 2, singles: 0, sofaBeds: 1, futons: 0, note: 'Open studio' }],
+    bedrooms: [{ name: 'Open Plan', floor: '2F', doubles: 2, singles: 0, sofaBeds: 1, bunkBeds: 0, note: 'Open studio' }],
     toilets: [{ label: 'Toilet 1', floor: '2F', washlet: 'NA' }],
     baths: [{ label: 'Bath 1', floor: '2F', type: 'Tub + Shower', barrierFree: 'No' }],
     kitchen: 'Full (IH)',
@@ -329,7 +329,7 @@ export const VERIFIED_DEFAULT_SPECS: Record<string, Partial<PropertySpecs>> = {
     areaSqm: 29.9,
     maxGuests: 2,
     permitNo: 'Permit #84',
-    bedrooms: [{ name: 'Sleeping Zone', floor: '2F', doubles: 1, singles: 0, sofaBeds: 0, futons: 0, note: '14 narrow steps' }],
+    bedrooms: [{ name: 'Sleeping Zone', floor: '2F', doubles: 1, singles: 0, sofaBeds: 0, bunkBeds: 0, note: '14 narrow steps' }],
     toilets: [{ label: 'Toilet 1', floor: '2F', washlet: 'NA' }],
     baths: [{ label: 'Bath 1', floor: '2F', type: 'Tub + Shower', barrierFree: 'No' }],
     kitchen: 'Full (IH)',
@@ -354,7 +354,7 @@ export const VERIFIED_DEFAULT_SPECS: Record<string, Partial<PropertySpecs>> = {
     areaSqm: 29.9,
     maxGuests: 4,
     permitNo: 'Permit #84',
-    bedrooms: [{ name: 'Sleeping Zone', floor: '3F', doubles: 1, singles: 0, sofaBeds: 1, futons: 0, note: '28 narrow steps' }],
+    bedrooms: [{ name: 'Sleeping Zone', floor: '3F', doubles: 1, singles: 0, sofaBeds: 1, bunkBeds: 0, note: '28 narrow steps' }],
     toilets: [{ label: 'Toilet 1', floor: '3F', washlet: 'NA' }],
     baths: [{ label: 'Bath 1', floor: '3F', type: 'Tub + Shower', barrierFree: 'No' }],
     kitchen: 'Full (IH)',
@@ -380,10 +380,10 @@ export const VERIFIED_DEFAULT_SPECS: Record<string, Partial<PropertySpecs>> = {
     maxGuests: 12,
     permitNo: 'Permit #90',
     bedrooms: [
-      { name: 'BR1', floor: '1F', doubles: 0, singles: 0, sofaBeds: 0, futons: 0, note: 'Total 5D+2S' },
-      { name: 'BR2', floor: '2F', doubles: 0, singles: 0, sofaBeds: 0, futons: 0, note: '' },
-      { name: 'BR3', floor: '2F', doubles: 0, singles: 0, sofaBeds: 0, futons: 0, note: '' },
-      { name: 'BR4', floor: '2F', doubles: 0, singles: 0, sofaBeds: 0, futons: 0, note: '' },
+      { name: 'BR1', floor: '1F', doubles: 0, singles: 0, sofaBeds: 0, bunkBeds: 0, note: 'Total 5D+2S' },
+      { name: 'BR2', floor: '2F', doubles: 0, singles: 0, sofaBeds: 0, bunkBeds: 0, note: '' },
+      { name: 'BR3', floor: '2F', doubles: 0, singles: 0, sofaBeds: 0, bunkBeds: 0, note: '' },
+      { name: 'BR4', floor: '2F', doubles: 0, singles: 0, sofaBeds: 0, bunkBeds: 0, note: '' },
     ],
     toilets: [
       { label: 'Toilet 1', floor: 'NA', washlet: 'NA' },
@@ -413,11 +413,11 @@ export const VERIFIED_DEFAULT_SPECS: Record<string, Partial<PropertySpecs>> = {
     maxGuests: 10,
     permitNo: 'Permit #54',
     bedrooms: [
-      { name: 'BR1', floor: '1F', doubles: 1, singles: 0, sofaBeds: 0, futons: 0, note: '' },
-      { name: 'BR2', floor: '2F', doubles: 1, singles: 0, sofaBeds: 0, futons: 0, note: '' },
-      { name: 'BR3', floor: '2F', doubles: 0, singles: 2, sofaBeds: 0, futons: 0, note: '' },
-      { name: 'BR4', floor: '2F', doubles: 0, singles: 2, sofaBeds: 0, futons: 0, note: '' },
-      { name: 'BR5', floor: '2F', doubles: 0, singles: 2, sofaBeds: 0, futons: 0, note: '' },
+      { name: 'BR1', floor: '1F', doubles: 1, singles: 0, sofaBeds: 0, bunkBeds: 0, note: '' },
+      { name: 'BR2', floor: '2F', doubles: 1, singles: 0, sofaBeds: 0, bunkBeds: 0, note: '' },
+      { name: 'BR3', floor: '2F', doubles: 0, singles: 2, sofaBeds: 0, bunkBeds: 0, note: '' },
+      { name: 'BR4', floor: '2F', doubles: 0, singles: 2, sofaBeds: 0, bunkBeds: 0, note: '' },
+      { name: 'BR5', floor: '2F', doubles: 0, singles: 2, sofaBeds: 0, bunkBeds: 0, note: '' },
     ],
     toilets: [
       { label: 'Toilet 1', floor: 'NA', washlet: 'NA' },
@@ -450,8 +450,8 @@ export const VERIFIED_DEFAULT_SPECS: Record<string, Partial<PropertySpecs>> = {
     maxGuests: 8,
     permitNo: 'Permit #86',
     bedrooms: [
-      { name: 'BR1', floor: '5F', doubles: 0, singles: 0, sofaBeds: 0, futons: 0, note: 'Total 2D+2S+1Sofa' },
-      { name: 'BR2', floor: '5F', doubles: 0, singles: 0, sofaBeds: 0, futons: 0, note: '' },
+      { name: 'BR1', floor: '5F', doubles: 0, singles: 0, sofaBeds: 0, bunkBeds: 0, note: 'Total 2D+2S+1Sofa' },
+      { name: 'BR2', floor: '5F', doubles: 0, singles: 0, sofaBeds: 0, bunkBeds: 0, note: '' },
     ],
     toilets: [{ label: 'Toilet 1', floor: '5F', washlet: 'NA' }],
     baths: [{ label: 'Bath 1', floor: '5F', type: 'Tub + Shower', barrierFree: 'NA' }],
@@ -478,8 +478,8 @@ export const VERIFIED_DEFAULT_SPECS: Record<string, Partial<PropertySpecs>> = {
     maxGuests: 7,
     permitNo: 'Permit #86',
     bedrooms: [
-      { name: 'BR1', floor: '6F', doubles: 0, singles: 0, sofaBeds: 0, futons: 0, note: 'Total 2D+2S+1Sofa' },
-      { name: 'BR2', floor: '6F', doubles: 0, singles: 0, sofaBeds: 0, futons: 0, note: '' },
+      { name: 'BR1', floor: '6F', doubles: 0, singles: 0, sofaBeds: 0, bunkBeds: 0, note: 'Total 2D+2S+1Sofa' },
+      { name: 'BR2', floor: '6F', doubles: 0, singles: 0, sofaBeds: 0, bunkBeds: 0, note: '' },
     ],
     toilets: [{ label: 'Toilet 1', floor: '6F', washlet: 'NA' }],
     baths: [{ label: 'Bath 1', floor: '6F', type: 'Tub + Shower', barrierFree: 'NA' }],
@@ -542,7 +542,7 @@ export function normalizePropertySpecs(raw: unknown, propertyCode?: string): Pro
       doubles: clampInt(obj.doubles, 0, 12),
       singles: clampInt(obj.singles, 0, 12),
       sofaBeds: clampInt(obj.sofaBeds, 0, 8),
-      futons: clampInt(obj.futons, 0, 12),
+      bunkBeds: clampInt(obj.bunkBeds ?? obj.futons, 0, 12),
       note: cleanShortStr(obj.note, '', 50),
     };
   });
@@ -611,12 +611,12 @@ export function formatBedroomBedsSummary(b: BedroomSpec): string {
   if (b.doubles > 0) parts.push(`${b.doubles}D`);
   if (b.singles > 0) parts.push(`${b.singles}S`);
   if (b.sofaBeds > 0) parts.push(`${b.sofaBeds} Sofa`);
-  if (b.futons > 0) parts.push(`${b.futons} Futon`);
+  if (b.bunkBeds > 0) parts.push(`${b.bunkBeds} Bunk`);
   return parts.length ? parts.join(' + ') : 'NA';
 }
 
 export function countTotalBeds(specs: PropertySpecs): number {
-  return specs.bedrooms.reduce((s, b) => s + b.doubles + b.singles + b.sofaBeds + b.futons, 0);
+  return specs.bedrooms.reduce((s, b) => s + b.doubles + b.singles + b.sofaBeds + b.bunkBeds, 0);
 }
 
 /** Concise deterministic spec block injected into AI reply drafts so AI never guesses room/floor counts. */
