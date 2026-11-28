@@ -983,13 +983,13 @@ export function PropertiesView({
     setBusy(true);
     try {
       const res = await fetch(
-        `/api/templates?propertyId=${selectedProp}&templateKey=${selectedItem.key}&language=${templateLang}`,
+        `/api/templates?propertyId=${selectedProp}&templateKey=${selectedItem.key}&language=all`,
         { method: 'DELETE' }
       );
       if (!res.ok) throw new Error('Could not remove branch');
       const branchName = formatTemplateDisplayName(selectedItem.key, currentProperty?.code, true);
       setTemplateMode('preview');
-      showToast(`Removed ${branchName} — back to Global ${selectedItem.key}`);
+      showToast(`Removed ${branchName} (all languages) — back to Global ${selectedItem.key}`);
       await loadFullPropertiesAndEconomics();
     } catch (e) {
       showToast(e instanceof Error ? e.message : 'Error', 'err');
