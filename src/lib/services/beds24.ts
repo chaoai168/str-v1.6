@@ -522,10 +522,10 @@ export async function runIncrementalSync(db: DatabaseSync): Promise<Beds24SyncSu
   }
 
   // 3. Pull real messages per property (read-only; auto-backfill full history once if never backfilled)
-  const backfillRow = db.prepare(`SELECT value FROM settings WHERE key = 'messages_backfill_done_at'`).get() as
-    | { value: string }
+  const backfillRow = db.prepare(`SELECT value_json FROM settings WHERE key = 'messages_backfill_done_at'`).get() as
+    | { value_json: string }
     | undefined;
-  const needsFullBackfill = !backfillRow?.value;
+  const needsFullBackfill = !backfillRow?.value_json;
   let messageMaxAge = 30;
   let messageMaxPages = 15;
   if (needsFullBackfill) {
@@ -593,10 +593,10 @@ export async function runIncrementalSync(db: DatabaseSync): Promise<Beds24SyncSu
 
   if (needsFullBackfill) {
     db.prepare(
-      `INSERT INTO settings (key, value, updated_by, updated_at)
-       VALUES ('messages_backfill_done_at', ?, 'system', ?)
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
-    ).run(now, now);
+      `INSERT INTO settings (key, value_json, description, updated_by, updated_at)
+       VALUES ('messages_backfill_done_at', ?, 'Timestamp of last full historical Beds24 message backfill', 'system', ?)
+       ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`
+    ).run(JSON.stringify(now), now);
   } else if (newlySeenOlderBookingRefs.length > 0) {
     // Pull complete message thread for any newly seen booking made >25 days ago
     for (const ref of newlySeenOlderBookingRefs.slice(0, 20)) {

@@ -108,5 +108,17 @@ describe('Financial Preservation, Revenue Math, and Message Backfill', () => {
       commission: 61400,
       payout: 367600,
     });
+
+    // 3. Backfill marker uses real settings.value_json column cleanly
+    const stamp = '2026-11-28T00:00:00.000Z';
+    db.prepare(
+      `INSERT INTO settings (key, value_json, description, updated_by, updated_at)
+       VALUES ('messages_backfill_done_at', ?, 'Backfill stamp', 'system', ?)
+       ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`
+    ).run(JSON.stringify(stamp), stamp);
+    const row = db.prepare(`SELECT value_json FROM settings WHERE key = 'messages_backfill_done_at'`).get() as {
+      value_json: string;
+    };
+    assert.equal(JSON.parse(row.value_json), stamp);
   });
 });
