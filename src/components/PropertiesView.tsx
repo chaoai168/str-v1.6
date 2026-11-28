@@ -2390,6 +2390,31 @@ export function PropertiesView({
                             ))}
                         </>
                       )}
+                      {!addingFaq && selectedItem.kind === 'faq' && selectedFaq && (
+                        <>
+                          {selectedFaq.needs_review === 1 && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => saveUnifiedTemplate(true)}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[var(--ok-soft)] text-[var(--ok)] hover:opacity-85 cursor-pointer shrink-0"
+                            >
+                              <Check className="w-3 h-3" />
+                              <span>Verify</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={deleteSelectedFaq}
+                            title={`Delete FAQ "${selectedFaq.title}"`}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[var(--danger-soft)] text-[var(--danger)] hover:opacity-85 cursor-pointer shrink-0"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>Delete</span>
+                          </button>
+                        </>
+                      )}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
@@ -2464,73 +2489,6 @@ export function PropertiesView({
                       <div className="rounded-2xl bg-[var(--surface-2)]/65 border border-[var(--border)] p-4.5 text-[14.5px] leading-[1.65] whitespace-pre-wrap text-[var(--text)]">
                         {livePreview.rendered || '(Empty template for this language)'}
                       </div>
-
-                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                        <div>
-                          {selectedItem.kind === 'stage' ? (
-                            <span className="text-[12px] text-[var(--text-secondary)]">
-                              Used automatically in Messages → Action dropdown &amp; Auto-Send
-                            </span>
-                          ) : selectedFaq ? (
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={deleteSelectedFaq}
-                              className="apple-btn !min-h-[34px] h-8 px-3 text-[12.5px] !text-[var(--danger)]"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                              <span>Delete</span>
-                            </button>
-                          ) : null}
-                        </div>
-                        <div className="flex items-center gap-2">
-                          {selectedItem.kind === 'stage' && typeof selectedProp === 'number' && !effectiveStage?.isOverride && (
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={branchStageForUnit}
-                              className="apple-btn !min-h-[34px] h-8 px-3 text-[12.5px]"
-                            >
-                              <GitBranch className="w-3.5 h-3.5" />
-                              <span>Branch for {unitShortSuffix(currentProperty?.code) || 'Unit'}</span>
-                            </button>
-                          )}
-                          {selectedItem.kind === 'stage' && effectiveStage?.isOverride && (
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={revertStageOverride}
-                              className="apple-btn !min-h-[34px] h-8 px-3 text-[12.5px]"
-                            >
-                              <RotateCcw className="w-3.5 h-3.5" />
-                              <span>Revert to Global</span>
-                            </button>
-                          )}
-                          {!(selectedItem.kind === 'stage' && typeof selectedProp === 'number' && !effectiveStage?.isOverride) && (
-                            <button type="button" onClick={() => setTemplateMode('edit')} className="apple-btn !min-h-[34px] h-8 px-3 text-[13px]">
-                              <Edit3 className="w-3.5 h-3.5" />
-                              <span>
-                                {selectedItem.kind === 'stage'
-                                  ? effectiveStage?.isOverride
-                                    ? `Edit ${formatTemplateDisplayName(selectedItem.key, currentProperty?.code, true)}`
-                                    : 'Edit Global'
-                                  : 'Edit Template'}
-                              </span>
-                            </button>
-                          )}
-                          {selectedItem.kind === 'faq' && selectedFaq?.needs_review === 1 && (
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={() => saveUnifiedTemplate(true)}
-                              className="apple-btn !min-h-[34px] h-8 px-3 text-[13px] !bg-[var(--ok-soft)] !text-[var(--ok)] !border-transparent"
-                            >
-                              <Check className="w-3.5 h-3.5" />
-                              <span>Mark Verified</span>
-                            </button>
-                          )}
-                        </div>
-                      </div>
                     </div>
                   ) : (
                     <div className="p-5 space-y-3.5">
@@ -2568,35 +2526,7 @@ export function PropertiesView({
 
                       {syntaxError && <div className="text-[12.5px] text-[var(--danger)] font-medium">{syntaxError}</div>}
 
-                      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border)]">
-                        <div>
-                          {!addingFaq &&
-                            selectedItem.kind === 'stage' &&
-                            typeof selectedProp === 'number' &&
-                            effectiveStage?.isOverride && (
-                              <button
-                                type="button"
-                                disabled={busy}
-                                onClick={revertStageOverride}
-                                className="apple-btn !min-h-[34px] text-[13px] !text-[var(--danger)]"
-                              >
-                                <RotateCcw className="w-3.5 h-3.5" />
-                                <span>Remove Branch → Global</span>
-                              </button>
-                            )}
-                          {!addingFaq && selectedItem.kind === 'faq' && selectedFaq && (
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={deleteSelectedFaq}
-                              className="apple-btn !min-h-[34px] text-[13px] !text-[var(--danger)]"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                              <span>Delete</span>
-                            </button>
-                          )}
-                        </div>
-                        <div className="flex flex-wrap justify-end gap-2">
+                      <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-[var(--border)]">
                         <button
                           type="button"
                           onClick={() => {
@@ -2639,7 +2569,6 @@ export function PropertiesView({
                             </span>
                           </button>
                         )}
-                        </div>
                       </div>
                     </div>
                   )}
