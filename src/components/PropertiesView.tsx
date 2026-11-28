@@ -968,8 +968,10 @@ export function PropertiesView({
         `/api/templates?propertyId=${selectedProp}&templateKey=${selectedItem.key}&language=${templateLang}`,
         { method: 'DELETE' }
       );
-      if (!res.ok) throw new Error('Could not revert');
-      showToast('Reverted to Global Default');
+      if (!res.ok) throw new Error('Could not remove branch');
+      const branchName = formatTemplateDisplayName(selectedItem.key, currentProperty?.code, true);
+      setTemplateMode('preview');
+      showToast(`Removed ${branchName} — back to Global ${selectedItem.key}`);
       await loadFullPropertiesAndEconomics();
     } catch (e) {
       showToast(e instanceof Error ? e.message : 'Error', 'err');
@@ -2267,25 +2269,51 @@ export function PropertiesView({
                             : tplDraft.title}
                       </h2>
                       {!addingFaq && selectedItem.kind === 'stage' && (
-                        <span
-                          className={`inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full shrink-0 ${
-                            effectiveStage?.isOverride
-                              ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                              : 'bg-[var(--surface-2)] text-[var(--text-secondary)]'
-                          }`}
-                        >
-                          {effectiveStage?.isOverride ? (
-                            <>
-                              <GitBranch className="w-3 h-3" />
-                              <span>Branched · {unitShortSuffix(currentProperty?.code)}</span>
-                            </>
-                          ) : (
-                            <>
-                              <Globe className="w-3 h-3" />
-                              <span>Global</span>
-                            </>
-                          )}
-                        </span>
+                        <>
+                          <span
+                            className={`inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full shrink-0 ${
+                              effectiveStage?.isOverride
+                                ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                                : 'bg-[var(--surface-2)] text-[var(--text-secondary)]'
+                            }`}
+                          >
+                            {effectiveStage?.isOverride ? (
+                              <>
+                                <GitBranch className="w-3 h-3" />
+                                <span>Branched · {unitShortSuffix(currentProperty?.code)}</span>
+                              </>
+                            ) : (
+                              <>
+                                <Globe className="w-3 h-3" />
+                                <span>Global</span>
+                              </>
+                            )}
+                          </span>
+                          {typeof selectedProp === 'number' &&
+                            (effectiveStage?.isOverride ? (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={revertStageOverride}
+                                title={`Remove ${formatTemplateDisplayName(selectedItem.key, currentProperty?.code, true)} and revert to Global ${selectedItem.key}`}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[var(--danger-soft)] text-[var(--danger)] hover:opacity-85 cursor-pointer shrink-0"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                <span>Remove Branch</span>
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={branchStageForUnit}
+                                title={`Create local branch ${formatTemplateDisplayName(selectedItem.key, currentProperty?.code, true)}`}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[var(--accent-soft)] text-[var(--accent)] hover:opacity-85 cursor-pointer shrink-0"
+                              >
+                                <GitBranch className="w-3 h-3" />
+                                <span>Create Branch</span>
+                              </button>
+                            ))}
+                        </>
                       )}
                     </div>
 
@@ -2448,7 +2476,24 @@ export function PropertiesView({
 
                       {syntaxError && <div className="text-[12.5px] text-[var(--danger)] font-medium">{syntaxError}</div>}
 
-                      <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-[var(--border)]">
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border)]">
+                        <div>
+                          {!addingFaq &&
+                            selectedItem.kind === 'stage' &&
+                            typeof selectedProp === 'number' &&
+                            effectiveStage?.isOverride && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={revertStageOverride}
+                                className="apple-btn !min-h-[34px] text-[13px] !text-[var(--danger)]"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                                <span>Remove Branch → Global</span>
+                              </button>
+                            )}
+                        </div>
+                        <div className="flex flex-wrap justify-end gap-2">
                         <button
                           type="button"
                           onClick={() => {
@@ -2471,7 +2516,7 @@ export function PropertiesView({
                             >
                               <GitBranch className="w-3.5 h-3.5" />
                               <span>
-                                Branch as {formatTemplateDisplayName(selectedItem.key, currentProperty?.code, true)}
+                                Create Branch ({formatTemplateDisplayName(selectedItem.key, currentProperty?.code, true)})
                               </span>
                             </button>
                           )}
@@ -2490,6 +2535,7 @@ export function PropertiesView({
                               : 'Save Template'}
                           </span>
                         </button>
+                        </div>
                       </div>
                     </div>
                   )}

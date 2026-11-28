@@ -123,7 +123,6 @@ export function PropertySpecsCard({
     ['Baby Cot', specs.babyCot],
     ['Condiments', specs.condiments],
     ['Towels', specs.towels],
-    ['Permit', specs.permitNo],
   ];
 
   return (
@@ -160,16 +159,20 @@ export function PropertySpecsCard({
       </div>
 
       {/* Compact KPI Strip */}
-      <div className="grid grid-cols-2 sm:grid-cols-5 lg:grid-cols-10 divide-y sm:divide-y-0 sm:divide-x divide-[var(--border)] border-b border-[var(--border)] bg-[var(--surface-2)]/30">
+      <div className="grid grid-cols-2 sm:grid-cols-5 lg:grid-cols-5 xl:grid-cols-10 divide-y sm:divide-y-0 sm:divide-x divide-[var(--border)] border-b border-[var(--border)] bg-[var(--surface-2)]/30">
         {topMetrics.map(([label, val]) => (
-          <div key={label} className="px-3 py-2.5 min-w-0">
-            <div className="text-[10.5px] font-medium uppercase tracking-wider text-[var(--text-secondary)] truncate">
+          <div key={label} className="px-3 py-2.5 min-w-0" title={`${label}: ${val}`}>
+            <div
+              className="text-[10.5px] font-medium uppercase tracking-wider text-[var(--text-secondary)] truncate"
+              title={label}
+            >
               {label}
             </div>
             <div
               className={`text-[13.5px] font-semibold tabular-nums truncate ${
                 val === 'NA' ? 'text-[var(--text-secondary)]/60' : 'text-[var(--text)]'
               }`}
+              title={val}
             >
               {val}
             </div>
@@ -196,15 +199,15 @@ export function PropertySpecsCard({
                     className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[var(--surface-2)]/55 text-[12.5px]"
                   >
                     <div className="flex items-center gap-2 min-w-0">
-                      <span className="font-semibold text-[var(--text)] truncate">{b.name}</span>
-                      <span className="px-1.5 py-0.5 rounded text-[11px] font-medium bg-[var(--surface)] border border-[var(--border)] text-[var(--text-secondary)] tabular-nums shrink-0">
+                      <span className="font-semibold text-[var(--text)] truncate" title={b.name}>{b.name}</span>
+                      <span className="px-1.5 py-0.5 rounded text-[11px] font-medium bg-[var(--surface)] border border-[var(--border)] text-[var(--text-secondary)] tabular-nums shrink-0" title={`Floor: ${b.floor}`}>
                         {b.floor}
                       </span>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
-                      <span className="font-medium text-[var(--text)] tabular-nums">{formatBedroomBedsSummary(b)}</span>
+                      <span className="font-medium text-[var(--text)] tabular-nums" title={formatBedroomBedsSummary(b)}>{formatBedroomBedsSummary(b)}</span>
                       {b.note && (
-                        <span className="text-[11px] text-[var(--text-secondary)] truncate max-w-[110px]">
+                        <span className="text-[11px] text-[var(--text-secondary)] truncate max-w-[110px]" title={b.note}>
                           · {b.note}
                         </span>
                       )}
@@ -286,8 +289,9 @@ export function PropertySpecsCard({
                 <div
                   key={label}
                   className="px-2.5 py-1.5 rounded-lg bg-[var(--surface-2)]/55 flex items-center justify-between gap-1.5 text-[12px] min-w-0"
+                  title={`${label}: ${val}`}
                 >
-                  <span className="text-[var(--text-secondary)] truncate">{label}</span>
+                  <span className="text-[var(--text-secondary)] truncate" title={label}>{label}</span>
                   <span
                     className={`font-semibold truncate ${
                       val === 'NA' ? 'text-[var(--text-secondary)]/60' : 'text-[var(--text)]'
@@ -305,7 +309,7 @@ export function PropertySpecsCard({
         /* Structured Editor Drawer */
         <div className="p-4 space-y-5 bg-[var(--surface)]">
           {/* Building & Core Specs */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
             <label className="space-y-1">
               <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">Type</span>
               <select
@@ -374,15 +378,6 @@ export function PropertySpecsCard({
                 placeholder="NA"
                 value={draft.maxGuests ?? ''}
                 onChange={(e) => setDraft((d) => ({ ...d, maxGuests: e.target.value === '' ? null : Number(e.target.value) }))}
-                className="apple-input w-full h-8 px-2 text-[12.5px]"
-              />
-            </label>
-            <label className="space-y-1">
-              <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">Permit No.</span>
-              <input
-                type="text"
-                value={draft.permitNo}
-                onChange={(e) => setDraft((d) => ({ ...d, permitNo: e.target.value }))}
                 className="apple-input w-full h-8 px-2 text-[12.5px]"
               />
             </label>
