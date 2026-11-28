@@ -9,9 +9,11 @@ import { computeGrossMarginPct, computeReservationRevenue } from '../src/lib/ser
 import {
   buildReservationTemplateVars,
   DEFAULT_ID_EMAIL,
+  deletePropertyTemplateOverride,
   formatTemplateDisplayName,
   renderTemplateBody,
   unitShortSuffix,
+  upsertTemplate,
 } from '../src/lib/services/templates';
 import type { PropertyRecord } from '../src/lib/types';
 
@@ -175,5 +177,34 @@ describe('Financial Preservation, Revenue Math, and Message Backfill', () => {
     assert.equal(formatTemplateDisplayName('ID_Chk', 'PIER6-103', false), 'ID_Chk');
     assert.equal(formatTemplateDisplayName('ID_Chk', 'PIER6-103', true), 'ID_Chk_P103');
     assert.equal(formatTemplateDisplayName('Chk_Out', 'LILAC', true), 'Chk_Out_LILAC');
+  });
+
+  it('removes a property template branch across all languages in one call', () => {
+    const db = getDb();
+    const prop = db.prepare(`SELECT id FROM properties WHERE code = 'TOK_TEST'`).get() as { id: number };
+    for (const lang of ['en', 'ja', 'zh-TW', 'zh-CN'] as const) {
+      upsertTemplate(
+        db,
+        { scope: 'property', propertyId: prop.id, templateKey: 'ID_Chk', language: lang, timingRule: 'Auto', body: `Branch ${lang}` },
+        'owner@str.local'
+      );
+    }
+    upsertTemplate(
+      db,
+      { scope: 'property', propertyId: prop.id, templateKey: 'Chk_Out', language: 'en', timingRule: 'Auto', body: 'Keep Chk_Out' },
+      'owner@str.local'
+    );
+
+    const removed = deletePropertyTemplateOverride(db, prop.id, 'ID_Chk', 'all', 'owner@str.local');
+    assert.equal(removed, true);
+
+    const remainingIdChk = (
+      db.prepare(`SELECT COUNT(*) AS c FROM templates WHERE scope = 'property' AND property_id = ? AND template_key = 'ID_Chk'`).get(prop.id) as { c: number }
+    ).c;
+    const remainingChkOut = (
+      db.prepare(`SELECT COUNT(*) AS c FROM templates WHERE scope = 'property' AND property_id = ? AND template_key = 'Chk_Out'`).get(prop.id) as { c: number }
+    ).c;
+    assert.equal(remainingIdChk, 0);
+    assert.equal(remainingChkOut, 1);
   });
 });

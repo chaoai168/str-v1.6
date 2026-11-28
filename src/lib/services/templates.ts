@@ -258,9 +258,27 @@ export function deletePropertyTemplateOverride(
   db: DatabaseSync,
   propertyId: number,
   templateKey: TemplateKey,
-  language: MessageLang,
+  language: MessageLang | 'all',
   actorEmail: string
 ): boolean {
+  if (language === 'all') {
+    const existingRows = db
+      .prepare(
+        `SELECT * FROM templates
+         WHERE scope = 'property' AND property_id = ? AND template_key = ?`
+      )
+      .all(propertyId, templateKey) as unknown as TemplateRecord[];
+    if (existingRows.length === 0) return false;
+    db.prepare(
+      `DELETE FROM templates
+       WHERE scope = 'property' AND property_id = ? AND template_key = ?`
+    ).run(propertyId, templateKey);
+    for (const row of existingRows) {
+      recordAudit(db, actorEmail, 'revert_template_override', 'template', row.id, row, null);
+    }
+    return true;
+  }
+
   const existing = db
     .prepare(
       `SELECT * FROM templates

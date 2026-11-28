@@ -98,7 +98,8 @@ export async function DELETE(request: Request) {
     const { searchParams } = new URL(request.url);
     const propertyId = Number(searchParams.get('propertyId'));
     const templateKey = searchParams.get('templateKey') as TemplateKey | null;
-    const language = (searchParams.get('language') || 'en') as MessageLang;
+    const rawLang = searchParams.get('language');
+    const language = (!rawLang || rawLang === 'all' ? 'all' : rawLang) as MessageLang | 'all';
 
     if (!Number.isInteger(propertyId) || !templateKey) {
       return NextResponse.json({ error: 'propertyId and templateKey are required' }, { status: 400 });

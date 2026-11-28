@@ -585,6 +585,18 @@ export const MIGRATIONS: Migration[] = [
       WHERE category = 'conflict' AND question = 'Stovetop conflict (gas text vs IH photos) & AC coverage';
     `,
   },
+  {
+    version: 7,
+    name: 'cleanup_orphaned_zh_tw_id_branches',
+    sql: `
+      -- Remove leftover zh-TW ID_Chk / ID_Remind property overrides where en & zh-CN were already reverted to Global
+      DELETE FROM templates
+      WHERE scope = 'property'
+        AND template_key IN ('ID_Chk', 'ID_Remind')
+        AND language = 'zh-TW'
+        AND property_id IN (SELECT id FROM properties WHERE code IN ('TOKINOMA', 'PIER6-101', 'PIER6-103'));
+    `,
+  },
 ];
 
 export function runMigrations(db: DatabaseSync): void {
