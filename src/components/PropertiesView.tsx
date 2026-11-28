@@ -959,6 +959,25 @@ export function PropertiesView({
     }
   }
 
+  async function deleteSelectedFaq() {
+    if (selectedItem.kind !== 'faq' || !selectedFaq) return;
+    if (!window.confirm(`Delete FAQ "${selectedFaq.title}"?`)) return;
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/faqs?id=${selectedFaq.id}`, { method: 'DELETE' });
+      if (!res.ok) throw new Error('Could not delete FAQ');
+      setAddingFaq(false);
+      setTemplateMode('preview');
+      setSelectedItem({ kind: 'stage', key: 'R_Cfm' });
+      showToast(`Deleted FAQ "${selectedFaq.title}"`);
+      await loadFaqs(selectedProp, templateLang);
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : 'Delete failed', 'err');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function revertStageOverride() {
     if (selectedItem.kind !== 'stage' || typeof selectedProp !== 'number') return;
     setBusy(true);
@@ -1406,8 +1425,7 @@ export function PropertiesView({
                   }}
                   className="apple-btn apple-btn-primary !min-h-[32px] h-8 px-3 text-[13px]"
                 >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>New FAQ</span>
+                  <span>+FAQ</span>
                 </button>
               ) : activeView !== 'costs' ? (
                 <button
@@ -2445,11 +2463,23 @@ export function PropertiesView({
                       </div>
 
                       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                        <span className="text-[12px] text-[var(--text-secondary)]">
-                          {selectedItem.kind === 'stage'
-                            ? 'Used automatically in Messages → Action dropdown & Auto-Send'
-                            : 'Used directly in Messages → FAQ dropdown'}
-                        </span>
+                        <div>
+                          {selectedItem.kind === 'stage' ? (
+                            <span className="text-[12px] text-[var(--text-secondary)]">
+                              Used automatically in Messages → Action dropdown &amp; Auto-Send
+                            </span>
+                          ) : selectedFaq ? (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={deleteSelectedFaq}
+                              className="apple-btn !min-h-[34px] h-8 px-3 text-[12.5px] !text-[var(--danger)]"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>Delete</span>
+                            </button>
+                          ) : null}
+                        </div>
                         <div className="flex items-center gap-2">
                           {selectedItem.kind === 'stage' && typeof selectedProp === 'number' && !effectiveStage?.isOverride && (
                             <button
@@ -2549,6 +2579,17 @@ export function PropertiesView({
                                 <span>Remove Branch → Global</span>
                               </button>
                             )}
+                          {!addingFaq && selectedItem.kind === 'faq' && selectedFaq && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={deleteSelectedFaq}
+                              className="apple-btn !min-h-[34px] text-[13px] !text-[var(--danger)]"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>Delete</span>
+                            </button>
+                          )}
                         </div>
                         <div className="flex flex-wrap justify-end gap-2">
                         <button
