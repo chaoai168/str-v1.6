@@ -597,6 +597,58 @@ export const MIGRATIONS: Migration[] = [
         AND property_id IN (SELECT id FROM properties WHERE code IN ('TOKINOMA', 'PIER6-101', 'PIER6-103'));
     `,
   },
+  {
+    version: 8,
+    name: 'audit_review_queue_published_only_v1',
+    sql: `
+      -- Archive all 22 review cards sourced from outdated STR Property KB sheets or unverified scraped IDs
+      UPDATE kb_entries
+      SET status = 'archived', needs_review = 0, updated_at = datetime('now')
+      WHERE status = 'active'
+        AND needs_review = 1
+        AND (
+          question LIKE 'Room % max capacity & OTA bed mapping'
+          OR question = 'Check-in window mismatch (01:00 vs 23:30) & dryer status'
+          OR question = 'Sleeping-zone partition wording'
+          OR question = 'Booking "Quadruple Room" naming vs 6-adult display'
+          OR question = 'Misleading "8 min walk to Susukino" map photo'
+          OR question = 'Child policy (>1 yr on Booking) & dryer guide'
+          OR question = 'Large-van parking disclosure & drive-time copy'
+          OR question = 'Floor area (60 m² vs 55 m²) & dryer status'
+          OR question = 'Hot-water stability follow-up'
+          OR question = 'Stovetop conflict (gas text vs IH photos) & AC coverage'
+          OR question = 'Capacity & bed count conflict (10 vs 12)'
+          OR question = 'On-site luggage storage claim on Booking'
+        );
+
+      -- Rewrite the 9 verified published-source review cards with explicit, directly identifiable sources (no vague Source A/B)
+      UPDATE kb_entries
+      SET answer_en = '• Google Drive — PIER6 House Guide PDF (Section "Quiet Hours", lines 150–153): Quiet hours 22:00–07:00.\n• Booking.com — Live PIER 6 listing (https://www.booking.com/hotel/jp/pier-6.en-gb.html → House Rules): Quiet hours 22:00–08:00; Check-in 15:00–23:30.',
+          source_ref = 'https://www.booking.com/hotel/jp/pier-6.en-gb.html',
+          updated_at = datetime('now')
+      WHERE status = 'active'
+        AND needs_review = 1
+        AND question = 'Quiet hours & latest check-in window';
+
+      UPDATE kb_entries
+      SET question = 'Late check-out fee (¥5,000 / 30 min)',
+          review_note = 'Confirm whether to keep or remove the ¥5,000/30 min late check-out fee in the PIER6 House Guide PDF.',
+          answer_en = '• Google Drive — PIER6 House Guide PDF (file 1TXOTRPsJCTzNOGvqtfEf3KP_fHA38mSK, Section "Check-in / Check-out"): States ¥5,000 per 30 minutes for late check-out.',
+          source_ref = 'https://drive.google.com/file/d/1TXOTRPsJCTzNOGvqtfEf3KP_fHA38mSK',
+          updated_at = datetime('now')
+      WHERE status = 'active'
+        AND needs_review = 1
+        AND question = 'Nearby coin laundry & late-checkout fee';
+
+      UPDATE kb_entries
+      SET answer_en = '• Google Drive — Shirakaba House Guide PDF (file 1-zsWAOrjH4yYHbg-SORY8QncmD004WrS, Section "Check-in / Check-out & Security", lines 119–130): States ¥5,000/30 min late check-out & ¥10,000 unreturned key.\n• Booking.com — Live Shirakaba listing (https://www.booking.com/hotel/jp/shirakaba-otaru.en-gb.html): Displays registration number M010045794.',
+          source_ref = 'https://drive.google.com/file/d/1-zsWAOrjH4yYHbg-SORY8QncmD004WrS',
+          updated_at = datetime('now')
+      WHERE status = 'active'
+        AND needs_review = 1
+        AND question = 'Licence number & Late check-out fee';
+    `,
+  },
 ];
 
 export function runMigrations(db: DatabaseSync): void {
