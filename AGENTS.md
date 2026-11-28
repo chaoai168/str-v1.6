@@ -8,3 +8,7 @@
 - Still wait for my confirmation before merging into `main`, pushing to GitHub, or restarting `com.str.v15-server`.
 - Check `git status` before staging; never stage or commit `.env*`, `data/`, `*.log`, `node_modules/`, `.next*`, or secrets/guest PII.
 - Do not restart or alter unrelated services (`com.str.manual-ai-service`, `STR V1.3.4`, `Price Engine V1.2`, or port 3000) unless explicitly instructed.
+
+## UI & Layout Rules
+- Do not modify any existing UI layout, card placement, or visible fields without explicit approval from the owner.
+- Any partially hidden or truncated title/data must display its full text on mouse hover (`title` tooltip).
