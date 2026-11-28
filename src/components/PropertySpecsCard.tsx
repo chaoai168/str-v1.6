@@ -319,23 +319,23 @@ export function PropertySpecsCard({
         </div>
       ) : (
         /* Structured Editor Drawer */
-        <div className="p-4 space-y-5 bg-[var(--surface)]">
-          {/* Building & Core Specs */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-            <label className="space-y-1">
-              <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">Type</span>
+        <div className="p-3.5 space-y-4 bg-[var(--surface)]">
+          {/* Building & Core Specs — compact fit-to-content */}
+          <div className="flex flex-wrap items-end gap-2">
+            <label className="space-y-1 w-[112px]">
+              <span className="text-[11px] font-medium text-[var(--text-secondary)]">Type</span>
               <select
                 value={draft.unitType}
                 onChange={(e) => setDraft((d) => ({ ...d, unitType: e.target.value as UnitType }))}
-                className="apple-input w-full h-8 px-2 text-[12.5px]"
+                className="apple-input w-full h-8 px-1.5 text-[12.5px]"
               >
                 {UNIT_TYPES.map((o) => (
                   <option key={o} value={o}>{o}</option>
                 ))}
               </select>
             </label>
-            <label className="space-y-1">
-              <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">Floors</span>
+            <label className="space-y-1 w-[62px]">
+              <span className="text-[11px] font-medium text-[var(--text-secondary)]">Floors</span>
               <input
                 type="number"
                 min={1}
@@ -343,46 +343,46 @@ export function PropertySpecsCard({
                 placeholder="NA"
                 value={draft.floors ?? ''}
                 onChange={(e) => setDraft((d) => ({ ...d, floors: e.target.value === '' ? null : Number(e.target.value) }))}
-                className="apple-input w-full h-8 px-2 text-[12.5px]"
+                className="apple-input w-full h-8 px-1.5 text-[12.5px]"
               />
             </label>
-            <label className="space-y-1">
-              <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">Unit Floor</span>
+            <label className="space-y-1 w-[74px]">
+              <span className="text-[11px] font-medium text-[var(--text-secondary)]">Unit Floor</span>
               <select
                 value={draft.unitFloor}
                 onChange={(e) => setDraft((d) => ({ ...d, unitFloor: e.target.value as FloorLevel }))}
-                className="apple-input w-full h-8 px-2 text-[12.5px]"
+                className="apple-input w-full h-8 px-1.5 text-[12.5px]"
               >
                 {FLOOR_LEVELS.map((o) => (
                   <option key={o} value={o}>{o}</option>
                 ))}
               </select>
             </label>
-            <label className="space-y-1">
-              <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">Access</span>
+            <label className="space-y-1 w-[96px]">
+              <span className="text-[11px] font-medium text-[var(--text-secondary)]">Access</span>
               <select
                 value={draft.access}
                 onChange={(e) => setDraft((d) => ({ ...d, access: e.target.value as AccessType }))}
-                className="apple-input w-full h-8 px-2 text-[12.5px]"
+                className="apple-input w-full h-8 px-1.5 text-[12.5px]"
               >
                 {ACCESS_TYPES.map((o) => (
                   <option key={o} value={o}>{o}</option>
                 ))}
               </select>
             </label>
-            <label className="space-y-1">
-              <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">Area (m²)</span>
+            <label className="space-y-1 w-[74px]">
+              <span className="text-[11px] font-medium text-[var(--text-secondary)]">Area (m²)</span>
               <input
                 type="number"
                 step="0.1"
                 placeholder="NA"
                 value={draft.areaSqm ?? ''}
                 onChange={(e) => setDraft((d) => ({ ...d, areaSqm: e.target.value === '' ? null : Number(e.target.value) }))}
-                className="apple-input w-full h-8 px-2 text-[12.5px]"
+                className="apple-input w-full h-8 px-1.5 text-[12.5px]"
               />
             </label>
-            <label className="space-y-1">
-              <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">Max Guests</span>
+            <label className="space-y-1 w-[76px]">
+              <span className="text-[11px] font-medium text-[var(--text-secondary)]">Max Guests</span>
               <input
                 type="number"
                 min={1}
@@ -390,12 +390,12 @@ export function PropertySpecsCard({
                 placeholder="NA"
                 value={draft.maxGuests ?? ''}
                 onChange={(e) => setDraft((d) => ({ ...d, maxGuests: e.target.value === '' ? null : Number(e.target.value) }))}
-                className="apple-input w-full h-8 px-2 text-[12.5px]"
+                className="apple-input w-full h-8 px-1.5 text-[12.5px]"
               />
             </label>
           </div>
 
-          {/* Bedroom-by-Bedroom Config */}
+          {/* Bedroom-by-Bedroom Config — compact, 2 per row when >=700px */}
           <div className="space-y-2">
             <div className="flex items-center justify-between">
               <span className="text-[12px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
@@ -427,24 +427,24 @@ export function PropertySpecsCard({
               </button>
             </div>
             {draft.bedrooms.length > 0 && (
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
+              <div className="grid grid-cols-1 min-[700px]:grid-cols-2 gap-2">
                 {draft.bedrooms.map((b, idx) => (
                   <div
                     key={idx}
-                    className="space-y-2 p-2.5 rounded-xl bg-[var(--surface-2)]/50 border border-[var(--border)]"
+                    className="space-y-1.5 p-2 rounded-xl bg-[var(--surface-2)]/50 border border-[var(--border)]"
                   >
-                    <div className="grid grid-cols-[minmax(68px,1fr)_68px_minmax(76px,1.2fr)_28px] gap-1.5 items-center">
+                    <div className="flex items-center gap-1.5">
                       <input
                         type="text"
                         value={b.name}
                         onChange={(e) => updateBedroom(idx, { name: e.target.value })}
                         placeholder="BR1"
-                        className="apple-input h-8 px-2 text-[12.5px]"
+                        className="apple-input h-7 px-1.5 text-[12px] w-[72px] shrink-0"
                       />
                       <select
                         value={b.floor}
                         onChange={(e) => updateBedroom(idx, { floor: e.target.value as FloorLevel })}
-                        className="apple-input h-8 px-1.5 text-[12.5px]"
+                        className="apple-input h-7 px-1 text-[12px] w-[58px] shrink-0"
                       >
                         {FLOOR_LEVELS.map((f) => (
                           <option key={f} value={f}>{f}</option>
@@ -454,22 +454,22 @@ export function PropertySpecsCard({
                         type="text"
                         value={b.note}
                         onChange={(e) => updateBedroom(idx, { note: e.target.value })}
-                        placeholder="Short note"
-                        className="apple-input h-8 px-2 text-[12.5px]"
+                        placeholder="Note"
+                        className="apple-input h-7 px-1.5 text-[12px] flex-1 min-w-[60px]"
                       />
                       <button
                         type="button"
                         onClick={() =>
                           setDraft((d) => ({ ...d, bedrooms: d.bedrooms.filter((_, i) => i !== idx) }))
                         }
-                        className="justify-self-end p-1.5 rounded-lg text-[var(--danger)] hover:bg-[var(--danger-soft)] cursor-pointer"
+                        className="p-1 rounded-lg text-[var(--danger)] hover:bg-[var(--danger-soft)] cursor-pointer shrink-0"
                         aria-label="Remove bedroom"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
                     </div>
-                    <div className="grid grid-cols-4 gap-1.5 items-center">
-                      <label className="flex items-center gap-1 text-[11.5px] text-[var(--text-secondary)]" title="Double beds">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className="inline-flex items-center gap-1 text-[11px] text-[var(--text-secondary)]" title="Double beds">
                         <span>D</span>
                         <input
                           type="number"
@@ -482,10 +482,10 @@ export function PropertySpecsCard({
                             const raw = e.target.value.replace(/^0+(?=\d)/, '');
                             updateBedroom(idx, { doubles: raw === '' ? 0 : Math.max(0, Math.min(12, Number(raw) || 0)) });
                           }}
-                          className="apple-input w-full h-8 px-2 text-[12.5px]"
+                          className="apple-input w-[44px] h-7 px-1.5 text-[12px] text-center"
                         />
                       </label>
-                      <label className="flex items-center gap-1 text-[11.5px] text-[var(--text-secondary)]" title="Single beds">
+                      <label className="inline-flex items-center gap-1 text-[11px] text-[var(--text-secondary)]" title="Single beds">
                         <span>S</span>
                         <input
                           type="number"
@@ -498,10 +498,10 @@ export function PropertySpecsCard({
                             const raw = e.target.value.replace(/^0+(?=\d)/, '');
                             updateBedroom(idx, { singles: raw === '' ? 0 : Math.max(0, Math.min(12, Number(raw) || 0)) });
                           }}
-                          className="apple-input w-full h-8 px-2 text-[12.5px]"
+                          className="apple-input w-[44px] h-7 px-1.5 text-[12px] text-center"
                         />
                       </label>
-                      <label className="flex items-center gap-1 text-[11.5px] text-[var(--text-secondary)]" title="Sofa beds">
+                      <label className="inline-flex items-center gap-1 text-[11px] text-[var(--text-secondary)]" title="Sofa beds">
                         <span>Sofa</span>
                         <input
                           type="number"
@@ -514,10 +514,10 @@ export function PropertySpecsCard({
                             const raw = e.target.value.replace(/^0+(?=\d)/, '');
                             updateBedroom(idx, { sofaBeds: raw === '' ? 0 : Math.max(0, Math.min(8, Number(raw) || 0)) });
                           }}
-                          className="apple-input w-full h-8 px-2 text-[12.5px]"
+                          className="apple-input w-[44px] h-7 px-1.5 text-[12px] text-center"
                         />
                       </label>
-                      <label className="flex items-center gap-1 text-[11.5px] text-[var(--text-secondary)]" title="Bunk beds">
+                      <label className="inline-flex items-center gap-1 text-[11px] text-[var(--text-secondary)]" title="Bunk beds">
                         <span>Bunk</span>
                         <input
                           type="number"
@@ -530,7 +530,7 @@ export function PropertySpecsCard({
                             const raw = e.target.value.replace(/^0+(?=\d)/, '');
                             updateBedroom(idx, { bunkBeds: raw === '' ? 0 : Math.max(0, Math.min(12, Number(raw) || 0)) });
                           }}
-                          className="apple-input w-full h-8 px-2 text-[12.5px]"
+                          className="apple-input w-[44px] h-7 px-1.5 text-[12px] text-center"
                         />
                       </label>
                     </div>
@@ -540,10 +540,10 @@ export function PropertySpecsCard({
             )}
           </div>
 
-          {/* Toilets & Baths */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {/* Toilets & Baths — side-by-side from 640px, fit-to-content rows */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {/* Toilets */}
-            <div className="space-y-2">
+            <div className="space-y-1.5">
               <div className="flex items-center justify-between">
                 <span className="text-[12px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
                   Toilets ({draft.toilets.length})
@@ -563,56 +563,58 @@ export function PropertySpecsCard({
                       ],
                     }))
                   }
-                  className="apple-btn !min-h-[28px] h-7 px-2.5 text-[12px]"
+                  className="apple-btn !min-h-[26px] h-6 px-2 text-[11.5px]"
                 >
-                  <Plus className="w-3.5 h-3.5" />
+                  <Plus className="w-3 h-3" />
                   <span>Add Toilet</span>
                 </button>
               </div>
-              {draft.toilets.map((t, idx) => (
-                <div
-                  key={idx}
-                  className="grid grid-cols-[1fr_76px_96px_32px] gap-2 items-center p-2 rounded-xl bg-[var(--surface-2)]/50 border border-[var(--border)]"
-                >
-                  <input
-                    type="text"
-                    value={t.label}
-                    onChange={(e) => updateToilet(idx, { label: e.target.value })}
-                    className="apple-input h-8 px-2 text-[12.5px]"
-                  />
-                  <select
-                    value={t.floor}
-                    onChange={(e) => updateToilet(idx, { floor: e.target.value as FloorLevel })}
-                    className="apple-input h-8 px-2 text-[12.5px]"
+              <div className="space-y-1.5">
+                {draft.toilets.map((t, idx) => (
+                  <div
+                    key={idx}
+                    className="flex items-center gap-1.5 p-1.5 rounded-xl bg-[var(--surface-2)]/50 border border-[var(--border)] w-fit max-w-full"
                   >
-                    {FLOOR_LEVELS.map((f) => (
-                      <option key={f} value={f}>{f}</option>
-                    ))}
-                  </select>
-                  <select
-                    value={t.washlet}
-                    onChange={(e) => updateToilet(idx, { washlet: e.target.value as YesNoNa })}
-                    className="apple-input h-8 px-2 text-[12.5px]"
-                    title="Washlet"
-                  >
-                    {YES_NO_NA.map((o) => (
-                      <option key={o} value={o}>W: {o}</option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    onClick={() => setDraft((d) => ({ ...d, toilets: d.toilets.filter((_, i) => i !== idx) }))}
-                    className="p-1.5 rounded-lg text-[var(--danger)] hover:bg-[var(--danger-soft)] cursor-pointer"
-                    aria-label="Remove toilet"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              ))}
+                    <input
+                      type="text"
+                      value={t.label}
+                      onChange={(e) => updateToilet(idx, { label: e.target.value })}
+                      className="apple-input h-7 px-2 text-[12px] w-[96px]"
+                    />
+                    <select
+                      value={t.floor}
+                      onChange={(e) => updateToilet(idx, { floor: e.target.value as FloorLevel })}
+                      className="apple-input h-7 px-1 text-[12px] w-[58px]"
+                    >
+                      {FLOOR_LEVELS.map((f) => (
+                        <option key={f} value={f}>{f}</option>
+                      ))}
+                    </select>
+                    <select
+                      value={t.washlet}
+                      onChange={(e) => updateToilet(idx, { washlet: e.target.value as YesNoNa })}
+                      className="apple-input h-7 px-1 text-[12px] w-[82px]"
+                      title="Washlet"
+                    >
+                      {YES_NO_NA.map((o) => (
+                        <option key={o} value={o}>W: {o}</option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => setDraft((d) => ({ ...d, toilets: d.toilets.filter((_, i) => i !== idx) }))}
+                      className="p-1 rounded-lg text-[var(--danger)] hover:bg-[var(--danger-soft)] cursor-pointer shrink-0"
+                      aria-label="Remove toilet"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
             </div>
 
             {/* Baths */}
-            <div className="space-y-2">
+            <div className="space-y-1.5">
               <div className="flex items-center justify-between">
                 <span className="text-[12px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
                   Baths & Showers ({draft.baths.length})
@@ -633,66 +635,68 @@ export function PropertySpecsCard({
                       ],
                     }))
                   }
-                  className="apple-btn !min-h-[28px] h-7 px-2.5 text-[12px]"
+                  className="apple-btn !min-h-[26px] h-6 px-2 text-[11.5px]"
                 >
-                  <Plus className="w-3.5 h-3.5" />
+                  <Plus className="w-3 h-3" />
                   <span>Add Bath</span>
                 </button>
               </div>
-              {draft.baths.map((b, idx) => (
-                <div
-                  key={idx}
-                  className="grid grid-cols-[1fr_76px_124px_32px] gap-2 items-center p-2 rounded-xl bg-[var(--surface-2)]/50 border border-[var(--border)]"
-                >
-                  <input
-                    type="text"
-                    value={b.label}
-                    onChange={(e) => updateBath(idx, { label: e.target.value })}
-                    className="apple-input h-8 px-2 text-[12.5px]"
-                  />
-                  <select
-                    value={b.floor}
-                    onChange={(e) => updateBath(idx, { floor: e.target.value as FloorLevel })}
-                    className="apple-input h-8 px-2 text-[12.5px]"
+              <div className="space-y-1.5">
+                {draft.baths.map((b, idx) => (
+                  <div
+                    key={idx}
+                    className="flex items-center gap-1.5 p-1.5 rounded-xl bg-[var(--surface-2)]/50 border border-[var(--border)] w-fit max-w-full"
                   >
-                    {FLOOR_LEVELS.map((f) => (
-                      <option key={f} value={f}>{f}</option>
-                    ))}
-                  </select>
-                  <select
-                    value={b.type}
-                    onChange={(e) => updateBath(idx, { type: e.target.value as BathType })}
-                    className="apple-input h-8 px-2 text-[12.5px]"
-                  >
-                    {BATH_TYPES.map((o) => (
-                      <option key={o} value={o}>{o}</option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    onClick={() => setDraft((d) => ({ ...d, baths: d.baths.filter((_, i) => i !== idx) }))}
-                    className="p-1.5 rounded-lg text-[var(--danger)] hover:bg-[var(--danger-soft)] cursor-pointer"
-                    aria-label="Remove bath"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              ))}
+                    <input
+                      type="text"
+                      value={b.label}
+                      onChange={(e) => updateBath(idx, { label: e.target.value })}
+                      className="apple-input h-7 px-2 text-[12px] w-[96px]"
+                    />
+                    <select
+                      value={b.floor}
+                      onChange={(e) => updateBath(idx, { floor: e.target.value as FloorLevel })}
+                      className="apple-input h-7 px-1 text-[12px] w-[58px]"
+                    >
+                      {FLOOR_LEVELS.map((f) => (
+                        <option key={f} value={f}>{f}</option>
+                      ))}
+                    </select>
+                    <select
+                      value={b.type}
+                      onChange={(e) => updateBath(idx, { type: e.target.value as BathType })}
+                      className="apple-input h-7 px-1 text-[12px] w-[114px]"
+                    >
+                      {BATH_TYPES.map((o) => (
+                        <option key={o} value={o}>{o}</option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => setDraft((d) => ({ ...d, baths: d.baths.filter((_, i) => i !== idx) }))}
+                      className="p-1 rounded-lg text-[var(--danger)] hover:bg-[var(--danger-soft)] cursor-pointer shrink-0"
+                      aria-label="Remove bath"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
             </div>
           </div>
 
-          {/* Amenities — 1 Full-Length Row */}
-          <div className="space-y-2">
+          {/* Amenities — 1 Full-Length Row from 860px */}
+          <div className="space-y-1.5">
             <span className="text-[12px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
               Amenities
             </span>
-            <div className="grid grid-cols-2 sm:grid-cols-5 xl:grid-cols-10 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-5 min-[860px]:grid-cols-10 gap-1.5">
               <label className="space-y-1">
-                <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">Kitchen</span>
+                <span className="text-[11px] font-medium text-[var(--text-secondary)]">Kitchen</span>
                 <select
                   value={draft.kitchen}
                   onChange={(e) => setDraft((d) => ({ ...d, kitchen: e.target.value as KitchenType }))}
-                  className="apple-input w-full h-8 px-2 text-[12.5px]"
+                  className="apple-input w-full h-7 px-1 text-[12px]"
                 >
                   {KITCHEN_TYPES.map((o) => (
                     <option key={o} value={o}>{o}</option>
@@ -700,11 +704,11 @@ export function PropertySpecsCard({
                 </select>
               </label>
               <label className="space-y-1">
-                <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">Laundry</span>
+                <span className="text-[11px] font-medium text-[var(--text-secondary)]">Laundry</span>
                 <select
                   value={draft.laundry}
                   onChange={(e) => setDraft((d) => ({ ...d, laundry: e.target.value as LaundryType }))}
-                  className="apple-input w-full h-8 px-2 text-[12.5px]"
+                  className="apple-input w-full h-7 px-1 text-[12px]"
                 >
                   {LAUNDRY_TYPES.map((o) => (
                     <option key={o} value={o}>{o}</option>
@@ -712,25 +716,25 @@ export function PropertySpecsCard({
                 </select>
               </label>
               <label className="space-y-1">
-                <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">AC</span>
+                <span className="text-[11px] font-medium text-[var(--text-secondary)]">AC</span>
                 <input
                   type="text"
                   value={draft.ac}
                   onChange={(e) => setDraft((d) => ({ ...d, ac: e.target.value }))}
-                  className="apple-input w-full h-8 px-2 text-[12.5px]"
+                  className="apple-input w-full h-7 px-1.5 text-[12px]"
                 />
               </label>
               <label className="space-y-1">
-                <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">Heating</span>
+                <span className="text-[11px] font-medium text-[var(--text-secondary)]">Heating</span>
                 <input
                   type="text"
                   value={draft.heating}
                   onChange={(e) => setDraft((d) => ({ ...d, heating: e.target.value }))}
-                  className="apple-input w-full h-8 px-2 text-[12.5px]"
+                  className="apple-input w-full h-7 px-1.5 text-[12px]"
                 />
               </label>
               <label className="space-y-1">
-                <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">TVs</span>
+                <span className="text-[11px] font-medium text-[var(--text-secondary)]">TVs</span>
                 <input
                   type="number"
                   min={0}
@@ -738,24 +742,24 @@ export function PropertySpecsCard({
                   placeholder="NA"
                   value={draft.tvCount ?? ''}
                   onChange={(e) => setDraft((d) => ({ ...d, tvCount: e.target.value === '' ? null : Number(e.target.value) }))}
-                  className="apple-input w-full h-8 px-2 text-[12.5px]"
+                  className="apple-input w-full h-7 px-1.5 text-[12px]"
                 />
               </label>
               <label className="space-y-1">
-                <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">Parking</span>
+                <span className="text-[11px] font-medium text-[var(--text-secondary)]">Parking</span>
                 <input
                   type="text"
                   value={draft.parkingSpaces}
                   onChange={(e) => setDraft((d) => ({ ...d, parkingSpaces: e.target.value }))}
-                  className="apple-input w-full h-8 px-2 text-[12.5px]"
+                  className="apple-input w-full h-7 px-1.5 text-[12px]"
                 />
               </label>
               <label className="space-y-1">
-                <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">Ski Storage</span>
+                <span className="text-[11px] font-medium text-[var(--text-secondary)]">Ski Storage</span>
                 <select
                   value={draft.skiStorage}
                   onChange={(e) => setDraft((d) => ({ ...d, skiStorage: e.target.value as YesNoNa }))}
-                  className="apple-input w-full h-8 px-2 text-[12.5px]"
+                  className="apple-input w-full h-7 px-1 text-[12px]"
                 >
                   {YES_NO_NA.map((o) => (
                     <option key={o} value={o}>{o}</option>
@@ -763,11 +767,11 @@ export function PropertySpecsCard({
                 </select>
               </label>
               <label className="space-y-1">
-                <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">Smoking</span>
+                <span className="text-[11px] font-medium text-[var(--text-secondary)]">Smoking</span>
                 <select
                   value={draft.smoking}
                   onChange={(e) => setDraft((d) => ({ ...d, smoking: e.target.value as YesNoNa }))}
-                  className="apple-input w-full h-8 px-2 text-[12.5px]"
+                  className="apple-input w-full h-7 px-1 text-[12px]"
                 >
                   {YES_NO_NA.map((o) => (
                     <option key={o} value={o}>{o}</option>
@@ -775,11 +779,11 @@ export function PropertySpecsCard({
                 </select>
               </label>
               <label className="space-y-1">
-                <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">Pets</span>
+                <span className="text-[11px] font-medium text-[var(--text-secondary)]">Pets</span>
                 <select
                   value={draft.pets}
                   onChange={(e) => setDraft((d) => ({ ...d, pets: e.target.value as YesNoNa }))}
-                  className="apple-input w-full h-8 px-2 text-[12.5px]"
+                  className="apple-input w-full h-7 px-1 text-[12px]"
                 >
                   {YES_NO_NA.map((o) => (
                     <option key={o} value={o}>{o}</option>
@@ -787,11 +791,11 @@ export function PropertySpecsCard({
                 </select>
               </label>
               <label className="space-y-1">
-                <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">Baby Cot</span>
+                <span className="text-[11px] font-medium text-[var(--text-secondary)]">Baby Cot</span>
                 <select
                   value={draft.babyCot}
                   onChange={(e) => setDraft((d) => ({ ...d, babyCot: e.target.value as BabyCotOption }))}
-                  className="apple-input w-full h-8 px-2 text-[12.5px]"
+                  className="apple-input w-full h-7 px-1 text-[12px]"
                 >
                   {BABY_COT_OPTIONS.map((o) => (
                     <option key={o} value={o}>{o}</option>

@@ -177,7 +177,7 @@ export const VERIFIED_DEFAULT_SPECS: Record<string, Partial<PropertySpecs>> = {
     unitFloor: '1F',
     access: 'Ground',
     areaSqm: null,
-    maxGuests: 6,
+    maxGuests: 8,
     permitNo: 'NA',
     bedrooms: [],
     toilets: [{ label: 'Toilet 1', floor: '1F', washlet: 'NA' }],
