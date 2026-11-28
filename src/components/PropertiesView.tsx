@@ -2603,36 +2603,37 @@ export function PropertiesView({
                           Cancel
                         </button>
                         {!addingFaq &&
-                          selectedItem.kind === 'stage' &&
-                          typeof selectedProp === 'number' &&
-                          !effectiveStage?.isOverride && (
-                            <button
-                              type="button"
-                              disabled={busy || Boolean(syntaxError)}
-                              onClick={() => saveUnifiedTemplate(false, true)}
-                              className="apple-btn !min-h-[34px] text-[13px]"
-                            >
-                              <GitBranch className="w-3.5 h-3.5" />
-                              <span>
-                                Create Branch ({formatTemplateDisplayName(selectedItem.key, currentProperty?.code, true)})
-                              </span>
-                            </button>
-                          )}
-                        <button
-                          type="button"
-                          disabled={busy || Boolean(syntaxError)}
-                          onClick={() => saveUnifiedTemplate(false, false)}
-                          className="apple-btn apple-btn-primary !min-h-[34px] text-[13px]"
-                        >
-                          <Save className="w-3.5 h-3.5" />
-                          <span>
-                            {!addingFaq && selectedItem.kind === 'stage'
-                              ? effectiveStage?.isOverride
-                                ? `Save ${formatTemplateDisplayName(selectedItem.key, currentProperty?.code, true)}`
-                                : `Save Global (${selectedItem.key})`
-                              : 'Save Template'}
-                          </span>
-                        </button>
+                        selectedItem.kind === 'stage' &&
+                        typeof selectedProp === 'number' &&
+                        !effectiveStage?.isOverride ? (
+                          <button
+                            type="button"
+                            disabled={busy || Boolean(syntaxError)}
+                            onClick={() => saveUnifiedTemplate(false, true)}
+                            className="apple-btn apple-btn-primary !min-h-[34px] text-[13px]"
+                          >
+                            <GitBranch className="w-3.5 h-3.5" />
+                            <span>
+                              Create Branch ({formatTemplateDisplayName(selectedItem.key, currentProperty?.code, true)})
+                            </span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={busy || Boolean(syntaxError)}
+                            onClick={() => saveUnifiedTemplate(false, false)}
+                            className="apple-btn apple-btn-primary !min-h-[34px] text-[13px]"
+                          >
+                            <Save className="w-3.5 h-3.5" />
+                            <span>
+                              {!addingFaq && selectedItem.kind === 'stage'
+                                ? effectiveStage?.isOverride
+                                  ? `Save ${formatTemplateDisplayName(selectedItem.key, currentProperty?.code, true)}`
+                                  : `Save Global (${selectedItem.key})`
+                                : 'Save Template'}
+                            </span>
+                          </button>
+                        )}
                         </div>
                       </div>
                     </div>
