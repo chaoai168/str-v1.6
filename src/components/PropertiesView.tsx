@@ -1290,11 +1290,26 @@ export function PropertiesView({
 
           {/* Desktop Single-Row Header */}
           <div className="hidden md:flex max-w-[1180px] mx-auto items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <h1 className="text-[20px] font-semibold tracking-tight text-[var(--text)] truncate">
-                {selectedProp === 'global' ? 'Global Defaults' : currentProperty?.name_en || 'Properties'}
+            <div className="flex items-center gap-2 min-w-0 shrink-0">
+              <h1
+                className="text-[20px] font-semibold tracking-tight text-[var(--text)] whitespace-nowrap"
+                title={selectedProp === 'global' ? 'Global Defaults' : currentProperty?.name_en || 'Properties'}
+              >
+                {selectedProp === 'global' ? (
+                  <>
+                    <span className="hidden xl:inline">Global Defaults</span>
+                    <span className="xl:hidden">Global</span>
+                  </>
+                ) : currentProperty ? (
+                  <>
+                    <span className="hidden xl:inline">{currentProperty.name_en}</span>
+                    <span className="xl:hidden">{unitShortSuffix(currentProperty.code) || currentProperty.name_en}</span>
+                  </>
+                ) : (
+                  'Properties'
+                )}
               </h1>
-              <span className="text-[12px] font-medium px-2 py-0.5 rounded-full bg-[var(--surface-2)] text-[var(--text-secondary)] border border-[var(--border)]">
+              <span className="text-[12px] font-medium px-2 py-0.5 rounded-full bg-[var(--surface-2)] text-[var(--text-secondary)] border border-[var(--border)] whitespace-nowrap">
                 {selectedProp === 'global' ? 'All 14 Units' : currentProperty?.region || ''}
               </span>
             </div>
@@ -2025,7 +2040,7 @@ export function PropertiesView({
                   <div>
                     <h2 className="text-[17px] font-semibold text-[var(--text)]">Decision Queue</h2>
                     <p className="text-[13px] text-[var(--text-secondary)]">
-                      Confirm verified local dining spots and resolve OTA listing mismatches.
+                      Resolve OTA listing mismatches &amp; policy conflicts (with exact sources).
                     </p>
                   </div>
                   <div className="inline-flex p-0.5 rounded-xl bg-[var(--surface-2)] border border-[var(--border)]">
@@ -2116,10 +2131,24 @@ export function PropertiesView({
                           ) : (
                             <>
                               <StructuredFactBody text={entry.answer_en} />
-                              <div className="flex items-center justify-between pt-2 border-t border-[var(--border)]">
-                                <button type="button" disabled={busy} onClick={() => archiveKb(entry)} className="text-[12.5px] text-[var(--text-secondary)] hover:text-[var(--danger)] cursor-pointer">
-                                  Dismiss
-                                </button>
+                              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border)]">
+                                <div className="flex items-center gap-3">
+                                  <button type="button" disabled={busy} onClick={() => archiveKb(entry)} className="text-[12.5px] text-[var(--text-secondary)] hover:text-[var(--danger)] cursor-pointer">
+                                    Dismiss
+                                  </button>
+                                  {entry.source_ref && /^https?:\/\//i.test(entry.source_ref) && (
+                                    <a
+                                      href={entry.source_ref}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[12px] font-medium bg-[var(--surface-2)] border border-[var(--border)] text-[var(--text)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                                      title={entry.source_ref}
+                                    >
+                                      <span>Open Source</span>
+                                      <ExternalLink className="w-3 h-3" />
+                                    </a>
+                                  )}
+                                </div>
                                 <div className="flex gap-2">
                                   <button type="button" onClick={() => startEditKb(entry)} className="apple-btn !min-h-[34px] h-8 px-3 text-[13px]">
                                     <Edit3 className="w-3.5 h-3.5" />

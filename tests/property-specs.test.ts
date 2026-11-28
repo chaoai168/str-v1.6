@@ -101,5 +101,6 @@ describe('Structured Property Specs & Dining Removal', () => {
     const summary = formatPropertySpecsForAi(custom);
     assert.match(summary, /Toilet 1 \(1F, washlet\)/);
     assert.match(summary, /Toilet 2 \(2F, washlet\)/);
+    assert.equal(summary.includes('Permit'), false);
   });
 });

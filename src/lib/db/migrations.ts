@@ -483,6 +483,108 @@ export const MIGRATIONS: Migration[] = [
       UPDATE kb_entries SET status = 'archived', needs_review = 0 WHERE category = 'dining';
     `,
   },
+  {
+    version: 6,
+    name: 'review_source_citations_and_resolve_specs_conflicts',
+    sql: `
+      -- 1. Archive resolved/superseded bathroom & hot-tub conflicts (now governed by Unit Specs; no hot tub on ABB/BKG)
+      UPDATE kb_entries
+      SET status = 'archived', needs_review = 0
+      WHERE category = 'conflict'
+        AND (
+          question LIKE 'Bathroom count (3.5 vs 3)%'
+          OR question LIKE 'Bathroom label (2 baths vs 1 bath + 2 toilets)%'
+        );
+
+      -- 2. Tokinoma: cite exact Google Drive PDF & line numbers for ¥5,000/30min late checkout
+      UPDATE kb_entries
+      SET answer_en = '• Source: Tokinoma House Guide PDF (Google Drive) — "Check-in / Check-out", lines 149–154.\n• Text states ¥5,000 per 30 min after 10:00 (not in Stage Templates or Quick FAQs). Confirm whether to keep or remove from the PDF.',
+          source_ref = 'https://drive.google.com/file/d/1gJcEvqm_cOI1VTfExSgVnZtALqe4Cytp'
+      WHERE category = 'conflict' AND question = 'Late check-out fee policy';
+
+      -- 3. PIER6 (101, 103, 202, 203): cite exact Google Drive PDF, Booking.com & Airbnb listing URLs
+      UPDATE kb_entries
+      SET answer_en = '• Source A: Airbnb PIER6 listing (rooms/1430823564096502346) & Booking.com (hotel/jp/pier-6.html) show max 6 guests.\n• Source B: Legacy property notes say 8 guests. Confirm exact beds & max guests in Unit Specs.',
+          source_ref = 'https://www.booking.com/hotel/jp/pier-6.html'
+      WHERE category = 'conflict' AND question LIKE 'Room % max capacity & OTA bed mapping';
+
+      UPDATE kb_entries
+      SET answer_en = '• Source A: PIER6 House Guide PDF (Google Drive, "Quiet Hours", lines 150–153) states 22:00–07:00.\n• Source B: Booking.com PIER6 House Rules (hotel/jp/pier-6.html) states 22:00–08:00 & check-in until 23:00; Airbnb (rooms/1430823564096502346) shows check-in until 00:00.',
+          source_ref = 'https://drive.google.com/file/d/1TXOTRPsJCTzNOGvqtfEf3KP_fHA38mSK'
+      WHERE category = 'conflict' AND question = 'Quiet hours & latest check-in window';
+
+      UPDATE kb_entries
+      SET answer_en = '• Source A (Late fee): PIER6 House Guide PDF (Google Drive, "Check-in / Check-out", modified 2026-08-11) states ¥5,000/30min.\n• Source B (Coin laundry): Google Maps pins for Bond Laundry Hanazono, Midori & Irifune — verify current hours/rates.',
+          source_ref = 'https://drive.google.com/file/d/1TXOTRPsJCTzNOGvqtfEf3KP_fHA38mSK'
+      WHERE category = 'conflict' AND question = 'Nearby coin laundry & late-checkout fee';
+
+      -- 4. Shirakaba: cite exact Google Drive PDF, Price Engine P_Detail & Booking.com listing
+      UPDATE kb_entries
+      SET answer_en = '• Source A: Price Engine sheet (P_Detail tab) lists 12 guests (5 doubles + 2 singles).\n• Source B: Booking.com (hotel/jp/shirakaba-otaru.en-gb.html) & Shirakaba Google Doc KB list 10 guests (4 doubles + 2 singles). Update Unit Specs once verified.',
+          source_ref = 'https://www.booking.com/hotel/jp/shirakaba-otaru.en-gb.html'
+      WHERE category = 'conflict' AND question = 'Capacity & bed count conflict (10 vs 12)';
+
+      UPDATE kb_entries
+      SET answer_en = '• Source: Booking.com Shirakaba listing (hotel/jp/shirakaba-otaru.en-gb.html — Facilities / Luggage section) displays on-site luggage storage.\n• Operations uses JR Otaru Station lockers; confirm whether to remove this claim on Booking.com.',
+          source_ref = 'https://www.booking.com/hotel/jp/shirakaba-otaru.en-gb.html'
+      WHERE category = 'conflict' AND question = 'On-site luggage storage claim on Booking';
+
+      UPDATE kb_entries
+      SET answer_en = '• Source A (Late fee): Shirakaba House Guide PDF (Google Drive, "Check-in / Check-out & Security", lines 119–130) states ¥5,000/30min late checkout & ¥10,000 unreturned key.\n• Source B (Licence): Booking.com (hotel/jp/shirakaba-otaru.en-gb.html) shows M010045794 vs internal record 樽衛指令第92号.',
+          source_ref = 'https://drive.google.com/file/d/1-zsWAOrjH4yYHbg-SORY8QncmD004WrS'
+      WHERE category = 'conflict' AND question = 'Licence number & Late check-out fee';
+
+      -- 5. L'Arc (201, 202, 203, 303): cite exact Airbnb & Booking.com room URLs
+      UPDATE kb_entries
+      SET answer_en = '• Source A: Airbnb L''Arc umbrella listing (rooms/1624372681638373033 — House Rules) shows check-in 15:00–01:00.\n• Source B: Booking.com (hotel/jp/raruku203.en-gb.html — House Rules) shows 15:00–23:30. Dryer status is unconfirmed on both listings.',
+          source_ref = 'https://www.booking.com/hotel/jp/raruku203.en-gb.html'
+      WHERE category = 'conflict' AND question = 'Check-in window mismatch (01:00 vs 23:30) & dryer status';
+
+      UPDATE kb_entries
+      SET answer_en = '• Source: Airbnb L''Arc room details (rooms/1624372681638373033) labels unit as "1 bedroom", while floor photos show a wide opening/partition instead of a closed door.',
+          source_ref = 'https://www.airbnb.com/rooms/1624372681638373033'
+      WHERE category = 'conflict' AND question = 'Sleeping-zone partition wording';
+
+      UPDATE kb_entries
+      SET answer_en = '• Source: Booking.com L''Arc listing (hotel/jp/raruku203.en-gb.html — Room type 1546078904) names Room 202 "Quadruple Room" yet allows 6 adults; floor plan shows continuous open space.',
+          source_ref = 'https://www.booking.com/hotel/jp/raruku203.en-gb.html'
+      WHERE category = 'conflict' AND question = 'Booking "Quadruple Room" naming vs 6-adult display';
+
+      -- 6. Lilac & Lavender: exact Airbnb & Booking.com listing URLs (bath count moved to Unit Specs)
+      UPDATE kb_entries
+      SET answer_en = '• Source A: Booking.com Lilac guest review & host response (hotel/jp/lilac-zha-huang-shi.en-gb.html) — Vellfire guest struggled with narrow turning approach.\n• Source B: Airbnb Lilac listing (rooms/1624421335679502776) opening copy says 12 min drive vs detail 7/9/14 min.',
+          source_ref = 'https://www.booking.com/hotel/jp/lilac-zha-huang-shi.en-gb.html'
+      WHERE category = 'conflict' AND question = 'Large-van parking disclosure & drive-time copy';
+
+      UPDATE kb_entries
+      SET question = 'Misleading "8 min walk to Susukino" map photo',
+          review_note = 'Replace misleading walk-time image on Airbnb (bath/toilet counts are now tracked in Unit Specs).',
+          answer_en = '• Source: Airbnb Lavender listing (rooms/1438712976331240877 — Floor Plan photo) leads with a map claiming "8 min walk to Susukino".\n• Note: Exact bathroom/toilet counts are now governed by Unit Specs.',
+          source_ref = 'https://www.airbnb.com.au/rooms/1438712976331240877'
+      WHERE category = 'conflict' AND question = 'Airbnb bathroom label (2.5 baths) & map image';
+
+      UPDATE kb_entries
+      SET answer_en = '• Source A: Booking.com Lavender House Rules (hotel/jp/lavender-zha-huang-shi.en-gb.html) states children >1 yr welcome with no cots.\n• Source B: Past guest review missed the drum washer-dryer drying cycle.',
+          source_ref = 'https://www.booking.com/hotel/jp/lavender-zha-huang-shi.en-gb.html'
+      WHERE category = 'conflict' AND question = 'Child policy (>1 yr on Booking) & dryer guide';
+
+      -- 7. Odori (501, 601): exact Airbnb & Booking.com URLs
+      UPDATE kb_entries
+      SET answer_en = '• Source A: Airbnb Odori room details (rooms/1624977361949597751) lists 60 m².\n• Source B: Booking.com (hotel/jp/odori-maximum-6-people.en-gb.html) lists 592 ft² (~55 m²); dryer presence unconfirmed.',
+          source_ref = 'https://www.airbnb.com/rooms/1624977361949597751'
+      WHERE category = 'conflict' AND question = 'Floor area (60 m² vs 55 m²) & dryer status';
+
+      UPDATE kb_entries
+      SET answer_en = '• Source: June guest review on Odori 501 (Airbnb rooms/1624977361949597751 / STR M_Inbox) reported intermittent hot water; aging part was replaced. Confirm zero recurrence.',
+          source_ref = 'https://www.airbnb.com/rooms/1624977361949597751'
+      WHERE category = 'conflict' AND question = 'Hot-water stability follow-up';
+
+      UPDATE kb_entries
+      SET answer_en = '• Source A: Airbnb Odori 601 listing text (rooms/1624977361949597751) says gas stovetop, while 601 photos show a flat 2-zone IH cooktop.\n• Source B: Two guest reviews mention only 1 AC unit leaving another room warm.',
+          source_ref = 'https://www.airbnb.com/rooms/1624977361949597751'
+      WHERE category = 'conflict' AND question = 'Stovetop conflict (gas text vs IH photos) & AC coverage';
+    `,
+  },
 ];
 
 export function runMigrations(db: DatabaseSync): void {
