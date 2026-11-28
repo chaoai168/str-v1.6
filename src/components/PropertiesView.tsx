@@ -15,6 +15,7 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  GitBranch,
   Globe,
   KeyRound,
   Mail,
@@ -36,6 +37,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { PropertySpecs } from '@/lib/property-specs';
 import type { PropertyEconomicsRecord } from '@/lib/services/pricing';
+import { formatTemplateDisplayName, unitShortSuffix } from '@/lib/template-naming';
 import { PropertySpecsCard } from './PropertySpecsCard';
 import {
   KB_CATEGORIES,
@@ -855,7 +857,7 @@ export function PropertiesView({
     }
   }
 
-  async function saveUnifiedTemplate(forceVerified?: boolean) {
+  async function saveUnifiedTemplate(forceVerified?: boolean, forceBranchForUnit = false) {
     const syntaxErr = checkTemplateSyntax(tplDraft.body);
     if (syntaxErr) {
       showToast(syntaxErr, 'err');
@@ -864,12 +866,15 @@ export function PropertiesView({
     setBusy(true);
     try {
       if (!addingFaq && selectedItem.kind === 'stage') {
+        // Global by default; only save to property scope when already branched or explicitly branching
+        const saveAsBranch =
+          typeof selectedProp === 'number' && (forceBranchForUnit || Boolean(effectiveStage?.isOverride));
         const res = await fetch('/api/templates', {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            scope: selectedProp === 'global' ? 'global' : 'property',
-            propertyId: typeof selectedProp === 'number' ? selectedProp : null,
+            scope: saveAsBranch ? 'property' : 'global',
+            propertyId: saveAsBranch ? selectedProp : null,
             templateKey: selectedItem.key,
             language: templateLang,
             body: tplDraft.body,
@@ -878,7 +883,14 @@ export function PropertiesView({
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Template save failed');
         setTemplateMode('preview');
-        showToast(selectedProp === 'global' ? 'Saved Global Stage Template' : `Saved ${currentProperty?.name_en} override`);
+        const branchName = formatTemplateDisplayName(selectedItem.key, currentProperty?.code, true);
+        showToast(
+          saveAsBranch
+            ? forceBranchForUnit
+              ? `Branched as ${branchName}`
+              : `Saved ${branchName}`
+            : `Saved Global ${selectedItem.key}`
+        );
         await loadFullPropertiesAndEconomics();
       } else {
         const key = addingFaq
@@ -910,6 +922,39 @@ export function PropertiesView({
       }
     } catch (e) {
       showToast(e instanceof Error ? e.message : 'Save failed', 'err');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function branchStageForUnit() {
+    if (selectedItem.kind !== 'stage' || typeof selectedProp !== 'number' || !currentProperty) return;
+    const baseBody = tplDraft.body || effectiveStage?.record?.body || '';
+    if (!baseBody.trim()) {
+      showToast('Template body is empty — edit Global first', 'err');
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await fetch('/api/templates', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          scope: 'property',
+          propertyId: selectedProp,
+          templateKey: selectedItem.key,
+          language: templateLang,
+          body: baseBody,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not branch template');
+      const branchName = formatTemplateDisplayName(selectedItem.key, currentProperty.code, true);
+      showToast(`Branched as ${branchName}`);
+      await loadFullPropertiesAndEconomics();
+      setTemplateMode('edit');
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : 'Branch failed', 'err');
     } finally {
       setBusy(false);
     }
@@ -2159,12 +2204,15 @@ export function PropertiesView({
                           }`}
                         >
                           <div className="min-w-0">
-                            <div className="text-[13.5px] truncate">{tk}</div>
+                            <div className="text-[13.5px] truncate">
+                              {formatTemplateDisplayName(tk, currentProperty?.code, hasOverride)}
+                            </div>
                             <div className="text-[11px] text-[var(--text-secondary)] truncate">{STAGE_LABELS[tk]}</div>
                           </div>
                           {hasOverride && (
-                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent)] shrink-0">
-                              Custom
+                            <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent)] shrink-0">
+                              <GitBranch className="w-2.5 h-2.5" />
+                              <span>Branch</span>
                             </span>
                           )}
                         </button>
@@ -2208,17 +2256,35 @@ export function PropertiesView({
                     <div className="flex items-center gap-2 min-w-0">
                       <MessageSquareText className="w-4 h-4 text-[var(--accent)] shrink-0" />
                       <h2 className="text-[15.5px] font-semibold text-[var(--text)] truncate">
-                        {addingFaq ? 'New FAQ Template' : tplDraft.title}
+                        {addingFaq
+                          ? 'New FAQ Template'
+                          : selectedItem.kind === 'stage'
+                            ? formatTemplateDisplayName(
+                                selectedItem.key,
+                                currentProperty?.code,
+                                Boolean(effectiveStage?.isOverride)
+                              )
+                            : tplDraft.title}
                       </h2>
-                      {!addingFaq && selectedItem.kind === 'stage' && typeof selectedProp === 'number' && (
+                      {!addingFaq && selectedItem.kind === 'stage' && (
                         <span
-                          className={`text-[11px] font-semibold px-2 py-0.5 rounded-full shrink-0 ${
+                          className={`inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full shrink-0 ${
                             effectiveStage?.isOverride
                               ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
                               : 'bg-[var(--surface-2)] text-[var(--text-secondary)]'
                           }`}
                         >
-                          {effectiveStage?.isOverride ? 'Unit Override' : 'Inherited Global'}
+                          {effectiveStage?.isOverride ? (
+                            <>
+                              <GitBranch className="w-3 h-3" />
+                              <span>Branched · {unitShortSuffix(currentProperty?.code)}</span>
+                            </>
+                          ) : (
+                            <>
+                              <Globe className="w-3 h-3" />
+                              <span>Global</span>
+                            </>
+                          )}
                         </span>
                       )}
                     </div>
@@ -2300,6 +2366,17 @@ export function PropertiesView({
                             : 'Used directly in Messages → FAQ dropdown'}
                         </span>
                         <div className="flex items-center gap-2">
+                          {selectedItem.kind === 'stage' && typeof selectedProp === 'number' && !effectiveStage?.isOverride && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={branchStageForUnit}
+                              className="apple-btn !min-h-[34px] h-8 px-3 text-[12.5px]"
+                            >
+                              <GitBranch className="w-3.5 h-3.5" />
+                              <span>Branch for {unitShortSuffix(currentProperty?.code) || 'Unit'}</span>
+                            </button>
+                          )}
                           {selectedItem.kind === 'stage' && effectiveStage?.isOverride && (
                             <button
                               type="button"
@@ -2313,7 +2390,13 @@ export function PropertiesView({
                           )}
                           <button type="button" onClick={() => setTemplateMode('edit')} className="apple-btn !min-h-[34px] h-8 px-3 text-[13px]">
                             <Edit3 className="w-3.5 h-3.5" />
-                            <span>Edit Template</span>
+                            <span>
+                              {selectedItem.kind === 'stage'
+                                ? effectiveStage?.isOverride
+                                  ? `Edit ${formatTemplateDisplayName(selectedItem.key, currentProperty?.code, true)}`
+                                  : 'Edit Global'
+                                : 'Edit Template'}
+                            </span>
                           </button>
                           {selectedItem.kind === 'faq' && selectedFaq?.needs_review === 1 && (
                             <button
@@ -2365,7 +2448,7 @@ export function PropertiesView({
 
                       {syntaxError && <div className="text-[12.5px] text-[var(--danger)] font-medium">{syntaxError}</div>}
 
-                      <div className="flex justify-end gap-2 pt-2 border-t border-[var(--border)]">
+                      <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-[var(--border)]">
                         <button
                           type="button"
                           onClick={() => {
@@ -2376,14 +2459,36 @@ export function PropertiesView({
                         >
                           Cancel
                         </button>
+                        {!addingFaq &&
+                          selectedItem.kind === 'stage' &&
+                          typeof selectedProp === 'number' &&
+                          !effectiveStage?.isOverride && (
+                            <button
+                              type="button"
+                              disabled={busy || Boolean(syntaxError)}
+                              onClick={() => saveUnifiedTemplate(false, true)}
+                              className="apple-btn !min-h-[34px] text-[13px]"
+                            >
+                              <GitBranch className="w-3.5 h-3.5" />
+                              <span>
+                                Branch as {formatTemplateDisplayName(selectedItem.key, currentProperty?.code, true)}
+                              </span>
+                            </button>
+                          )}
                         <button
                           type="button"
                           disabled={busy || Boolean(syntaxError)}
-                          onClick={() => saveUnifiedTemplate(false)}
+                          onClick={() => saveUnifiedTemplate(false, false)}
                           className="apple-btn apple-btn-primary !min-h-[34px] text-[13px]"
                         >
                           <Save className="w-3.5 h-3.5" />
-                          <span>Save Template</span>
+                          <span>
+                            {!addingFaq && selectedItem.kind === 'stage'
+                              ? effectiveStage?.isOverride
+                                ? `Save ${formatTemplateDisplayName(selectedItem.key, currentProperty?.code, true)}`
+                                : `Save Global (${selectedItem.key})`
+                              : 'Save Template'}
+                          </span>
                         </button>
                       </div>
                     </div>

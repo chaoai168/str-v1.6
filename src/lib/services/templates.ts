@@ -143,6 +143,8 @@ export function renderTemplateBody(
   return { rendered, unresolved };
 }
 
+export { formatTemplateDisplayName, unitShortSuffix } from '../template-naming';
+
 export const DEFAULT_ID_EMAIL = 'id@hokkaidoseasons.com';
 
 export function buildReservationTemplateVars(

@@ -6,7 +6,13 @@ import { after, describe, it } from 'node:test';
 import { getDb } from '../src/lib/db';
 import { computeBackfillMaxAgeDays } from '../src/lib/services/beds24';
 import { computeGrossMarginPct, computeReservationRevenue } from '../src/lib/services/staging';
-import { buildReservationTemplateVars, DEFAULT_ID_EMAIL, renderTemplateBody } from '../src/lib/services/templates';
+import {
+  buildReservationTemplateVars,
+  DEFAULT_ID_EMAIL,
+  formatTemplateDisplayName,
+  renderTemplateBody,
+  unitShortSuffix,
+} from '../src/lib/services/templates';
 import type { PropertyRecord } from '../src/lib/types';
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'str-fin-msg-test-'));
@@ -160,5 +166,14 @@ describe('Financial Preservation, Revenue Math, and Message Backfill', () => {
     const overrideProp = { ...baseProp, variables_json: JSON.stringify({ id_email: 'custom@example.com' }) };
     const overrideVars = buildReservationTemplateVars(overrideProp, res, 'en');
     assert.equal(overrideVars.id_email, 'custom@example.com');
+  });
+
+  it('formats branched unit template display names as <Stage>_<UnitSuffix>', () => {
+    assert.equal(unitShortSuffix('PIER6-103'), 'P103');
+    assert.equal(unitShortSuffix('LARC201'), 'L201');
+    assert.equal(unitShortSuffix('TOKINOMA'), 'TOK');
+    assert.equal(formatTemplateDisplayName('ID_Chk', 'PIER6-103', false), 'ID_Chk');
+    assert.equal(formatTemplateDisplayName('ID_Chk', 'PIER6-103', true), 'ID_Chk_P103');
+    assert.equal(formatTemplateDisplayName('Chk_Out', 'LILAC', true), 'Chk_Out_LILAC');
   });
 });
