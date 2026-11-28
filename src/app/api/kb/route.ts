@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { apiErrorResponse } from '@/lib/api-helpers';
 import { getDb } from '@/lib/db';
+import { parsePropertySpecsJson } from '@/lib/property-specs';
 import { assertPropertyAccess, requireRequestUser } from '@/lib/services/auth';
 import {
   createKbEntry,
@@ -27,13 +28,13 @@ export async function GET(request: Request) {
       user.role === 'owner'
         ? db
             .prepare(
-              'SELECT id, code, name_en, name_ja, region, checkin_time, checkout_time, variables_json FROM properties WHERE active = 1 ORDER BY region, name_en'
+              'SELECT id, code, name_en, name_ja, region, checkin_time, checkout_time, variables_json, specs_json FROM properties WHERE active = 1 ORDER BY region, name_en'
             )
             .all()
         : user.allowedPropertyIds.length
           ? db
               .prepare(
-                `SELECT id, code, name_en, name_ja, region, checkin_time, checkout_time, variables_json FROM properties
+                `SELECT id, code, name_en, name_ja, region, checkin_time, checkout_time, variables_json, specs_json FROM properties
                  WHERE active = 1 AND id IN (${user.allowedPropertyIds.map(() => '?').join(',')})
                  ORDER BY region, name_en`
               )
@@ -48,12 +49,13 @@ export async function GET(request: Request) {
       checkin_time: string;
       checkout_time: string;
       variables_json: string;
+      specs_json?: string;
     }>;
 
-    // Count real open review items per property for subtle sidebar dots
+    // Count real open review items per property (excluding retired dining category)
     const reviewCounts = db
       .prepare(
-        `SELECT property_id, COUNT(*) AS c FROM kb_entries WHERE status = 'active' AND needs_review = 1 GROUP BY property_id`
+        `SELECT property_id, COUNT(*) AS c FROM kb_entries WHERE status = 'active' AND category != 'dining' AND needs_review = 1 GROUP BY property_id`
       )
       .all() as Array<{ property_id: number | null; c: number }>;
     const countMap = new Map<number | null, number>(reviewCounts.map((r) => [r.property_id, r.c]));
@@ -74,6 +76,7 @@ export async function GET(request: Request) {
         checkin_time: p.checkin_time,
         checkout_time: p.checkout_time,
         needsReviewCount: countMap.get(p.id) || 0,
+        specs: parsePropertySpecsJson(p.specs_json, p.code),
         quick: {
           property_name: vars.property_name || p.name_en,
           property_display_name_ja: vars.property_display_name_ja || p.name_ja || p.name_en,

@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { apiErrorResponse } from '@/lib/api-helpers';
 import { getDb, recordAudit } from '@/lib/db';
+import { normalizePropertySpecs, parsePropertySpecsJson, type PropertySpecs } from '@/lib/property-specs';
 import { assertOwner, requireRequestUser } from '@/lib/services/auth';
 import { scheduleInstantMirrorUpdate } from '@/lib/services/mirror';
 import type { PropertyRecord } from '@/lib/types';
@@ -40,6 +41,7 @@ export async function GET() {
           checkin_time: p.checkin_time,
           checkout_time: p.checkout_time,
           variables,
+          specs: parsePropertySpecsJson(p.specs_json, p.code),
         };
       }),
     });
@@ -57,6 +59,7 @@ export async function PUT(request: Request) {
       checkin_time?: string;
       checkout_time?: string;
       variables?: Record<string, string>;
+      specs?: Partial<PropertySpecs>;
     };
 
     if (!body.propertyId || !Number.isInteger(body.propertyId)) {
@@ -69,28 +72,6 @@ export async function PUT(request: Request) {
       return NextResponse.json({ error: 'Check-out time must be HH:mm (e.g. 10:00)' }, { status: 400 });
     }
 
-    const cleanVars: Record<string, string> = {};
-    if (body.variables && typeof body.variables === 'object') {
-      for (const [k, raw] of Object.entries(body.variables)) {
-        const key = k.trim();
-        if (!/^[a-zA-Z0-9_-]{1,60}$/.test(key)) {
-          return NextResponse.json({ error: `Invalid variable key: ${key}` }, { status: 400 });
-        }
-        const val = String(raw ?? '').trim();
-        if (val.length > 2000) {
-          return NextResponse.json({ error: `Variable ${key} exceeds 2000 characters` }, { status: 400 });
-        }
-        // Numeric bounds guardrail for cost / fee fields
-        if (/^(act_clean|cleaning_fee|mgmt_fee_pct|commission_pct)$/i.test(key) && val !== '') {
-          const num = Number(val);
-          if (!Number.isFinite(num) || num < 0 || num > 500000) {
-            return NextResponse.json({ error: `${key} must be a valid number between 0 and 500,000` }, { status: 400 });
-          }
-        }
-        if (val !== '') cleanVars[key] = val;
-      }
-    }
-
     const db = getDb();
     const before = db.prepare('SELECT * FROM properties WHERE id = ?').get(body.propertyId) as
       | PropertyRecord
@@ -99,27 +80,80 @@ export async function PUT(request: Request) {
       return NextResponse.json({ error: 'Property not found' }, { status: 404 });
     }
 
+    let nextVarsJson = before.variables_json || '{}';
+    let varsKeyCount: number | undefined;
+    if (body.variables !== undefined) {
+      const cleanVars: Record<string, string> = {};
+      if (body.variables && typeof body.variables === 'object') {
+        for (const [k, raw] of Object.entries(body.variables)) {
+          const key = k.trim();
+          if (!/^[a-zA-Z0-9_-]{1,60}$/.test(key)) {
+            return NextResponse.json({ error: `Invalid variable key: ${key}` }, { status: 400 });
+          }
+          const val = String(raw ?? '').trim();
+          if (val.length > 2000) {
+            return NextResponse.json({ error: `Variable ${key} exceeds 2000 characters` }, { status: 400 });
+          }
+          if (/^(act_clean|cleaning_fee|mgmt_fee_pct|commission_pct)$/i.test(key) && val !== '') {
+            const num = Number(val);
+            if (!Number.isFinite(num) || num < 0 || num > 500000) {
+              return NextResponse.json({ error: `${key} must be a valid number between 0 and 500,000` }, { status: 400 });
+            }
+          }
+          if (val !== '') cleanVars[key] = val;
+        }
+      }
+      nextVarsJson = JSON.stringify(cleanVars);
+      varsKeyCount = Object.keys(cleanVars).length;
+    }
+
+    let nextSpecsJson = before.specs_json || '{}';
+    let normalizedSpecs: PropertySpecs | undefined;
+    if (body.specs !== undefined) {
+      normalizedSpecs = normalizePropertySpecs(body.specs, before.code);
+      nextSpecsJson = JSON.stringify(normalizedSpecs);
+    }
+
     const now = new Date().toISOString();
     db.prepare(
       `UPDATE properties
-       SET checkin_time = ?, checkout_time = ?, variables_json = ?, updated_at = ?
+       SET checkin_time = ?, checkout_time = ?, variables_json = ?, specs_json = ?, updated_at = ?
        WHERE id = ?`
     ).run(
       body.checkin_time || before.checkin_time,
       body.checkout_time || before.checkout_time,
-      JSON.stringify(cleanVars),
+      nextVarsJson,
+      nextSpecsJson,
       now,
       body.propertyId
     );
 
-    recordAudit(db, user.email, 'update_m_var', 'property', body.propertyId, null, {
-      checkin_time: body.checkin_time || before.checkin_time,
-      checkout_time: body.checkout_time || before.checkout_time,
-      keyCount: Object.keys(cleanVars).length,
-    });
+    recordAudit(
+      db,
+      user.email,
+      body.specs !== undefined && body.variables === undefined ? 'update_property_specs' : 'update_m_var',
+      'property',
+      body.propertyId,
+      null,
+      {
+        checkin_time: body.checkin_time || before.checkin_time,
+        checkout_time: body.checkout_time || before.checkout_time,
+        ...(varsKeyCount !== undefined ? { keyCount: varsKeyCount } : {}),
+        ...(normalizedSpecs !== undefined
+          ? {
+              bedrooms: normalizedSpecs.bedrooms.length,
+              toilets: normalizedSpecs.toilets.length,
+              baths: normalizedSpecs.baths.length,
+            }
+          : {}),
+      }
+    );
     scheduleInstantMirrorUpdate(db);
 
-    return NextResponse.json({ ok: true });
+    return NextResponse.json({
+      ok: true,
+      ...(normalizedSpecs ? { specs: normalizedSpecs } : {}),
+    });
   } catch (error) {
     return apiErrorResponse(error);
   }

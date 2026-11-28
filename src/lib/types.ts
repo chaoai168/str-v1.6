@@ -51,7 +51,6 @@ export const KB_CATEGORIES = [
   'amenities',
   'house_rules',
   'checkout',
-  'dining',
   'transit',
   'local',
   'policy',
@@ -71,6 +70,7 @@ export interface PropertyRecord {
   checkin_time: string;
   checkout_time: string;
   variables_json: string;
+  specs_json?: string;
   active: number;
   created_at: string;
   updated_at: string;

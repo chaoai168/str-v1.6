@@ -11,6 +11,7 @@ import type {
   PropertyRecord,
   UserSessionInfo,
 } from '../types';
+import { formatPropertySpecsForAi, parsePropertySpecsJson } from '../property-specs';
 import { extractKbProposalFromExchange, generateBootstrapQuestionsFromSource } from './ai';
 import { assertPropertyAccess } from './auth';
 import { emitAppEvent } from './events';
@@ -23,12 +24,13 @@ export function getActiveKbForProperty(
   propertyId: number,
   region: string
 ): KbEntryRecord[] {
-  return db
+  const rows = db
     .prepare(
       `SELECT k.*, p.code AS property_code
        FROM kb_entries k
        LEFT JOIN properties p ON p.id = k.property_id
        WHERE k.status = 'active'
+         AND k.category != 'dining'
          AND (
            k.scope = 'global'
            OR (k.scope = 'region' AND k.region = ?)
@@ -37,6 +39,36 @@ export function getActiveKbForProperty(
        ORDER BY CASE k.scope WHEN 'property' THEN 0 WHEN 'region' THEN 1 ELSE 2 END, k.category, k.id DESC`
     )
     .all(region, propertyId) as unknown as KbEntryRecord[];
+
+  const propRow = db
+    .prepare('SELECT code, specs_json, updated_at FROM properties WHERE id = ?')
+    .get(propertyId) as { code: string; specs_json?: string; updated_at: string } | undefined;
+  if (propRow) {
+    const formatted = formatPropertySpecsForAi(parsePropertySpecsJson(propRow.specs_json, propRow.code));
+    if (formatted) {
+      rows.unshift({
+        id: -propertyId,
+        scope: 'property',
+        region,
+        property_id: propertyId,
+        property_code: propRow.code,
+        category: 'amenities',
+        question: 'Structured Unit Specs (Floors, Bedrooms, Toilets, Baths & Equipment)',
+        answer_en: formatted,
+        answer_ja: null,
+        status: 'active',
+        source_type: 'manual',
+        source_ref: 'properties.specs_json',
+        needs_review: 0,
+        review_note: null,
+        evidence_status: 'verified',
+        record_code: null,
+        updated_by: 'system',
+        updated_at: propRow.updated_at,
+      } as KbEntryRecord);
+    }
+  }
+  return rows;
 }
 
 export function listKbEntriesForUser(
@@ -50,7 +82,7 @@ export function listKbEntriesForUser(
     needsReviewOnly?: boolean;
   } = {}
 ): KbEntryRecord[] {
-  const where: string[] = [`k.status = 'active'`];
+  const where: string[] = [`k.status = 'active'`, `k.category != 'dining'`];
   const params: Array<string | number> = [];
 
   if (user.role !== 'owner') {
