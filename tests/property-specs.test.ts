@@ -17,6 +17,7 @@ import {
   listKbEntriesForUser,
   upsertFaqTemplate,
 } from '../src/lib/services/kb';
+import { evaluateStagesForReservation } from '../src/lib/services/staging';
 import { KB_CATEGORIES, type UserSessionInfo } from '../src/lib/types';
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'str-specs-test-'));
@@ -129,5 +130,63 @@ describe('Structured Property Specs & Dining Removal', () => {
     assert.equal(deleteFaqTemplate(db, created.id, ownerUser.email), true);
     const afterDelete = listFaqsForProperty(db, ownerUser, null, 'en');
     assert.equal(afterDelete.some((f) => f.faq_key === 'early_checkin_global'), false);
+  });
+
+  it('shows ID_Ok immediately after ID_Chk is sent with normal urgency until due window', () => {
+    const booking = {
+      ota: 'ABB',
+      nights: 3,
+      checkin: '2026-12-06',
+      checkout: '2026-12-09',
+      received_at: '2026-09-07T01:09:00Z',
+      status: 'confirmed',
+    };
+    const nowEarly = Date.parse('2026-11-28T07:00:00Z'); // 8 days before check-in (before -7d 15:00 JST - 12h)
+
+    // Before ID_Chk is sent: ID_Ok stays hidden
+    const beforeChk = evaluateStagesForReservation(booking, [], nowEarly);
+    const idOkBefore = beforeChk.find((s) => s.stage_key === 'ID_Ok');
+    assert.equal(idOkBefore?.visible, false);
+
+    // After ID_Chk is Y_Sent: ID_Ok is visible immediately with normal urgency
+    const afterChk = evaluateStagesForReservation(
+      booking,
+      [
+        {
+          id: 1,
+          reservation_id: 1,
+          stage_key: 'ID_Chk',
+          state: 'Y_Sent',
+          sent_at: '2026-11-24T00:56:00Z',
+          updated_at: '2026-11-24T00:56:00Z',
+          updated_by: 'system',
+        },
+      ],
+      nowEarly
+    );
+    const idOkAfter = afterChk.find((s) => s.stage_key === 'ID_Ok');
+    assert.equal(idOkAfter?.visible, true);
+    assert.equal(idOkAfter?.urgency, 'normal');
+
+    // Past Day -7 15:00 JST: ID_Ok turns red (overdue)
+    const nowOverdue = Date.parse('2026-11-29T07:00:00Z'); // 16:00 JST on Nov 29
+    const overdueEval = evaluateStagesForReservation(
+      booking,
+      [
+        {
+          id: 1,
+          reservation_id: 1,
+          stage_key: 'ID_Chk',
+          state: 'Y_Sent',
+          sent_at: '2026-11-24T00:56:00Z',
+          updated_at: '2026-11-24T00:56:00Z',
+          updated_by: 'system',
+        },
+      ],
+      nowOverdue
+    );
+    const idOkOverdue = overdueEval.find((s) => s.stage_key === 'ID_Ok');
+    assert.equal(idOkOverdue?.visible, true);
+    assert.equal(idOkOverdue?.urgency, 'red');
   });
 });

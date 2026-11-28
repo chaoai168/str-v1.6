@@ -126,9 +126,10 @@ export function evaluateStagesForReservation(
     const isTerminal = state === 'Y_Sent' || state === 'Skip';
     const isUrgentState = ['Queued', 'Hold', 'Check', 'Failed'].includes(state);
     const isDueSoonOrOverdue = Number.isFinite(scheduledMs) && scheduledMs <= nowMs + warningMs;
+    const isIdOkReadyAfterIdChk = rule.stageKey === 'ID_Ok' && isSent('ID_Chk');
 
-    // Hide completed/skipped stages AND stages not yet within the configured due warning window
-    const visible = !isTerminal && (isUrgentState || isDueSoonOrOverdue);
+    // Hide completed/skipped stages; show ID_Ok immediately once ID_Chk is sent (neutral until due window)
+    const visible = !isTerminal && (isUrgentState || isDueSoonOrOverdue || isIdOkReadyAfterIdChk);
 
     let urgency: 'red' | 'amber' | 'normal' = 'normal';
     if (visible && Number.isFinite(scheduledMs)) {

@@ -126,12 +126,9 @@ export function PropertySpecsCard({
     ['TVs', specs.tvCount !== null ? `${specs.tvCount}` : 'NA'],
     ['Parking', specs.parkingSpaces],
     ['Ski Storage', specs.skiStorage],
-    ['Barrier-Free', specs.barrierFree],
     ['Smoking', specs.smoking],
     ['Pets', specs.pets],
     ['Baby Cot', specs.babyCot],
-    ['Condiments', specs.condiments],
-    ['Towels', specs.towels],
   ];
 
   return (
@@ -167,90 +164,60 @@ export function PropertySpecsCard({
         )}
       </div>
 
-      {/* Compact KPI Strip */}
-      <div className="grid grid-cols-2 sm:grid-cols-5 lg:grid-cols-5 xl:grid-cols-10 divide-y sm:divide-y-0 sm:divide-x divide-[var(--border)] border-b border-[var(--border)] bg-[var(--surface-2)]/30">
-        {topMetrics.map(([label, val]) => (
-          <div key={label} className="px-3 py-2.5 min-w-0" title={`${label}: ${val}`}>
-            <div
-              className="text-[10.5px] font-medium uppercase tracking-wider text-[var(--text-secondary)] truncate"
-              title={label}
-            >
-              {label}
+      {/* Compact KPI Strip (view mode only) */}
+      {!editing && (
+        <div className="grid grid-cols-2 sm:grid-cols-5 lg:grid-cols-5 xl:grid-cols-10 divide-y sm:divide-y-0 sm:divide-x divide-[var(--border)] border-b border-[var(--border)] bg-[var(--surface-2)]/30">
+          {topMetrics.map(([label, val]) => (
+            <div key={label} className="px-3 py-2.5 min-w-0" title={`${label}: ${val}`}>
+              <div
+                className="text-[10.5px] font-medium uppercase tracking-wider text-[var(--text-secondary)] truncate"
+                title={label}
+              >
+                {label}
+              </div>
+              <div
+                className={`text-[13.5px] font-semibold tabular-nums truncate ${
+                  val === 'NA' ? 'text-[var(--text-secondary)]/60' : 'text-[var(--text)]'
+                }`}
+                title={val}
+              >
+                {val}
+              </div>
             </div>
-            <div
-              className={`text-[13.5px] font-semibold tabular-nums truncate ${
-                val === 'NA' ? 'text-[var(--text-secondary)]/60' : 'text-[var(--text)]'
-              }`}
-              title={val}
-            >
-              {val}
-            </div>
-          </div>
-        ))}
-      </div>
+          ))}
+        </div>
+      )}
 
-      {/* Structured 3-Column Layout: Bedrooms | Toilets & Baths | Equipment & Rules */}
+      {/* Structured Layout: Bedrooms | Toilets & Baths, then full-width Amenities row */}
       {!editing ? (
-        <div className="grid grid-cols-1 lg:grid-cols-3 divide-y lg:divide-y-0 lg:divide-x divide-[var(--border)]">
-          {/* Bedrooms */}
-          <div className="p-4 space-y-2">
-            <div className="flex items-center gap-1.5 text-[11.5px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-              <BedDouble className="w-3.5 h-3.5 text-blue-500" />
-              <span>Bedrooms ({specs.bedrooms.length})</span>
-            </div>
-            {specs.bedrooms.length === 0 ? (
-              <div className="text-[12.5px] text-[var(--text-secondary)]">NA</div>
-            ) : (
-              <div className="space-y-1.5">
-                {specs.bedrooms.map((b, i) => (
-                  <div
-                    key={`${b.name}-${i}`}
-                    className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[var(--surface-2)]/55 text-[12.5px]"
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="font-semibold text-[var(--text)] truncate" title={b.name}>{b.name}</span>
-                      <span className="px-1.5 py-0.5 rounded text-[11px] font-medium bg-[var(--surface)] border border-[var(--border)] text-[var(--text-secondary)] tabular-nums shrink-0" title={`Floor: ${b.floor}`}>
-                        {b.floor}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <span className="font-medium text-[var(--text)] tabular-nums" title={formatBedroomBedsSummary(b)}>{formatBedroomBedsSummary(b)}</span>
-                      {b.note && (
-                        <span className="text-[11px] text-[var(--text-secondary)] truncate max-w-[110px]" title={b.note}>
-                          · {b.note}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {/* Toilets & Baths */}
-          <div className="p-4 space-y-3">
-            <div className="space-y-1.5">
+        <div>
+          <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-[var(--border)]">
+            {/* Bedrooms */}
+            <div className="p-4 space-y-2">
               <div className="flex items-center gap-1.5 text-[11.5px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-                <Bath className="w-3.5 h-3.5 text-teal-500" />
-                <span>Toilets ({specs.toilets.length || 'NA'})</span>
+                <BedDouble className="w-3.5 h-3.5 text-blue-500" />
+                <span>Bedrooms ({specs.bedrooms.length})</span>
               </div>
-              {specs.toilets.length === 0 ? (
+              {specs.bedrooms.length === 0 ? (
                 <div className="text-[12.5px] text-[var(--text-secondary)]">NA</div>
               ) : (
-                <div className="space-y-1.5">
-                  {specs.toilets.map((t, i) => (
+                <div className="grid grid-cols-1 min-[1100px]:grid-cols-2 gap-1.5">
+                  {specs.bedrooms.map((b, i) => (
                     <div
-                      key={`${t.label}-${i}`}
-                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[var(--surface-2)]/55 text-[12.5px]"
+                      key={`${b.name}-${i}`}
+                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[var(--surface-2)]/55 text-[12.5px] min-w-0"
                     >
-                      <span className="font-semibold text-[var(--text)]">{t.label}</span>
-                      <div className="flex items-center gap-1.5">
-                        <span className="px-1.5 py-0.5 rounded text-[11px] font-medium bg-[var(--surface)] border border-[var(--border)] text-[var(--text-secondary)] tabular-nums">
-                          {t.floor}
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="font-semibold text-[var(--text)] truncate" title={b.name}>{b.name}</span>
+                        <span className="px-1.5 py-0.5 rounded text-[11px] font-medium bg-[var(--surface)] border border-[var(--border)] text-[var(--text-secondary)] tabular-nums shrink-0" title={`Floor: ${b.floor}`}>
+                          {b.floor}
                         </span>
-                        {t.washlet !== 'NA' && (
-                          <span className="text-[11px] text-[var(--text-secondary)]">
-                            Washlet: {t.washlet}
+                      </div>
+                      <div className="flex items-center gap-1 min-w-0 shrink-0">
+                        <span className="font-medium text-[var(--text)] tabular-nums" title={formatBedroomBedsSummary(b)}>{formatBedroomBedsSummary(b)}</span>
+                        {b.note && (
+                          <span className="text-[11px] text-[var(--text-secondary)] truncate max-w-[85px]" title={b.note}>
+                            · {b.note}
                           </span>
                         )}
                       </div>
@@ -260,55 +227,91 @@ export function PropertySpecsCard({
               )}
             </div>
 
-            <div className="space-y-1.5">
-              <div className="text-[11.5px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-                Baths & Showers ({specs.baths.length || 'NA'})
-              </div>
-              {specs.baths.length === 0 ? (
-                <div className="text-[12.5px] text-[var(--text-secondary)]">NA</div>
-              ) : (
-                <div className="space-y-1.5">
-                  {specs.baths.map((b, i) => (
-                    <div
-                      key={`${b.label}-${i}`}
-                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[var(--surface-2)]/55 text-[12.5px]"
-                    >
-                      <span className="font-semibold text-[var(--text)]">{b.label}</span>
-                      <div className="flex items-center gap-1.5">
-                        <span className="px-1.5 py-0.5 rounded text-[11px] font-medium bg-[var(--surface)] border border-[var(--border)] text-[var(--text-secondary)] tabular-nums">
-                          {b.floor}
-                        </span>
-                        <span className="text-[12px] text-[var(--text)]">{b.type}</span>
-                      </div>
-                    </div>
-                  ))}
+            {/* Toilets & Baths */}
+            <div className="p-4 space-y-3">
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-1.5 text-[11.5px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                  <Bath className="w-3.5 h-3.5 text-teal-500" />
+                  <span>Toilets ({specs.toilets.length || 'NA'})</span>
                 </div>
-              )}
+                {specs.toilets.length === 0 ? (
+                  <div className="text-[12.5px] text-[var(--text-secondary)]">NA</div>
+                ) : (
+                  <div className="space-y-1.5">
+                    {specs.toilets.map((t, i) => (
+                      <div
+                        key={`${t.label}-${i}`}
+                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[var(--surface-2)]/55 text-[12.5px]"
+                      >
+                        <span className="font-semibold text-[var(--text)]">{t.label}</span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="px-1.5 py-0.5 rounded text-[11px] font-medium bg-[var(--surface)] border border-[var(--border)] text-[var(--text-secondary)] tabular-nums">
+                            {t.floor}
+                          </span>
+                          {t.washlet !== 'NA' && (
+                            <span className="text-[11px] text-[var(--text-secondary)]">
+                              Washlet: {t.washlet}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="text-[11.5px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                  Baths & Showers ({specs.baths.length || 'NA'})
+                </div>
+                {specs.baths.length === 0 ? (
+                  <div className="text-[12.5px] text-[var(--text-secondary)]">NA</div>
+                ) : (
+                  <div className="space-y-1.5">
+                    {specs.baths.map((b, i) => (
+                      <div
+                        key={`${b.label}-${i}`}
+                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[var(--surface-2)]/55 text-[12.5px]"
+                      >
+                        <span className="font-semibold text-[var(--text)]">{b.label}</span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="px-1.5 py-0.5 rounded text-[11px] font-medium bg-[var(--surface)] border border-[var(--border)] text-[var(--text-secondary)] tabular-nums">
+                            {b.floor}
+                          </span>
+                          <span className="text-[12px] text-[var(--text)]">{b.type}</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
 
-          {/* Equipment & Rules */}
-          <div className="p-4 space-y-2">
+          {/* Amenities — 1 Full-Length Row */}
+          <div className="border-t border-[var(--border)] p-4 space-y-2">
             <div className="flex items-center gap-1.5 text-[11.5px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
               <Sparkles className="w-3.5 h-3.5 text-indigo-500" />
-              <span>Equipment & Rules</span>
+              <span>Amenities</span>
             </div>
-            <div className="grid grid-cols-2 gap-1.5">
+            <div className="grid grid-cols-2 sm:grid-cols-5 xl:grid-cols-10 gap-1.5">
               {equipmentPairs.map(([label, val]) => (
                 <div
                   key={label}
-                  className="px-2.5 py-1.5 rounded-lg bg-[var(--surface-2)]/55 flex items-center justify-between gap-1.5 text-[12px] min-w-0"
+                  className="px-2.5 py-1.5 rounded-lg bg-[var(--surface-2)]/55 min-w-0"
                   title={`${label}: ${val}`}
                 >
-                  <span className="text-[var(--text-secondary)] truncate" title={label}>{label}</span>
-                  <span
-                    className={`font-semibold truncate ${
+                  <div className="text-[10.5px] font-medium text-[var(--text-secondary)] truncate" title={label}>
+                    {label}
+                  </div>
+                  <div
+                    className={`text-[12.5px] font-semibold truncate ${
                       val === 'NA' ? 'text-[var(--text-secondary)]/60' : 'text-[var(--text)]'
                     }`}
                     title={val}
                   >
                     {val}
-                  </span>
+                  </div>
                 </div>
               ))}
             </div>
@@ -424,109 +427,113 @@ export function PropertySpecsCard({
               </button>
             </div>
             {draft.bedrooms.length > 0 && (
-              <div className="space-y-2">
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
                 {draft.bedrooms.map((b, idx) => (
                   <div
                     key={idx}
-                    className="grid grid-cols-2 sm:grid-cols-8 gap-2 items-center p-2 rounded-xl bg-[var(--surface-2)]/50 border border-[var(--border)]"
+                    className="space-y-2 p-2.5 rounded-xl bg-[var(--surface-2)]/50 border border-[var(--border)]"
                   >
-                    <input
-                      type="text"
-                      value={b.name}
-                      onChange={(e) => updateBedroom(idx, { name: e.target.value })}
-                      placeholder="BR1"
-                      className="apple-input h-8 px-2 text-[12.5px]"
-                    />
-                    <select
-                      value={b.floor}
-                      onChange={(e) => updateBedroom(idx, { floor: e.target.value as FloorLevel })}
-                      className="apple-input h-8 px-2 text-[12.5px]"
-                    >
-                      {FLOOR_LEVELS.map((f) => (
-                        <option key={f} value={f}>{f}</option>
-                      ))}
-                    </select>
-                    <label className="flex items-center gap-1 text-[11.5px] text-[var(--text-secondary)]" title="Double beds">
-                      <span>D</span>
+                    <div className="grid grid-cols-[minmax(68px,1fr)_68px_minmax(76px,1.2fr)_28px] gap-1.5 items-center">
                       <input
-                        type="number"
-                        min={0}
-                        max={12}
-                        placeholder="0"
-                        value={b.doubles === 0 ? '' : b.doubles}
-                        onFocus={(e) => e.currentTarget.select()}
-                        onChange={(e) => {
-                          const raw = e.target.value.replace(/^0+(?=\d)/, '');
-                          updateBedroom(idx, { doubles: raw === '' ? 0 : Math.max(0, Math.min(12, Number(raw) || 0)) });
-                        }}
-                        className="apple-input w-full h-8 px-2 text-[12.5px]"
+                        type="text"
+                        value={b.name}
+                        onChange={(e) => updateBedroom(idx, { name: e.target.value })}
+                        placeholder="BR1"
+                        className="apple-input h-8 px-2 text-[12.5px]"
                       />
-                    </label>
-                    <label className="flex items-center gap-1 text-[11.5px] text-[var(--text-secondary)]" title="Single beds">
-                      <span>S</span>
+                      <select
+                        value={b.floor}
+                        onChange={(e) => updateBedroom(idx, { floor: e.target.value as FloorLevel })}
+                        className="apple-input h-8 px-1.5 text-[12.5px]"
+                      >
+                        {FLOOR_LEVELS.map((f) => (
+                          <option key={f} value={f}>{f}</option>
+                        ))}
+                      </select>
                       <input
-                        type="number"
-                        min={0}
-                        max={12}
-                        placeholder="0"
-                        value={b.singles === 0 ? '' : b.singles}
-                        onFocus={(e) => e.currentTarget.select()}
-                        onChange={(e) => {
-                          const raw = e.target.value.replace(/^0+(?=\d)/, '');
-                          updateBedroom(idx, { singles: raw === '' ? 0 : Math.max(0, Math.min(12, Number(raw) || 0)) });
-                        }}
-                        className="apple-input w-full h-8 px-2 text-[12.5px]"
+                        type="text"
+                        value={b.note}
+                        onChange={(e) => updateBedroom(idx, { note: e.target.value })}
+                        placeholder="Short note"
+                        className="apple-input h-8 px-2 text-[12.5px]"
                       />
-                    </label>
-                    <label className="flex items-center gap-1 text-[11.5px] text-[var(--text-secondary)]" title="Sofa beds">
-                      <span>Sofa</span>
-                      <input
-                        type="number"
-                        min={0}
-                        max={8}
-                        placeholder="0"
-                        value={b.sofaBeds === 0 ? '' : b.sofaBeds}
-                        onFocus={(e) => e.currentTarget.select()}
-                        onChange={(e) => {
-                          const raw = e.target.value.replace(/^0+(?=\d)/, '');
-                          updateBedroom(idx, { sofaBeds: raw === '' ? 0 : Math.max(0, Math.min(8, Number(raw) || 0)) });
-                        }}
-                        className="apple-input w-full h-8 px-2 text-[12.5px]"
-                      />
-                    </label>
-                    <label className="flex items-center gap-1 text-[11.5px] text-[var(--text-secondary)]" title="Bunk beds">
-                      <span>Bunk</span>
-                      <input
-                        type="number"
-                        min={0}
-                        max={12}
-                        placeholder="0"
-                        value={b.bunkBeds === 0 ? '' : b.bunkBeds}
-                        onFocus={(e) => e.currentTarget.select()}
-                        onChange={(e) => {
-                          const raw = e.target.value.replace(/^0+(?=\d)/, '');
-                          updateBedroom(idx, { bunkBeds: raw === '' ? 0 : Math.max(0, Math.min(12, Number(raw) || 0)) });
-                        }}
-                        className="apple-input w-full h-8 px-2 text-[12.5px]"
-                      />
-                    </label>
-                    <input
-                      type="text"
-                      value={b.note}
-                      onChange={(e) => updateBedroom(idx, { note: e.target.value })}
-                      placeholder="Short note"
-                      className="apple-input h-8 px-2 text-[12.5px]"
-                    />
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setDraft((d) => ({ ...d, bedrooms: d.bedrooms.filter((_, i) => i !== idx) }))
-                      }
-                      className="justify-self-end p-1.5 rounded-lg text-[var(--danger)] hover:bg-[var(--danger-soft)] cursor-pointer"
-                      aria-label="Remove bedroom"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDraft((d) => ({ ...d, bedrooms: d.bedrooms.filter((_, i) => i !== idx) }))
+                        }
+                        className="justify-self-end p-1.5 rounded-lg text-[var(--danger)] hover:bg-[var(--danger-soft)] cursor-pointer"
+                        aria-label="Remove bedroom"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-4 gap-1.5 items-center">
+                      <label className="flex items-center gap-1 text-[11.5px] text-[var(--text-secondary)]" title="Double beds">
+                        <span>D</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={12}
+                          placeholder="0"
+                          value={b.doubles === 0 ? '' : b.doubles}
+                          onFocus={(e) => e.currentTarget.select()}
+                          onChange={(e) => {
+                            const raw = e.target.value.replace(/^0+(?=\d)/, '');
+                            updateBedroom(idx, { doubles: raw === '' ? 0 : Math.max(0, Math.min(12, Number(raw) || 0)) });
+                          }}
+                          className="apple-input w-full h-8 px-2 text-[12.5px]"
+                        />
+                      </label>
+                      <label className="flex items-center gap-1 text-[11.5px] text-[var(--text-secondary)]" title="Single beds">
+                        <span>S</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={12}
+                          placeholder="0"
+                          value={b.singles === 0 ? '' : b.singles}
+                          onFocus={(e) => e.currentTarget.select()}
+                          onChange={(e) => {
+                            const raw = e.target.value.replace(/^0+(?=\d)/, '');
+                            updateBedroom(idx, { singles: raw === '' ? 0 : Math.max(0, Math.min(12, Number(raw) || 0)) });
+                          }}
+                          className="apple-input w-full h-8 px-2 text-[12.5px]"
+                        />
+                      </label>
+                      <label className="flex items-center gap-1 text-[11.5px] text-[var(--text-secondary)]" title="Sofa beds">
+                        <span>Sofa</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={8}
+                          placeholder="0"
+                          value={b.sofaBeds === 0 ? '' : b.sofaBeds}
+                          onFocus={(e) => e.currentTarget.select()}
+                          onChange={(e) => {
+                            const raw = e.target.value.replace(/^0+(?=\d)/, '');
+                            updateBedroom(idx, { sofaBeds: raw === '' ? 0 : Math.max(0, Math.min(8, Number(raw) || 0)) });
+                          }}
+                          className="apple-input w-full h-8 px-2 text-[12.5px]"
+                        />
+                      </label>
+                      <label className="flex items-center gap-1 text-[11.5px] text-[var(--text-secondary)]" title="Bunk beds">
+                        <span>Bunk</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={12}
+                          placeholder="0"
+                          value={b.bunkBeds === 0 ? '' : b.bunkBeds}
+                          onFocus={(e) => e.currentTarget.select()}
+                          onChange={(e) => {
+                            const raw = e.target.value.replace(/^0+(?=\d)/, '');
+                            updateBedroom(idx, { bunkBeds: raw === '' ? 0 : Math.max(0, Math.min(12, Number(raw) || 0)) });
+                          }}
+                          className="apple-input w-full h-8 px-2 text-[12.5px]"
+                        />
+                      </label>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -674,152 +681,124 @@ export function PropertySpecsCard({
             </div>
           </div>
 
-          {/* Equipment & Rules */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
-            <label className="space-y-1">
-              <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">Kitchen</span>
-              <select
-                value={draft.kitchen}
-                onChange={(e) => setDraft((d) => ({ ...d, kitchen: e.target.value as KitchenType }))}
-                className="apple-input w-full h-8 px-2 text-[12.5px]"
-              >
-                {KITCHEN_TYPES.map((o) => (
-                  <option key={o} value={o}>{o}</option>
-                ))}
-              </select>
-            </label>
-            <label className="space-y-1">
-              <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">Laundry</span>
-              <select
-                value={draft.laundry}
-                onChange={(e) => setDraft((d) => ({ ...d, laundry: e.target.value as LaundryType }))}
-                className="apple-input w-full h-8 px-2 text-[12.5px]"
-              >
-                {LAUNDRY_TYPES.map((o) => (
-                  <option key={o} value={o}>{o}</option>
-                ))}
-              </select>
-            </label>
-            <label className="space-y-1">
-              <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">AC</span>
-              <input
-                type="text"
-                value={draft.ac}
-                onChange={(e) => setDraft((d) => ({ ...d, ac: e.target.value }))}
-                className="apple-input w-full h-8 px-2 text-[12.5px]"
-              />
-            </label>
-            <label className="space-y-1">
-              <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">Heating</span>
-              <input
-                type="text"
-                value={draft.heating}
-                onChange={(e) => setDraft((d) => ({ ...d, heating: e.target.value }))}
-                className="apple-input w-full h-8 px-2 text-[12.5px]"
-              />
-            </label>
-            <label className="space-y-1">
-              <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">TVs</span>
-              <input
-                type="number"
-                min={0}
-                max={20}
-                placeholder="NA"
-                value={draft.tvCount ?? ''}
-                onChange={(e) => setDraft((d) => ({ ...d, tvCount: e.target.value === '' ? null : Number(e.target.value) }))}
-                className="apple-input w-full h-8 px-2 text-[12.5px]"
-              />
-            </label>
-            <label className="space-y-1">
-              <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">Parking</span>
-              <input
-                type="text"
-                value={draft.parkingSpaces}
-                onChange={(e) => setDraft((d) => ({ ...d, parkingSpaces: e.target.value }))}
-                className="apple-input w-full h-8 px-2 text-[12.5px]"
-              />
-            </label>
-            <label className="space-y-1">
-              <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">Ski Storage</span>
-              <select
-                value={draft.skiStorage}
-                onChange={(e) => setDraft((d) => ({ ...d, skiStorage: e.target.value as YesNoNa }))}
-                className="apple-input w-full h-8 px-2 text-[12.5px]"
-              >
-                {YES_NO_NA.map((o) => (
-                  <option key={o} value={o}>{o}</option>
-                ))}
-              </select>
-            </label>
-            <label className="space-y-1">
-              <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">Barrier-Free</span>
-              <select
-                value={draft.barrierFree}
-                onChange={(e) => setDraft((d) => ({ ...d, barrierFree: e.target.value as YesNoNa }))}
-                className="apple-input w-full h-8 px-2 text-[12.5px]"
-              >
-                {YES_NO_NA.map((o) => (
-                  <option key={o} value={o}>{o}</option>
-                ))}
-              </select>
-            </label>
-            <label className="space-y-1">
-              <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">Smoking</span>
-              <select
-                value={draft.smoking}
-                onChange={(e) => setDraft((d) => ({ ...d, smoking: e.target.value as YesNoNa }))}
-                className="apple-input w-full h-8 px-2 text-[12.5px]"
-              >
-                {YES_NO_NA.map((o) => (
-                  <option key={o} value={o}>{o}</option>
-                ))}
-              </select>
-            </label>
-            <label className="space-y-1">
-              <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">Pets</span>
-              <select
-                value={draft.pets}
-                onChange={(e) => setDraft((d) => ({ ...d, pets: e.target.value as YesNoNa }))}
-                className="apple-input w-full h-8 px-2 text-[12.5px]"
-              >
-                {YES_NO_NA.map((o) => (
-                  <option key={o} value={o}>{o}</option>
-                ))}
-              </select>
-            </label>
-            <label className="space-y-1">
-              <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">Baby Cot</span>
-              <select
-                value={draft.babyCot}
-                onChange={(e) => setDraft((d) => ({ ...d, babyCot: e.target.value as BabyCotOption }))}
-                className="apple-input w-full h-8 px-2 text-[12.5px]"
-              >
-                {BABY_COT_OPTIONS.map((o) => (
-                  <option key={o} value={o}>{o}</option>
-                ))}
-              </select>
-            </label>
-            <label className="space-y-1">
-              <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">Condiments</span>
-              <select
-                value={draft.condiments}
-                onChange={(e) => setDraft((d) => ({ ...d, condiments: e.target.value as YesNoNa }))}
-                className="apple-input w-full h-8 px-2 text-[12.5px]"
-              >
-                {YES_NO_NA.map((o) => (
-                  <option key={o} value={o}>{o}</option>
-                ))}
-              </select>
-            </label>
-            <label className="space-y-1 sm:col-span-2">
-              <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">Towels</span>
-              <input
-                type="text"
-                value={draft.towels}
-                onChange={(e) => setDraft((d) => ({ ...d, towels: e.target.value }))}
-                className="apple-input w-full h-8 px-2 text-[12.5px]"
-              />
-            </label>
+          {/* Amenities — 1 Full-Length Row */}
+          <div className="space-y-2">
+            <span className="text-[12px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+              Amenities
+            </span>
+            <div className="grid grid-cols-2 sm:grid-cols-5 xl:grid-cols-10 gap-2">
+              <label className="space-y-1">
+                <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">Kitchen</span>
+                <select
+                  value={draft.kitchen}
+                  onChange={(e) => setDraft((d) => ({ ...d, kitchen: e.target.value as KitchenType }))}
+                  className="apple-input w-full h-8 px-2 text-[12.5px]"
+                >
+                  {KITCHEN_TYPES.map((o) => (
+                    <option key={o} value={o}>{o}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="space-y-1">
+                <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">Laundry</span>
+                <select
+                  value={draft.laundry}
+                  onChange={(e) => setDraft((d) => ({ ...d, laundry: e.target.value as LaundryType }))}
+                  className="apple-input w-full h-8 px-2 text-[12.5px]"
+                >
+                  {LAUNDRY_TYPES.map((o) => (
+                    <option key={o} value={o}>{o}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="space-y-1">
+                <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">AC</span>
+                <input
+                  type="text"
+                  value={draft.ac}
+                  onChange={(e) => setDraft((d) => ({ ...d, ac: e.target.value }))}
+                  className="apple-input w-full h-8 px-2 text-[12.5px]"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">Heating</span>
+                <input
+                  type="text"
+                  value={draft.heating}
+                  onChange={(e) => setDraft((d) => ({ ...d, heating: e.target.value }))}
+                  className="apple-input w-full h-8 px-2 text-[12.5px]"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">TVs</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={20}
+                  placeholder="NA"
+                  value={draft.tvCount ?? ''}
+                  onChange={(e) => setDraft((d) => ({ ...d, tvCount: e.target.value === '' ? null : Number(e.target.value) }))}
+                  className="apple-input w-full h-8 px-2 text-[12.5px]"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">Parking</span>
+                <input
+                  type="text"
+                  value={draft.parkingSpaces}
+                  onChange={(e) => setDraft((d) => ({ ...d, parkingSpaces: e.target.value }))}
+                  className="apple-input w-full h-8 px-2 text-[12.5px]"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">Ski Storage</span>
+                <select
+                  value={draft.skiStorage}
+                  onChange={(e) => setDraft((d) => ({ ...d, skiStorage: e.target.value as YesNoNa }))}
+                  className="apple-input w-full h-8 px-2 text-[12.5px]"
+                >
+                  {YES_NO_NA.map((o) => (
+                    <option key={o} value={o}>{o}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="space-y-1">
+                <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">Smoking</span>
+                <select
+                  value={draft.smoking}
+                  onChange={(e) => setDraft((d) => ({ ...d, smoking: e.target.value as YesNoNa }))}
+                  className="apple-input w-full h-8 px-2 text-[12.5px]"
+                >
+                  {YES_NO_NA.map((o) => (
+                    <option key={o} value={o}>{o}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="space-y-1">
+                <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">Pets</span>
+                <select
+                  value={draft.pets}
+                  onChange={(e) => setDraft((d) => ({ ...d, pets: e.target.value as YesNoNa }))}
+                  className="apple-input w-full h-8 px-2 text-[12.5px]"
+                >
+                  {YES_NO_NA.map((o) => (
+                    <option key={o} value={o}>{o}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="space-y-1">
+                <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">Baby Cot</span>
+                <select
+                  value={draft.babyCot}
+                  onChange={(e) => setDraft((d) => ({ ...d, babyCot: e.target.value as BabyCotOption }))}
+                  className="apple-input w-full h-8 px-2 text-[12.5px]"
+                >
+                  {BABY_COT_OPTIONS.map((o) => (
+                    <option key={o} value={o}>{o}</option>
+                  ))}
+                </select>
+              </label>
+            </div>
           </div>
 
           <div className="flex items-center justify-end gap-2 pt-2 border-t border-[var(--border)]">

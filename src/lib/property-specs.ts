@@ -647,7 +647,7 @@ export function formatPropertySpecsForAi(specs: PropertySpecs): string {
   if (specs.baths.length) {
     lines.push(
       `Baths (${specs.baths.length}): ${specs.baths
-        .map((b) => `${b.label} (${b.floor}, ${b.type}${b.barrierFree === 'Yes' ? ', barrier-free' : ''})`)
+        .map((b) => `${b.label} (${b.floor}, ${b.type})`)
         .join('; ')}`
     );
   }
@@ -659,12 +659,9 @@ export function formatPropertySpecsForAi(specs: PropertySpecs): string {
     specs.tvCount !== null ? `TVs: ${specs.tvCount}` : null,
     specs.parkingSpaces !== 'NA' ? `Parking: ${specs.parkingSpaces}` : null,
     specs.skiStorage !== 'NA' ? `Ski storage: ${specs.skiStorage}` : null,
-    specs.barrierFree !== 'NA' ? `Barrier-free: ${specs.barrierFree}` : null,
     `Smoking: ${specs.smoking}`,
     `Pets: ${specs.pets}`,
     specs.babyCot !== 'NA' ? `Baby cot: ${specs.babyCot}` : null,
-    specs.towels !== 'NA' ? `Towels: ${specs.towels}` : null,
-    `Condiments/oil: ${specs.condiments}`,
   ].filter(Boolean);
   if (equip.length) lines.push(equip.join(' · '));
   return lines.join('\n');
