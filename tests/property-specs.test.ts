@@ -10,7 +10,7 @@ import {
   normalizePropertySpecs,
   parsePropertySpecsJson,
 } from '../src/lib/property-specs';
-import { getActiveKbForProperty, listKbEntriesForUser } from '../src/lib/services/kb';
+import { getActiveKbForProperty, listFaqsForProperty, listKbEntriesForUser, upsertFaqTemplate } from '../src/lib/services/kb';
 import { KB_CATEGORIES, type UserSessionInfo } from '../src/lib/types';
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'str-specs-test-'));
@@ -102,5 +102,22 @@ describe('Structured Property Specs & Dining Removal', () => {
     assert.match(summary, /Toilet 1 \(1F, washlet\)/);
     assert.match(summary, /Toilet 2 \(2F, washlet\)/);
     assert.equal(summary.includes('Permit'), false);
+  });
+
+  it('saves and lists Global FAQs (propertyId=null) cleanly', () => {
+    const db = getDb();
+    upsertFaqTemplate(
+      db,
+      {
+        propertyId: null,
+        faqKey: 'early_checkin_global',
+        title: 'Early Check-in / Luggage',
+        language: 'en',
+        body: 'Subject to cleaning schedule.',
+      },
+      ownerUser.email
+    );
+    const globalFaqs = listFaqsForProperty(db, ownerUser, null, 'en');
+    assert.equal(globalFaqs.some((f) => f.faq_key === 'early_checkin_global'), true);
   });
 });

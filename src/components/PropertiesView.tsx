@@ -2279,34 +2279,34 @@ export function PropertiesView({
                     })}
                   </div>
 
-                  {selectedProp !== 'global' && (
-                    <>
-                      <div className="px-3.5 py-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)] bg-[var(--surface-2)]/60 border-y border-[var(--border)]">
-                        Quick FAQs ({faqs.length})
-                      </div>
-                      <div className="divide-y divide-[var(--border)] max-h-[340px] overflow-y-auto">
-                        {faqs.map((faq) => {
-                          const active = !addingFaq && selectedItem.kind === 'faq' && selectedItem.key === faq.faq_key;
-                          return (
-                            <button
-                              key={faq.id}
-                              type="button"
-                              onClick={() => {
-                                setAddingFaq(false);
-                                setSelectedItem({ kind: 'faq', key: faq.faq_key });
-                              }}
-                              className={`w-full px-3.5 py-2 text-left flex items-center justify-between gap-2 cursor-pointer transition-colors ${
-                                active ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-semibold' : 'text-[var(--text)] hover:bg-[var(--surface-hover)]'
-                              }`}
-                            >
-                              <span className="text-[13px] truncate" title={faq.title}>{faq.title}</span>
-                              <span className={`w-2 h-2 rounded-full shrink-0 ${faq.needs_review === 1 ? 'bg-amber-500' : 'bg-[var(--ok)]/75'}`} />
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </>
-                  )}
+                  <div className="px-3.5 py-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)] bg-[var(--surface-2)]/60 border-y border-[var(--border)]">
+                    Quick FAQs ({faqs.length})
+                  </div>
+                  <div className="divide-y divide-[var(--border)] max-h-[340px] overflow-y-auto">
+                    {faqs.length === 0 ? (
+                      <div className="px-3.5 py-3 text-[12px] text-[var(--text-secondary)]">No FAQs yet</div>
+                    ) : (
+                      faqs.map((faq) => {
+                        const active = !addingFaq && selectedItem.kind === 'faq' && selectedItem.key === faq.faq_key;
+                        return (
+                          <button
+                            key={faq.id}
+                            type="button"
+                            onClick={() => {
+                              setAddingFaq(false);
+                              setSelectedItem({ kind: 'faq', key: faq.faq_key });
+                            }}
+                            className={`w-full px-3.5 py-2 text-left flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                              active ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-semibold' : 'text-[var(--text)] hover:bg-[var(--surface-hover)]'
+                            }`}
+                          >
+                            <span className="text-[13px] truncate" title={faq.title}>{faq.title}</span>
+                            <span className={`w-2 h-2 rounded-full shrink-0 ${faq.needs_review === 1 ? 'bg-amber-500' : 'bg-[var(--ok)]/75'}`} />
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
                 </div>
 
                 {/* Right Unified Live Preview & Editor Studio */}
