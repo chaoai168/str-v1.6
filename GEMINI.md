@@ -32,3 +32,6 @@
 - All future development occurs exclusively in `/Users/greenforblue/dev/str-v1.5`.
 - Every task/fix must be developed on a named branch (`feat/...` or `fix/...`), tested (`npm test` + `npm run build`), committed with clear messages, and merged cleanly into `main` only after verification.
 - Never run two servers against `data/str-unified.sqlite`.
+
+## Mandatory Commit Rule (Synced with AGENTS.md)
+- Follow `AGENTS.md` for every task: work on a task branch, run `npm test` and `npm run build`, commit completed changes with a descriptive message, and verify no ignored/secret files are staged.
