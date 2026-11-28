@@ -17,6 +17,7 @@ import {
   EyeOff,
   Globe,
   KeyRound,
+  Mail,
   MapPin,
   MessageSquareText,
   Plus,
@@ -61,6 +62,7 @@ interface PropertyQuickVars {
   wifi_id: string;
   wifi_password: string;
   door_code: string;
+  id_email: string;
   contact_email: string;
   parking_en: string;
   parking_ja: string;
@@ -110,6 +112,7 @@ const TEMPLATE_CHIPS = [
   'door_code',
   'wifi_id',
   'wifi_password',
+  'id_email',
   'access_instruction',
   'checkout_instruction',
   'parking_instruction',
@@ -275,6 +278,8 @@ function renderLiveTemplate(
     wifi_id: q?.wifi_id || '',
     wifi_password: q?.wifi_password || '',
     door_code: q?.door_code || '',
+    id_email: q?.id_email || 'id@hokkaidoseasons.com',
+    contact_email: q?.contact_email || '',
     address_en: q?.address_en || '',
     address_jp: q?.address_jp || '',
     google_maps_url: q?.google_maps_url || '',
@@ -668,10 +673,12 @@ export function PropertiesView({
   // Actions
   function openDetailsEditor() {
     if (!currentProperty) return;
+    const baseVars = { ...(fullVarsByProp[currentProperty.id] || {}) };
+    if (!baseVars.id_email) baseVars.id_email = 'id@hokkaidoseasons.com';
     setDetailsDraft({
       checkin_time: currentProperty.checkin_time || '15:00',
       checkout_time: currentProperty.checkout_time || '10:00',
-      vars: { ...(fullVarsByProp[currentProperty.id] || {}) },
+      vars: baseVars,
     });
     setEditingDetails(true);
   }
@@ -1445,28 +1452,28 @@ export function PropertiesView({
                       <div className="px-4 py-3 flex items-center justify-between gap-2">
                         <div className="flex items-center gap-3 min-w-0">
                           <div className="w-8 h-8 rounded-lg bg-violet-500/12 text-violet-600 dark:text-violet-400 flex items-center justify-center shrink-0">
-                            <MapPin className="w-4 h-4" />
+                            <Mail className="w-4 h-4" />
                           </div>
                           <div className="min-w-0">
-                            <div className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-secondary)]">Mapcode</div>
-                            <div className="text-[13.5px] font-semibold text-[var(--text)] tabular-nums truncate">
-                              {currentProperty.quick.map_code || 'Not set'}
+                            <div className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-secondary)]">ID Email</div>
+                            <div className="text-[13.5px] font-semibold text-[var(--text)] truncate">
+                              {currentProperty.quick.id_email || 'id@hokkaidoseasons.com'}
                             </div>
                           </div>
                         </div>
-                        {currentProperty.quick.map_code && (
-                          <button
-                            type="button"
-                            onClick={() => copyText(currentProperty.quick.map_code, 'mapcode', 'Mapcode')}
-                            className="p-1.5 rounded-md hover:bg-[var(--surface-hover)] text-[var(--text-secondary)] cursor-pointer shrink-0"
-                          >
-                            {copiedKey === 'mapcode' ? <Check className="w-3.5 h-3.5 text-[var(--ok)]" /> : <Copy className="w-3.5 h-3.5" />}
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            copyText(currentProperty.quick.id_email || 'id@hokkaidoseasons.com', 'id_email', 'ID Email')
+                          }
+                          className="p-1.5 rounded-md hover:bg-[var(--surface-hover)] text-[var(--text-secondary)] cursor-pointer shrink-0"
+                        >
+                          {copiedKey === 'id_email' ? <Check className="w-3.5 h-3.5 text-[var(--ok)]" /> : <Copy className="w-3.5 h-3.5" />}
+                        </button>
                       </div>
                     </div>
 
-                    {/* Address + Links + Inline Edit Details trigger */}
+                    {/* Address + Mapcode + Links + Inline Edit Details trigger */}
                     <div className="px-4 py-2.5 border-t border-[var(--border)] bg-[var(--surface-2)]/40 flex flex-wrap items-center justify-between gap-2 text-[13px]">
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 min-w-0">
                         {currentProperty.quick.address_en && (
@@ -1490,6 +1497,22 @@ export function PropertiesView({
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2">
+                        {currentProperty.quick.map_code && (
+                          <button
+                            type="button"
+                            onClick={() => copyText(currentProperty.quick.map_code, 'mapcode', 'Mapcode')}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[12px] font-medium tabular-nums bg-[var(--surface)] border border-[var(--border)] text-[var(--text)] hover:border-[var(--accent)] hover:text-[var(--accent)] cursor-pointer"
+                            title="Copy Mapcode"
+                          >
+                            <MapPin className="w-3 h-3 text-violet-500" />
+                            <span>{currentProperty.quick.map_code}</span>
+                            {copiedKey === 'mapcode' ? (
+                              <Check className="w-3 h-3 text-[var(--ok)]" />
+                            ) : (
+                              <Copy className="w-3 h-3 opacity-60" />
+                            )}
+                          </button>
+                        )}
                         {currentProperty.quick.google_maps_url && (
                           <a
                             href={currentProperty.quick.google_maps_url}
@@ -1643,12 +1666,13 @@ export function PropertiesView({
                               [
                                 ['wifi_id', 'Wi-Fi Network (SSID)'],
                                 ['wifi_password', 'Wi-Fi Password'],
-                                ['map_code', 'Car GPS Mapcode'],
+                                ['id_email', 'ID Email (id_email)'],
                                 ['contact_email', 'Contact Email'],
                                 ['address_en', 'Address (English)'],
                                 ['address_jp', 'Address (Japanese)'],
                                 ['google_maps_url', 'Google Maps URL'],
                                 ['manual_url', 'House Guide URL'],
+                                ['map_code', 'Car GPS Mapcode'],
                               ] as const
                             ).map(([k, label]) => (
                               <label key={k} className="space-y-1">
