@@ -1655,7 +1655,10 @@ export function PropertiesView({
                           <div className="space-y-4">
                             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                               <label className="space-y-1">
-                                <span className="text-[12px] font-medium text-[var(--text-secondary)]">Check-in Time (HH:mm)</span>
+                                <span className="flex items-center justify-between gap-2 text-[12px] font-medium text-[var(--text-secondary)]">
+                                  <span className="truncate" title="Check-in Time (HH:mm)">Check-in Time (HH:mm)</span>
+                                  <code className="text-[11px] font-mono text-[var(--accent)] shrink-0">{'{{checkin_time}}'}</code>
+                                </span>
                                 <input
                                   type="text"
                                   value={detailsDraft.checkin_time}
@@ -1664,7 +1667,10 @@ export function PropertiesView({
                                 />
                               </label>
                               <label className="space-y-1">
-                                <span className="text-[12px] font-medium text-[var(--text-secondary)]">Check-out Time (HH:mm)</span>
+                                <span className="flex items-center justify-between gap-2 text-[12px] font-medium text-[var(--text-secondary)]">
+                                  <span className="truncate" title="Check-out Time (HH:mm)">Check-out Time (HH:mm)</span>
+                                  <code className="text-[11px] font-mono text-[var(--accent)] shrink-0">{'{{checkout_time}}'}</code>
+                                </span>
                                 <input
                                   type="text"
                                   value={detailsDraft.checkout_time}
@@ -1673,7 +1679,10 @@ export function PropertiesView({
                                 />
                               </label>
                               <label className="space-y-1">
-                                <span className="text-[12px] font-medium text-[var(--text-secondary)]">Keybox / Door Code</span>
+                                <span className="flex items-center justify-between gap-2 text-[12px] font-medium text-[var(--text-secondary)]">
+                                  <span className="truncate" title="Keybox / Door Code">Keybox / Door Code</span>
+                                  <code className="text-[11px] font-mono text-[var(--accent)] shrink-0">{'{{door_code}}'}</code>
+                                </span>
                                 <input
                                   type="text"
                                   value={detailsDraft.vars.door_code || ''}
@@ -1687,8 +1696,11 @@ export function PropertiesView({
                             <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
                               {(['en', 'ja', 'zh-TW', 'zh-CN'] as const).map((lc) => (
                                 <label key={`ak_${lc}`} className="space-y-1">
-                                  <span className="text-[12px] font-medium text-[var(--text-secondary)]">
-                                    Check-in Keybox Instructions ({LANG_LABELS[lc]})
+                                  <span className="flex items-center justify-between gap-2 text-[12px] font-medium text-[var(--text-secondary)]">
+                                    <span className="truncate" title={`Check-in Keybox Instructions (${LANG_LABELS[lc]})`}>
+                                      Check-in Keybox Instructions ({LANG_LABELS[lc]})
+                                    </span>
+                                    <code className="text-[11px] font-mono text-[var(--accent)] shrink-0">{'{{access_instruction}}'}</code>
                                   </span>
                                   <textarea
                                     rows={3}
@@ -1705,8 +1717,11 @@ export function PropertiesView({
                               ))}
                               {(['en', 'ja', 'zh-TW', 'zh-CN'] as const).map((lc) => (
                                 <label key={`ck_${lc}`} className="space-y-1">
-                                  <span className="text-[12px] font-medium text-[var(--text-secondary)]">
-                                    Check-out Keybox Instructions ({LANG_LABELS[lc]})
+                                  <span className="flex items-center justify-between gap-2 text-[12px] font-medium text-[var(--text-secondary)]">
+                                    <span className="truncate" title={`Check-out Keybox Instructions (${LANG_LABELS[lc]})`}>
+                                      Check-out Keybox Instructions ({LANG_LABELS[lc]})
+                                    </span>
+                                    <code className="text-[11px] font-mono text-[var(--accent)] shrink-0">{'{{checkout_instruction}}'}</code>
                                   </span>
                                   <textarea
                                     rows={2}
@@ -1731,7 +1746,7 @@ export function PropertiesView({
                               [
                                 ['wifi_id', 'Wi-Fi Network (SSID)'],
                                 ['wifi_password', 'Wi-Fi Password'],
-                                ['id_email', 'ID Email (id_email)'],
+                                ['id_email', 'ID Email'],
                                 ['contact_email', 'Contact Email'],
                                 ['address_en', 'Address (English)'],
                                 ['address_jp', 'Address (Japanese)'],
@@ -1741,7 +1756,10 @@ export function PropertiesView({
                               ] as const
                             ).map(([k, label]) => (
                               <label key={k} className="space-y-1">
-                                <span className="text-[12px] font-medium text-[var(--text-secondary)]">{label}</span>
+                                <span className="flex items-center justify-between gap-2 text-[12px] font-medium text-[var(--text-secondary)]">
+                                  <span className="truncate" title={label}>{label}</span>
+                                  <code className="text-[11px] font-mono text-[var(--accent)] shrink-0">{`{{${k}}}`}</code>
+                                </span>
                                 <input
                                   type="text"
                                   value={detailsDraft.vars[k] || ''}
@@ -1759,8 +1777,11 @@ export function PropertiesView({
                           <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
                             {(['en', 'ja', 'zh-TW', 'zh-CN'] as const).map((lc) => (
                               <label key={`pk_${lc}`} className="space-y-1">
-                                <span className="text-[12px] font-medium text-[var(--text-secondary)]">
-                                  Parking Instruction ({LANG_LABELS[lc]})
+                                <span className="flex items-center justify-between gap-2 text-[12px] font-medium text-[var(--text-secondary)]">
+                                  <span className="truncate" title={`Parking Instruction (${LANG_LABELS[lc]})`}>
+                                    Parking Instruction ({LANG_LABELS[lc]})
+                                  </span>
+                                  <code className="text-[11px] font-mono text-[var(--accent)] shrink-0">{'{{parking_instruction}}'}</code>
                                 </span>
                                 <textarea
                                   rows={3}
