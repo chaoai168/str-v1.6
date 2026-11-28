@@ -48,10 +48,19 @@ export function PropertySpecsCard({
   const [saving, setSaving] = useState(false);
   const [draft, setDraft] = useState<PropertySpecs>(specs);
 
+  // Only close editor when switching to a DIFFERENT property; never close on background SSE refreshes
   useEffect(() => {
     setDraft(specs);
     setEditing(false);
-  }, [propertyId, specs]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [propertyId]);
+
+  // Sync fresh specs into draft only when the editor is NOT open
+  useEffect(() => {
+    if (!editing) {
+      setDraft(specs);
+    }
+  }, [specs, editing]);
 
   const totalBeds = countTotalBeds(specs);
 
@@ -402,7 +411,7 @@ export function PropertySpecsCard({
                         doubles: 0,
                         singles: 0,
                         sofaBeds: 0,
-                        futons: 0,
+                        bunkBeds: 0,
                         note: '',
                       },
                     ],
@@ -437,47 +446,67 @@ export function PropertySpecsCard({
                         <option key={f} value={f}>{f}</option>
                       ))}
                     </select>
-                    <label className="flex items-center gap-1 text-[11.5px] text-[var(--text-secondary)]">
+                    <label className="flex items-center gap-1 text-[11.5px] text-[var(--text-secondary)]" title="Double beds">
                       <span>D</span>
                       <input
                         type="number"
                         min={0}
                         max={12}
-                        value={b.doubles}
-                        onChange={(e) => updateBedroom(idx, { doubles: Number(e.target.value) || 0 })}
+                        placeholder="0"
+                        value={b.doubles === 0 ? '' : b.doubles}
+                        onFocus={(e) => e.currentTarget.select()}
+                        onChange={(e) => {
+                          const raw = e.target.value.replace(/^0+(?=\d)/, '');
+                          updateBedroom(idx, { doubles: raw === '' ? 0 : Math.max(0, Math.min(12, Number(raw) || 0)) });
+                        }}
                         className="apple-input w-full h-8 px-2 text-[12.5px]"
                       />
                     </label>
-                    <label className="flex items-center gap-1 text-[11.5px] text-[var(--text-secondary)]">
+                    <label className="flex items-center gap-1 text-[11.5px] text-[var(--text-secondary)]" title="Single beds">
                       <span>S</span>
                       <input
                         type="number"
                         min={0}
                         max={12}
-                        value={b.singles}
-                        onChange={(e) => updateBedroom(idx, { singles: Number(e.target.value) || 0 })}
+                        placeholder="0"
+                        value={b.singles === 0 ? '' : b.singles}
+                        onFocus={(e) => e.currentTarget.select()}
+                        onChange={(e) => {
+                          const raw = e.target.value.replace(/^0+(?=\d)/, '');
+                          updateBedroom(idx, { singles: raw === '' ? 0 : Math.max(0, Math.min(12, Number(raw) || 0)) });
+                        }}
                         className="apple-input w-full h-8 px-2 text-[12.5px]"
                       />
                     </label>
-                    <label className="flex items-center gap-1 text-[11.5px] text-[var(--text-secondary)]">
+                    <label className="flex items-center gap-1 text-[11.5px] text-[var(--text-secondary)]" title="Sofa beds">
                       <span>Sofa</span>
                       <input
                         type="number"
                         min={0}
                         max={8}
-                        value={b.sofaBeds}
-                        onChange={(e) => updateBedroom(idx, { sofaBeds: Number(e.target.value) || 0 })}
+                        placeholder="0"
+                        value={b.sofaBeds === 0 ? '' : b.sofaBeds}
+                        onFocus={(e) => e.currentTarget.select()}
+                        onChange={(e) => {
+                          const raw = e.target.value.replace(/^0+(?=\d)/, '');
+                          updateBedroom(idx, { sofaBeds: raw === '' ? 0 : Math.max(0, Math.min(8, Number(raw) || 0)) });
+                        }}
                         className="apple-input w-full h-8 px-2 text-[12.5px]"
                       />
                     </label>
-                    <label className="flex items-center gap-1 text-[11.5px] text-[var(--text-secondary)]">
-                      <span>Futon</span>
+                    <label className="flex items-center gap-1 text-[11.5px] text-[var(--text-secondary)]" title="Bunk beds">
+                      <span>Bunk</span>
                       <input
                         type="number"
                         min={0}
                         max={12}
-                        value={b.futons}
-                        onChange={(e) => updateBedroom(idx, { futons: Number(e.target.value) || 0 })}
+                        placeholder="0"
+                        value={b.bunkBeds === 0 ? '' : b.bunkBeds}
+                        onFocus={(e) => e.currentTarget.select()}
+                        onChange={(e) => {
+                          const raw = e.target.value.replace(/^0+(?=\d)/, '');
+                          updateBedroom(idx, { bunkBeds: raw === '' ? 0 : Math.max(0, Math.min(12, Number(raw) || 0)) });
+                        }}
                         className="apple-input w-full h-8 px-2 text-[12.5px]"
                       />
                     </label>

@@ -93,7 +93,7 @@ describe('Structured Property Specs & Dining Removal', () => {
       access: 'Ground',
       areaSqm: 165,
       maxGuests: 16,
-      bedrooms: [{ name: 'BR1', floor: '1F', doubles: 2, singles: 0, sofaBeds: 0, futons: 0, note: 'Master' }],
+      bedrooms: [{ name: 'BR1', floor: '1F', doubles: 2, singles: 0, sofaBeds: 0, bunkBeds: 1, note: 'Master' }],
       toilets: [
         { label: 'Toilet 1', floor: '1F', washlet: 'Yes' },
         { label: 'Toilet 2', floor: '2F', washlet: 'Yes' },
