@@ -28,6 +28,16 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
     const settings = readSettings(db);
     const kbEntries = getActiveKbForProperty(db, detail.reservation.property_id, detail.reservation.region);
     const targetLang = body.language || detail.reservation.guest_lang || 'en';
+    const propRow = db
+      .prepare('SELECT variables_json FROM properties WHERE id = ?')
+      .get(detail.reservation.property_id) as { variables_json: string } | undefined;
+    let brandPropertyName = detail.reservation.property_name_en;
+    try {
+      const parsedVars = JSON.parse(propRow?.variables_json || '{}') as Record<string, string>;
+      if (parsedVars.property_name?.trim()) brandPropertyName = parsedVars.property_name.trim();
+    } catch {
+      // fallback to name_en
+    }
 
     const { job } = createJob(db, {
       lane: 'fast',
@@ -42,7 +52,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
     try {
       const result = await generateGuestReplyDraft({
         propertyCode: detail.reservation.property_code,
-        propertyName: detail.reservation.property_name_en,
+        propertyName: brandPropertyName,
         propertyNameJa: detail.reservation.property_name_ja,
         checkin: detail.reservation.checkin,
         checkout: detail.reservation.checkout,

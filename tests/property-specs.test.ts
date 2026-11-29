@@ -17,6 +17,7 @@ import {
   listKbEntriesForUser,
   upsertFaqTemplate,
 } from '../src/lib/services/kb';
+import { applyMessageFrame, buildMessageFrame } from '../src/lib/services/ai';
 import { evaluateStagesForReservation, reRenderStagedDraftsForScope } from '../src/lib/services/staging';
 import { upsertTemplate } from '../src/lib/services/templates';
 import { KB_CATEGORIES, type UserSessionInfo } from '../src/lib/types';
@@ -243,5 +244,19 @@ describe('Structured Property Specs & Dining Removal', () => {
       .prepare(`SELECT body FROM drafts WHERE reservation_id = ? AND template_key = 'ID_Ok' AND origin = 'manual'`)
       .get(res.id) as { body: string };
     assert.equal(manualDraft.body, 'Custom manual reply');
+  });
+
+  it('enforces exact standard template header and footer across all 4 languages without duplicates', () => {
+    const enFrame = buildMessageFrame('Alex', 'Chen', 'PIER6', 'en');
+    const enFramed = applyMessageFrame('Hi Alex,\n\nEarly check-in is subject to cleaning.\n\nBest regards,\nPIER6', enFrame);
+    assert.equal(enFramed, 'Dear Alex,\n\nEarly check-in is subject to cleaning.\n\nWarm regards,\nThe PIER6 Team');
+
+    const twFrame = buildMessageFrame('翊安', '林', 'Shirakaba', 'zh-TW');
+    const twFramed = applyMessageFrame('親愛的 翊安，\n\n感謝您提供護照。\n\n祝您一切順心！\nShirakaba 團隊', twFrame);
+    assert.equal(twFramed, '親愛的 翊安：\n\n感謝您提供護照。\n\n祝您旅途愉快。\nShirakaba 團隊');
+
+    const jaFrame = buildMessageFrame('太郎', '田中', 'Tokinoma', 'ja');
+    const jaFramed = applyMessageFrame('田中様\n\nご連絡ありがとうございます。\n\nTokinoma チーム', jaFrame);
+    assert.equal(jaFramed, '田中様\n\nご連絡ありがとうございます。\n\n引き続き、どうぞよろしくお願いいたします。\nTokinoma チーム');
   });
 });

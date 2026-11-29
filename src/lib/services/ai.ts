@@ -17,21 +17,21 @@ export function buildMessageFrame(
     return {
       guestDisplay,
       header: guestDisplay,
-      footer: `どうぞよろしくお願いいたします。\n${propertyName} チーム`,
+      footer: `引き続き、どうぞよろしくお願いいたします。\n${propertyName} チーム`,
     };
   }
   if (language === 'zh-TW') {
     return {
       guestDisplay,
-      header: `親愛的 ${guestDisplay}，`,
-      footer: `祝您一切順心！\n${propertyName} 團隊`,
+      header: `親愛的 ${guestDisplay}：`,
+      footer: `祝您旅途愉快。\n${propertyName} 團隊`,
     };
   }
   if (language === 'zh-CN') {
     return {
       guestDisplay,
-      header: `亲爱的 ${guestDisplay}，`,
-      footer: `祝您一切顺心！\n${propertyName} 团队`,
+      header: `亲爱的 ${guestDisplay}：`,
+      footer: `祝您旅途愉快。\n${propertyName} 团队`,
     };
   }
   return {
@@ -41,15 +41,55 @@ export function buildMessageFrame(
   };
 }
 
-function applyMessageFrame(body: string, frame: { header: string; footer: string }): string {
-  const trimmed = body.trim();
-  const hasHeader = trimmed.toLowerCase().startsWith(frame.header.slice(0, 8).toLowerCase());
-  const hasFooter = trimmed.toLowerCase().includes(frame.footer.split('\n').slice(-1)[0].toLowerCase());
-  const parts: string[] = [];
-  if (!hasHeader) parts.push(frame.header);
-  parts.push(trimmed);
-  if (!hasFooter) parts.push(frame.footer);
-  return parts.join('\n\n');
+export function applyMessageFrame(body: string, frame: { header: string; footer: string }): string {
+  const lines = body.trim().split('\n');
+
+  // Strip any leading greeting line (so AI never produces a double greeting or mismatched salutation)
+  while (lines.length > 0 && lines[0].trim() === '') lines.shift();
+  if (lines.length > 0) {
+    const first = lines[0].trim();
+    const isGreeting =
+      /^(dear|hi|hello|hey|good\s+(morning|afternoon|evening))\b/i.test(first) ||
+      /^(親愛的|亲爱的|您好[，,：:]?$)/.test(first) ||
+      /様\s*$/.test(first) ||
+      first.toLowerCase() === frame.header.toLowerCase();
+    if (isGreeting) {
+      lines.shift();
+      while (lines.length > 0 && lines[0].trim() === '') lines.shift();
+    }
+  }
+
+  // Strip any trailing sign-off / team block (last 1-4 lines) so the standard footer is always exact
+  while (lines.length > 0 && lines[lines.length - 1].trim() === '') lines.pop();
+  const teamLine = frame.footer.split('\n').slice(-1)[0].toLowerCase();
+  const barePropertyName = teamLine
+    .replace(/^the\s+/i, '')
+    .replace(/\s*(team|團隊|团队|チーム)$/i, '')
+    .trim();
+  const isClosingLine = (line: string) => {
+    const l = line.trim();
+    if (!l) return true;
+    const low = l.toLowerCase();
+    return (
+      low === teamLine ||
+      (barePropertyName.length > 0 && low === barePropertyName) ||
+      /\bteam$/i.test(l) ||
+      /(團隊|团队|チーム)\s*$/.test(l) ||
+      /^(warm|best|kind)\s+regards[,]?$/i.test(l) ||
+      /^(sincerely|regards|thanks|thank you)[,!]?$/i.test(l) ||
+      /^(引き続き、)?どうぞよろしくお願(いいたします|い申し上げます)。?$/.test(l) ||
+      /^祝您(一切順心|一切顺心|旅途愉快|一路平安)[。！!]?$/.test(l)
+    );
+  };
+  let removedFooterLines = 0;
+  while (lines.length > 0 && removedFooterLines < 4 && isClosingLine(lines[lines.length - 1])) {
+    lines.pop();
+    removedFooterLines++;
+  }
+  while (lines.length > 0 && lines[lines.length - 1].trim() === '') lines.pop();
+
+  const coreBody = lines.join('\n').trim();
+  return [frame.header, coreBody, frame.footer].filter(Boolean).join('\n\n');
 }
 
 export const GEMINI_BIN = process.env.STR_GEMINI_BIN || '/opt/homebrew/bin/gemini';
@@ -225,9 +265,9 @@ export async function generateGuestReplyDraft(input: {
   durationMs: number;
   warning?: string;
 }> {
-  const displayProp = input.language === 'ja' ? input.propertyNameJa || input.propertyName : input.propertyName;
+  const displayProp = input.propertyName;
   const frame = buildMessageFrame(input.guestFirst, input.guestLast, displayProp, input.language);
-  const jaFrame = buildMessageFrame(input.guestFirst, input.guestLast, input.propertyNameJa || input.propertyName, 'ja');
+  const jaFrame = buildMessageFrame(input.guestFirst, input.guestLast, displayProp, 'ja');
 
   const kbBlock = input.kbEntries
     .slice(0, 40)
