@@ -4,6 +4,7 @@ import { getDb } from '@/lib/db';
 import { assertOwner, assertPropertyAccess, requireRequestUser } from '@/lib/services/auth';
 import { emitAppEvent } from '@/lib/services/events';
 import { scheduleInstantMirrorUpdate } from '@/lib/services/mirror';
+import { reRenderStagedDraftsForScope } from '@/lib/services/staging';
 import { deletePropertyTemplateOverride, upsertTemplate } from '@/lib/services/templates';
 import { TEMPLATE_KEYS, type MessageLang, type TemplateKey } from '@/lib/types';
 
@@ -84,9 +85,18 @@ export async function PUT(request: Request) {
       },
       user.email
     );
+    const rerendered = reRenderStagedDraftsForScope(
+      db,
+      {
+        propertyId: saved.property_id,
+        templateKey: saved.template_key,
+        language: saved.language,
+      },
+      user.email
+    );
     emitAppEvent({ type: 'template_updated', propertyId: saved.property_id ?? undefined });
     scheduleInstantMirrorUpdate(db);
-    return NextResponse.json({ template: saved });
+    return NextResponse.json({ template: saved, rerendered });
   } catch (error) {
     return apiErrorResponse(error);
   }
@@ -108,9 +118,18 @@ export async function DELETE(request: Request) {
 
     const db = getDb();
     const deleted = deletePropertyTemplateOverride(db, propertyId, templateKey, language, user.email);
+    const rerendered = reRenderStagedDraftsForScope(
+      db,
+      {
+        propertyId,
+        templateKey,
+        language,
+      },
+      user.email
+    );
     emitAppEvent({ type: 'template_updated', propertyId });
     scheduleInstantMirrorUpdate(db);
-    return NextResponse.json({ deleted });
+    return NextResponse.json({ deleted, rerendered });
   } catch (error) {
     return apiErrorResponse(error);
   }

@@ -3,7 +3,9 @@ import { apiErrorResponse } from '@/lib/api-helpers';
 import { getDb, recordAudit } from '@/lib/db';
 import { normalizePropertySpecs, parsePropertySpecsJson, type PropertySpecs } from '@/lib/property-specs';
 import { assertOwner, requireRequestUser } from '@/lib/services/auth';
+import { emitAppEvent } from '@/lib/services/events';
 import { scheduleInstantMirrorUpdate } from '@/lib/services/mirror';
+import { reRenderStagedDraftsForScope } from '@/lib/services/staging';
 import type { PropertyRecord } from '@/lib/types';
 
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -148,10 +150,18 @@ export async function PUT(request: Request) {
           : {}),
       }
     );
+    let rerendered = 0;
+    if (body.variables !== undefined || body.checkin_time || body.checkout_time) {
+      rerendered = reRenderStagedDraftsForScope(db, { propertyId: body.propertyId }, user.email);
+      if (rerendered > 0) {
+        emitAppEvent({ type: 'template_updated', propertyId: body.propertyId });
+      }
+    }
     scheduleInstantMirrorUpdate(db);
 
     return NextResponse.json({
       ok: true,
+      rerendered,
       ...(normalizedSpecs ? { specs: normalizedSpecs } : {}),
     });
   } catch (error) {
