@@ -539,7 +539,7 @@ export function listFaqsForProperty(
     where.push('f.property_id = ?');
     params.push(propertyId);
   }
-  if (language && !options?.includeGlobal) {
+  if (language) {
     where.push('f.language = ?');
     params.push(language);
   }
@@ -556,17 +556,11 @@ export function listFaqsForProperty(
 
   if (!options?.includeGlobal) return rows;
 
-  // Merge Global + Property FAQs by faq_key (priority: property+lang > property+en > property+any > global+lang > global+en > global+any)
-  const prefLang = language || 'en';
-  const rank = (r: FaqTemplateRecord) => {
-    const scopeScore = r.property_id !== null ? 0 : 10;
-    const langScore = r.language === prefLang ? 0 : r.language === 'en' ? 1 : 2;
-    return scopeScore + langScore;
-  };
+  // Merge Global + Property FAQs for the exact requested language (property overrides global on same faq_key)
   const bestByKey = new Map<string, FaqTemplateRecord>();
   for (const r of rows) {
     const prev = bestByKey.get(r.faq_key);
-    if (!prev || rank(r) < rank(prev)) {
+    if (!prev || (r.property_id !== null && prev.property_id === null)) {
       bestByKey.set(r.faq_key, r);
     }
   }
@@ -737,26 +731,14 @@ export function renderFaqForReservation(
   const prop = db.prepare('SELECT * FROM properties WHERE id = ?').get(res.property_id) as unknown as PropertyRecord;
   if (!prop) return null;
 
-  // Lookup priority: (property, targetLang) -> (property, en) -> (property, any) -> (global, targetLang) -> (global, en) -> (global, any)
+  // Strict guest-language lookup: (property, targetLang) -> (global, targetLang)
   const faq =
     (db
       .prepare('SELECT * FROM faq_templates WHERE property_id = ? AND faq_key = ? AND language = ?')
       .get(res.property_id, faqKey, targetLang) as FaqTemplateRecord | undefined) ||
     (db
-      .prepare(`SELECT * FROM faq_templates WHERE property_id = ? AND faq_key = ? AND language = 'en'`)
-      .get(res.property_id, faqKey) as FaqTemplateRecord | undefined) ||
-    (db
-      .prepare('SELECT * FROM faq_templates WHERE property_id = ? AND faq_key = ? LIMIT 1')
-      .get(res.property_id, faqKey) as FaqTemplateRecord | undefined) ||
-    (db
       .prepare('SELECT * FROM faq_templates WHERE property_id IS NULL AND faq_key = ? AND language = ?')
-      .get(faqKey, targetLang) as FaqTemplateRecord | undefined) ||
-    (db
-      .prepare(`SELECT * FROM faq_templates WHERE property_id IS NULL AND faq_key = ? AND language = 'en'`)
-      .get(faqKey) as FaqTemplateRecord | undefined) ||
-    (db
-      .prepare('SELECT * FROM faq_templates WHERE property_id IS NULL AND faq_key = ? LIMIT 1')
-      .get(faqKey) as FaqTemplateRecord | undefined);
+      .get(faqKey, targetLang) as FaqTemplateRecord | undefined);
 
   if (!faq) return null;
 
