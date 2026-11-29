@@ -372,9 +372,23 @@ export async function runIncrementalSync(db: DatabaseSync): Promise<Beds24SyncSu
   );
 
   // 2. Pull real bookings (departures from 7 days ago onwards, excluding black blocks)
+  // NOTE: Beds24 v2 omits status=cancelled from default /bookings queries unless explicitly requested.
   const fromDate = new Date(Date.now() - 7 * 86400_000).toISOString().slice(0, 10);
   const bookingsUrl = `${BEDS24_BASE_URL}/bookings?departureFrom=${fromDate}&includeInvoiceItems=true`;
-  const rawBookings = await beds24GetAllPages(bookingsUrl, 25);
+  const cancelledUrl = `${BEDS24_BASE_URL}/bookings?departureFrom=${fromDate}&status=cancelled`;
+  const [activeBookings, cancelledBookings] = await Promise.all([
+    beds24GetAllPages(bookingsUrl, 25),
+    beds24GetAllPages(cancelledUrl, 10),
+  ]);
+  // Merge by booking id (active bookings first, then cancelled ones that already exist or are in window)
+  const seenBookingIds = new Set<string>(activeBookings.map((b) => String(b.id || '').trim()).filter(Boolean));
+  const rawBookings = [
+    ...activeBookings,
+    ...cancelledBookings.filter((b) => {
+      const id = String(b.id || '').trim();
+      return Boolean(id) && !seenBookingIds.has(id);
+    }),
+  ];
 
   const upsertBooking = db.prepare(
     `INSERT INTO reservations (
@@ -507,7 +521,12 @@ export async function runIncrementalSync(db: DatabaseSync): Promise<Beds24SyncSu
 
       const localRow = db.prepare('SELECT id FROM reservations WHERE beds24_ref = ?').get(b24Ref) as { id: number };
       b24BookingToLocalId.set(b24Ref, localRow.id);
-      if (!preExistingRefs.has(b24Ref) && bookingTimeStr && Date.parse(bookingTimeStr) < olderCutoffMs) {
+      if (status === 'cancelled') {
+        db.prepare(`UPDATE drafts SET state = 'discarded', updated_at = ? WHERE reservation_id = ? AND state = 'draft'`).run(
+          now,
+          localRow.id
+        );
+      } else if (!preExistingRefs.has(b24Ref) && bookingTimeStr && Date.parse(bookingTimeStr) < olderCutoffMs) {
         newlySeenOlderBookingRefs.push(b24Ref);
       }
       for (const stage of STAGE_KEYS) {
