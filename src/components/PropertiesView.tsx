@@ -499,7 +499,7 @@ export function PropertiesView({
   );
 
   useEffect(() => {
-    void loadKb(0);
+    void loadKb('global');
     void loadFullPropertiesAndEconomics();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
