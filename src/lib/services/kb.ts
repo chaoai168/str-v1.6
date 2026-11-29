@@ -598,6 +598,18 @@ export function upsertFaqTemplate(
       now,
       input.id
     );
+    // Keep title consistent across all languages of the same FAQ key in this scope
+    if (input.propertyId === null) {
+      db.prepare(
+        `UPDATE faq_templates SET title = ?, updated_by = ?, updated_at = ?
+         WHERE property_id IS NULL AND faq_key = ?`
+      ).run(input.title.trim(), actorEmail, now, cleanKey);
+    } else {
+      db.prepare(
+        `UPDATE faq_templates SET title = ?, updated_by = ?, updated_at = ?
+         WHERE property_id = ? AND faq_key = ?`
+      ).run(input.title.trim(), actorEmail, now, input.propertyId, cleanKey);
+    }
     rowId = input.id;
   } else {
     const existing = db

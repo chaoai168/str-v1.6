@@ -584,12 +584,19 @@ export function PropertiesView({
   }, [selectedItem, selectedProp, stageTemplates, templateLang]);
 
   const selectedFaq = useMemo(
-    () => (selectedItem.kind === 'faq' ? faqs.find((f) => f.faq_key === selectedItem.key) || faqs[0] || null : null),
+    () => (selectedItem.kind === 'faq' ? faqs.find((f) => f.faq_key === selectedItem.key) || null : null),
     [selectedItem, faqs]
   );
 
+  // Sync draft when switching item/language/property, or when not actively editing (never wipe in-progress edits on SSE refresh)
+  const tplSyncKeyRef = useRef('');
   useEffect(() => {
     if (addingFaq) return;
+    const nextSyncKey = `${selectedProp}:${selectedItem.kind}:${selectedItem.key}:${templateLang}`;
+    const selectionChanged = tplSyncKeyRef.current !== nextSyncKey;
+    if (!selectionChanged && templateMode === 'edit') return;
+    tplSyncKeyRef.current = nextSyncKey;
+
     if (selectedItem.kind === 'stage') {
       setTplDraft({
         id: effectiveStage?.record?.id,
@@ -608,8 +615,17 @@ export function PropertiesView({
         needsReview: selectedFaq.needs_review === 1,
         reviewNote: selectedFaq.review_note || '',
       });
+    } else if (selectionChanged) {
+      setTplDraft((prev) => ({
+        id: undefined,
+        key: selectedItem.key,
+        title: prev.key === selectedItem.key && prev.title ? prev.title : selectedItem.key.replace(/_/g, ' '),
+        body: '',
+        needsReview: false,
+        reviewNote: '',
+      }));
     }
-  }, [selectedItem, effectiveStage, selectedFaq, addingFaq]);
+  }, [selectedProp, selectedItem, templateLang, effectiveStage, selectedFaq, addingFaq, templateMode]);
 
   const groupedProperties = useMemo(() => {
     const groups = new Map<string, KbProperty[]>();
@@ -2493,13 +2509,18 @@ export function PropertiesView({
                   ) : (
                     <div className="p-5 space-y-3.5">
                       {(addingFaq || selectedItem.kind === 'faq') && (
-                        <input
-                          type="text"
-                          value={tplDraft.title}
-                          onChange={(e) => setTplDraft((d) => ({ ...d, title: e.target.value }))}
-                          placeholder="FAQ Title"
-                          className="apple-input w-full h-9 px-3 text-[14px] font-medium"
-                        />
+                        <label className="block space-y-1">
+                          <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                            FAQ Title ({selectedProp === 'global' ? 'Global' : currentProperty?.name_en || 'Property'})
+                          </span>
+                          <input
+                            type="text"
+                            value={tplDraft.title}
+                            onChange={(e) => setTplDraft((d) => ({ ...d, title: e.target.value }))}
+                            placeholder="Enter FAQ title..."
+                            className="apple-input w-full h-9 px-3 text-[14px] font-medium"
+                          />
+                        </label>
                       )}
 
                       <div className="flex flex-wrap items-center gap-1.5">
