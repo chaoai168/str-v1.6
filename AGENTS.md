@@ -12,3 +12,9 @@
 ## UI & Layout Rules
 - Do not modify any existing UI layout, card placement, or visible fields without explicit approval from the owner.
 - Any partially hidden or truncated title/data must display its full text on mouse hover (`title` tooltip).
+
+## Data Verification & Source Rules (NEVER BREAK)
+- Verify property, listing, policy, and licence facts ONLY against the owner's own live published listings (canonical Airbnb / Booking.com URLs), live Beds24 data, or the owner's current published House Guide PDFs.
+- NEVER rely on or cite outdated Property KB sheets, unverified third-party aggregator/mirror sites (e.g., `myhotels.sa`, `minpaku-daicho.com`, `airpaz.com`, `cozycozy.com`), or unverified scraped listing IDs.
+- Whenever citing a source in any review card or answer, name the exact identifiable source (URL/file + exact section/row/line) so the owner can verify it directly—never use vague labels like "Source A / Source B".
+- If a live published page cannot be directly inspected, state **Unknown / Unverified** instead of substituting third-party or legacy data.
