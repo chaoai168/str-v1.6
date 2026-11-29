@@ -649,6 +649,14 @@ export const MIGRATIONS: Migration[] = [
         AND question = 'Licence number & Late check-out fee';
     `,
   },
+  {
+    version: 9,
+    name: 'delete_all_seeded_property_faqs_v1',
+    sql: `
+      -- Remove all legacy auto-seeded property FAQs while preserving all Global FAQs (property_id IS NULL)
+      DELETE FROM faq_templates WHERE property_id IS NOT NULL;
+    `,
+  },
 ];
 
 export function runMigrations(db: DatabaseSync): void {
