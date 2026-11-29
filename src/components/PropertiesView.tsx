@@ -320,9 +320,9 @@ export function PropertiesView({
   const [economicsMap, setEconomicsMap] = useState<Record<number, PropertyEconomicsRecord>>({});
   const [competitorsByProp, setCompetitorsByProp] = useState<Record<number, CompetitorItem[]>>({});
   const [globalReviewCount, setGlobalReviewCount] = useState(0);
-  const [selectedProp, setSelectedProp] = useState<'global' | number>(0);
+  const [selectedProp, setSelectedProp] = useState<'global' | number>('global');
   const [mobilePropOpen, setMobilePropOpen] = useState(false);
-  const [activeView, setActiveView] = useState<ViewTab>('overview');
+  const [activeView, setActiveView] = useState<ViewTab>('templates');
   const [reviewScope, setReviewScope] = useState<'property' | 'all'>('property');
   const [search, setSearch] = useState('');
 
