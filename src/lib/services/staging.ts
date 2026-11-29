@@ -410,6 +410,56 @@ export function reRenderStagedDrafts(db: DatabaseSync, reservationId: number, ac
   return updated;
 }
 
+/**
+ * Re-renders all pending staged template drafts (`state = 'draft' AND origin = 'template'`)
+ * affected by a template edit, branch removal, or property variable update.
+ * Never overwrites manually edited (`origin = 'manual'`) or AI (`origin = 'ai'`) drafts.
+ */
+export function reRenderStagedDraftsForScope(
+  db: DatabaseSync,
+  scope: {
+    propertyId?: number | null;
+    templateKey?: TemplateKey;
+    language?: MessageLang | 'all';
+  },
+  actorEmail: string
+): number {
+  const where: string[] = [
+    `d.state = 'draft'`,
+    `d.origin = 'template'`,
+    `d.template_key IS NOT NULL`,
+  ];
+  const params: Array<string | number> = [];
+
+  if (typeof scope.propertyId === 'number') {
+    where.push(`r.property_id = ?`);
+    params.push(scope.propertyId);
+  }
+  if (scope.templateKey) {
+    where.push(`d.template_key = ?`);
+    params.push(scope.templateKey);
+  }
+  if (scope.language && scope.language !== 'all') {
+    where.push(`r.guest_lang = ?`);
+    params.push(scope.language);
+  }
+
+  const rows = db
+    .prepare(
+      `SELECT DISTINCT r.id
+       FROM drafts d
+       JOIN reservations r ON r.id = d.reservation_id
+       WHERE ${where.join(' AND ')}`
+    )
+    .all(...params) as Array<{ id: number }>;
+
+  let updated = 0;
+  for (const row of rows) {
+    updated += reRenderStagedDrafts(db, row.id, actorEmail);
+  }
+  return updated;
+}
+
 export function applyStageDependencyRules(
   db: DatabaseSync,
   reservationId: number,

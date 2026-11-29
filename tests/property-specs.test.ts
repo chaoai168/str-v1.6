@@ -17,7 +17,8 @@ import {
   listKbEntriesForUser,
   upsertFaqTemplate,
 } from '../src/lib/services/kb';
-import { evaluateStagesForReservation } from '../src/lib/services/staging';
+import { evaluateStagesForReservation, reRenderStagedDraftsForScope } from '../src/lib/services/staging';
+import { upsertTemplate } from '../src/lib/services/templates';
 import { KB_CATEGORIES, type UserSessionInfo } from '../src/lib/types';
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'str-specs-test-'));
@@ -188,5 +189,59 @@ describe('Structured Property Specs & Dining Removal', () => {
     const idOkOverdue = overdueEval.find((s) => s.stage_key === 'ID_Ok');
     assert.equal(idOkOverdue?.visible, true);
     assert.equal(idOkOverdue?.urgency, 'red');
+  });
+
+  it('auto re-renders pending staged template drafts on template edit while preserving manual drafts', () => {
+    const db = getDb();
+    const prop = db.prepare('SELECT id FROM properties LIMIT 1').get() as { id: number };
+    assert.ok(prop);
+    const inserted = db
+      .prepare(
+        `INSERT INTO reservations (beds24_ref, reservation_no, property_id, status, ota, checkin, checkout, nights, guest_first, guest_last, guest_lang, adults)
+         VALUES ('TEST-RERENDER-1', 'RES-RERENDER-1', ?, 'confirmed', 'ABB', '2026-12-20', '2026-12-22', 2, 'Alex', 'Chen', 'zh-TW', 2)`
+      )
+      .run(prop.id);
+    const res = { id: Number(inserted.lastInsertRowid), property_id: prop.id, guest_lang: 'zh-TW' as const };
+
+    // Seed one template-origin draft and one manual-origin draft
+    db.prepare(
+      `INSERT INTO drafts (reservation_id, template_key, language, body, origin, state, updated_by)
+       VALUES (?, 'ID_Remind', ?, 'Old email: old@example.com', 'template', 'draft', 'system')`
+    ).run(res.id, res.guest_lang);
+    db.prepare(
+      `INSERT INTO drafts (reservation_id, template_key, language, body, origin, state, updated_by)
+       VALUES (?, 'ID_Ok', ?, 'Custom manual reply', 'manual', 'draft', 'owner@str.local')`
+    ).run(res.id, res.guest_lang);
+
+    // Update global ID_Remind to use {{id_email}}
+    upsertTemplate(
+      db,
+      {
+        scope: 'global',
+        propertyId: null,
+        templateKey: 'ID_Remind',
+        language: res.guest_lang,
+        timingRule: 'Manual',
+        body: 'Send passport to {{id_email}}',
+      },
+      ownerUser.email
+    );
+
+    const count = reRenderStagedDraftsForScope(
+      db,
+      { propertyId: null, templateKey: 'ID_Remind', language: res.guest_lang },
+      ownerUser.email
+    );
+    assert.ok(count >= 1);
+
+    const tplDraft = db
+      .prepare(`SELECT body FROM drafts WHERE reservation_id = ? AND template_key = 'ID_Remind' AND origin = 'template'`)
+      .get(res.id) as { body: string };
+    assert.match(tplDraft.body, /id@hokkaidoseasons\.com/);
+
+    const manualDraft = db
+      .prepare(`SELECT body FROM drafts WHERE reservation_id = ? AND template_key = 'ID_Ok' AND origin = 'manual'`)
+      .get(res.id) as { body: string };
+    assert.equal(manualDraft.body, 'Custom manual reply');
   });
 });
