@@ -5,7 +5,7 @@ import { generateGuestReplyDraft } from '@/lib/services/ai';
 import { requireRequestUser } from '@/lib/services/auth';
 import { completeJob, createJob, markJobRunning } from '@/lib/services/jobs';
 import { getActiveKbForProperty } from '@/lib/services/kb';
-import { getReservationDetail } from '@/lib/services/reservations';
+import { getReservationDetail, saveReservationDraft } from '@/lib/services/reservations';
 import { readSettings } from '@/lib/services/settings';
 import type { MessageLang } from '@/lib/types';
 
@@ -49,6 +49,16 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
     });
     markJobRunning(db, job.id);
 
+    const trimmedInstruction = typeof body.instruction === 'string' ? body.instruction.trim() : '';
+    if (trimmedInstruction) {
+      saveReservationDraft(db, user, resId, {
+        templateKey: 'AI_Instr',
+        origin: 'manual',
+        language: targetLang,
+        body: trimmedInstruction,
+      });
+    }
+
     try {
       const result = await generateGuestReplyDraft({
         propertyCode: detail.reservation.property_code,
@@ -59,7 +69,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
         guestFirst: detail.reservation.guest_first,
         guestLast: detail.reservation.guest_last,
         language: targetLang,
-        instruction: body.instruction,
+        instruction: trimmedInstruction || undefined,
         thread: detail.messages,
         kbEntries,
         model: settings.ai_model_fast,

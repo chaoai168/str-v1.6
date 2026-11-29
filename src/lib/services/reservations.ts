@@ -252,16 +252,42 @@ export function getReservationDetail(
   const activeDraft = db
     .prepare(
       `SELECT * FROM drafts
-       WHERE reservation_id = ? AND state IN ('draft', 'sending', 'check', 'failed')
+       WHERE reservation_id = ?
+         AND state IN ('draft', 'sending', 'check', 'failed')
+         AND COALESCE(template_key, '') != 'AI_Instr'
        ORDER BY updated_at DESC LIMIT 1`
     )
     .get(reservationId) as DraftRecord | undefined;
+
+  const resInstr = db
+    .prepare(
+      `SELECT body FROM drafts
+       WHERE reservation_id = ? AND template_key = 'AI_Instr'
+       ORDER BY updated_at DESC LIMIT 1`
+    )
+    .get(reservationId) as { body: string } | undefined;
+
+  const lastAiInstruction =
+    resInstr?.body ||
+    (
+      db
+        .prepare(
+          `SELECT d.body FROM drafts d
+           JOIN reservations r ON r.id = d.reservation_id
+           WHERE d.template_key = 'AI_Instr'
+             ${user.role === 'owner' ? '' : user.allowedPropertyIds.length ? `AND r.property_id IN (${user.allowedPropertyIds.map(() => '?').join(',')})` : 'AND 1 = 0'}
+           ORDER BY d.updated_at DESC LIMIT 1`
+        )
+        .get(...(user.role === 'owner' ? [] : user.allowedPropertyIds)) as { body: string } | undefined
+    )?.body ||
+    null;
 
   return {
     reservation: row,
     stages,
     messages,
     activeDraft: activeDraft ?? null,
+    lastAiInstruction,
   };
 }
 

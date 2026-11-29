@@ -56,6 +56,7 @@ interface ReservationDetailPayload {
   stages: EvaluatedStageItem[];
   messages: MessageRecord[];
   activeDraft?: { body: string; template_key: string | null } | null;
+  lastAiInstruction?: string | null;
 }
 
 function formatShortRange(checkin: string, checkout: string): string {
@@ -415,7 +416,7 @@ export function MessagesView({
 
       if (
         selectedTemplate &&
-        !['Saved', 'AI_Draft'].includes(selectedTemplate) &&
+        !['Saved', 'AI_Draft', 'AI_Instr'].includes(selectedTemplate) &&
         (patch.guestFirst !== undefined ||
           patch.guestLast !== undefined ||
           patch.guestLang !== undefined ||
@@ -438,13 +439,20 @@ export function MessagesView({
     if (!selectedId || draftingAi) return;
     setDraftingAi(true);
     showBrief('Drafting with AI…');
+    const rawText = composeBody.trim();
+    const instruction =
+      selectedTemplate === 'AI_Instr'
+        ? rawText.replace(/^\/+/, '').trim() || undefined
+        : rawText.startsWith('/')
+          ? rawText.slice(1).trim() || undefined
+          : undefined;
     try {
       const res = await fetch(`/api/reservations/${selectedId}/ai-draft`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           language: detail?.reservation.guest_lang || 'en',
-          instruction: composeBody.trim().startsWith('/') ? composeBody.trim().slice(1) : undefined,
+          instruction,
         }),
       });
       const data = (await res.json()) as { draft?: string; usedKbIds?: number[]; warning?: string; error?: string };
@@ -453,6 +461,10 @@ export function MessagesView({
         return;
       }
       setComposeBody(data.draft);
+      setSelectedTemplate('AI_Draft');
+      if (instruction) {
+        setDetail((prev) => (prev ? { ...prev, lastAiInstruction: instruction } : prev));
+      }
       showBrief(data.warning || `AI draft ready (${data.usedKbIds?.length || 0} KB facts)`);
     } catch {
       showBrief('AI draft failed', true);
@@ -479,7 +491,12 @@ export function MessagesView({
         showBrief('Save failed', true);
         return;
       }
-      showBrief('Draft saved');
+      if (selectedTemplate === 'AI_Instr') {
+        setDetail((prev) => (prev ? { ...prev, lastAiInstruction: composeBody.trim() } : prev));
+        showBrief('AI instruction saved');
+      } else {
+        showBrief('Draft saved');
+      }
     } finally {
       setSavingDraft(false);
     }
@@ -487,6 +504,11 @@ export function MessagesView({
 
   async function handleConfirmSend() {
     if (!selectedId || !composeBody.trim() || readOnly || sending) return;
+    if (selectedTemplate === 'AI_Instr') {
+      setConfirmSendOpen(false);
+      showBrief('Click AI Draft to generate a guest reply first', true);
+      return;
+    }
     setConfirmSendOpen(false);
     setSending(true);
     const key = sendIntentKeyRef.current || `${selectedId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -498,7 +520,8 @@ export function MessagesView({
         body: JSON.stringify({
           body: composeBody,
           language: (detail?.reservation.guest_lang || 'en') as MessageLang,
-          templateKey: selectedTemplate && selectedTemplate !== 'Saved' && selectedTemplate !== 'AI_Draft' ? selectedTemplate : null,
+          templateKey:
+            selectedTemplate && !['Saved', 'AI_Draft', 'AI_Instr'].includes(selectedTemplate) ? selectedTemplate : null,
           origin: selectedTemplate === 'AI_Draft' ? 'ai_draft' : selectedTemplate ? 'template' : 'manual',
           idempotencyKey: key,
         }),
@@ -547,6 +570,15 @@ export function MessagesView({
           showBrief('Saved draft loaded');
         } else {
           showBrief('No saved draft found', true);
+        }
+        return;
+      }
+      if (selectedTemplate === 'AI_Instr') {
+        if (detail?.lastAiInstruction) {
+          setComposeBody(detail.lastAiInstruction);
+          showBrief('Last AI instruction loaded');
+        } else {
+          showBrief('No saved AI instruction yet', true);
         }
         return;
       }
@@ -927,6 +959,7 @@ export function MessagesView({
                   ))}
                   <option value="Saved">Saved</option>
                   <option value="AI_Draft">AI Draft</option>
+                  <option value="AI_Instr">AI Instr</option>
                 </select>
 
                 <select
