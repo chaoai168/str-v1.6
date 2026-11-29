@@ -34,8 +34,9 @@ export async function GET(request: Request) {
     const propRaw = searchParams.get('propertyId');
     const propertyId = propRaw && propRaw !== 'global' ? Number(propRaw) : null;
     const language = (searchParams.get('language') || '') as MessageLang | '';
+    const includeGlobal = searchParams.get('includeGlobal') === '1' || searchParams.get('includeGlobal') === 'true';
 
-    const faqs = listFaqsForProperty(db, user, propertyId, language);
+    const faqs = listFaqsForProperty(db, user, propertyId, language, { includeGlobal });
     return NextResponse.json({ faqs });
   } catch (error) {
     return apiErrorResponse(error);

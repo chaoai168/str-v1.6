@@ -258,17 +258,18 @@ export function MessagesView({
     messagesEndRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' });
   }, [detail?.reservation?.id, detail?.messages?.length]);
 
-  // Load per-property FAQ titles whenever active property changes
+  // Load merged Property + Global FAQ titles whenever active property or guest language changes
   useEffect(() => {
     const propId = detail?.reservation?.property_id;
     if (!propId) return;
-    fetch(`/api/faqs?propertyId=${propId}&language=en`)
+    const guestLang = detail?.reservation?.guest_lang || 'en';
+    fetch(`/api/faqs?propertyId=${propId}&language=${encodeURIComponent(guestLang)}&includeGlobal=1`)
       .then((r) => (r.ok ? r.json() : null))
       .then((data: { faqs?: Array<{ faq_key: string; title: string; needs_review: number }> } | null) => {
         if (data?.faqs) setPropertyFaqs(data.faqs);
       })
       .catch(() => {});
-  }, [detail?.reservation?.property_id, sseTick]);
+  }, [detail?.reservation?.property_id, detail?.reservation?.guest_lang, sseTick]);
 
   async function handleSelectFaq(faqKey: string) {
     if (!faqKey || !detail?.reservation) return;
