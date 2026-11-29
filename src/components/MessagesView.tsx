@@ -140,7 +140,11 @@ export function MessagesView({
 
   const [selectedTemplate, setSelectedTemplate] = useState('');
   const [composeBody, setComposeBody] = useState('');
-  const [draftingAi, setDraftingAi] = useState(false);
+  const [draftingIds, setDraftingIds] = useState<number[]>([]);
+  const draftingAi = selectedId !== null && draftingIds.includes(selectedId);
+  const selectedIdRef = useRef<number | null>(null);
+  const composeByResRef = useRef<Map<number, { body: string; template: string }>>(new Map());
+  const prevSelectedIdRef = useRef<number | null>(null);
   const [savingDraft, setSavingDraft] = useState(false);
   const [sending, setSending] = useState(false);
   const [confirmSendOpen, setConfirmSendOpen] = useState(false);
@@ -214,9 +218,15 @@ export function MessagesView({
         if (!res.ok) return;
         const fresh = (await res.json()) as ReservationDetailPayload;
         detailCacheRef.current.set(id, fresh);
-        setDetail((cur) => (cur && cur.reservation.id !== id && background ? cur : fresh));
+        // Never overwrite another reservation's active view if user already switched away
+        if (selectedIdRef.current !== id) return;
+        setDetail(fresh);
         if (!background) {
           syncEditFieldsFromDetail(fresh);
+          if (!composeByResRef.current.has(id) && fresh.activeDraft?.body) {
+            setComposeBody((cur) => (cur ? cur : fresh.activeDraft?.body || ''));
+            setSelectedTemplate((cur) => (cur ? cur : fresh.activeDraft?.template_key || 'Saved'));
+          }
         }
       } catch {
         // retain cache
@@ -230,6 +240,33 @@ export function MessagesView({
   }, [loadList, sseTick]);
 
   useEffect(() => {
+    selectedIdRef.current = selectedId;
+    const prevId = prevSelectedIdRef.current;
+    if (prevId !== null && prevId !== selectedId) {
+      composeByResRef.current.set(prevId, { body: composeBody, template: selectedTemplate });
+    }
+    if (selectedId !== prevId) {
+      prevSelectedIdRef.current = selectedId;
+      sendIntentKeyRef.current = null;
+      setConfirmSendOpen(false);
+      if (selectedId !== null) {
+        const saved = composeByResRef.current.get(selectedId);
+        const cached = detailCacheRef.current.get(selectedId);
+        if (saved) {
+          setComposeBody(saved.body);
+          setSelectedTemplate(saved.template);
+        } else if (cached?.activeDraft?.body) {
+          setComposeBody(cached.activeDraft.body);
+          setSelectedTemplate(cached.activeDraft.template_key || 'Saved');
+        } else {
+          setComposeBody('');
+          setSelectedTemplate('');
+        }
+      } else {
+        setComposeBody('');
+        setSelectedTemplate('');
+      }
+    }
     if (!selectedId) return;
     try {
       sessionStorage.setItem(`str_selected_${user.id}`, String(selectedId));
@@ -237,6 +274,7 @@ export function MessagesView({
       // ignore
     }
     loadDetail(selectedId, false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedId, loadDetail, user.id]);
 
   // Silent preload for top 8 conversations
@@ -273,12 +311,13 @@ export function MessagesView({
 
   async function handleSelectFaq(faqKey: string) {
     if (!faqKey || !detail?.reservation) return;
+    const targetId = detail.reservation.id;
     try {
       const res = await fetch(
-        `/api/faqs?reservationId=${detail.reservation.id}&faqKey=${encodeURIComponent(faqKey)}&language=${encodeURIComponent(detail.reservation.guest_lang)}`
+        `/api/faqs?reservationId=${targetId}&faqKey=${encodeURIComponent(faqKey)}&language=${encodeURIComponent(detail.reservation.guest_lang)}`
       );
       if (!res.ok) {
-        showBrief('FAQ not found for this property', true);
+        if (selectedIdRef.current === targetId) showBrief('FAQ not found for this property', true);
         return;
       }
       const data = (await res.json()) as {
@@ -287,6 +326,8 @@ export function MessagesView({
         title: string;
         needsReview: boolean;
       };
+      composeByResRef.current.set(targetId, { body: data.rendered, template: '' });
+      if (selectedIdRef.current !== targetId) return;
       setComposeBody(data.rendered);
       if (data.unresolved.length) {
         showBrief(`Loaded FAQ (${data.title}) — check missing: ${data.unresolved.join(', ')}`, true);
@@ -381,17 +422,20 @@ export function MessagesView({
 
   async function loadTemplateIntoCompose(templateKey: string, languageOverride?: MessageLang) {
     if (!selectedId || !templateKey) return;
+    const targetId = selectedId;
     const useLang = (languageOverride || detail?.reservation.guest_lang || 'en') as MessageLang;
-    const res = await fetch(`/api/reservations/${selectedId}/render-template`, {
+    const res = await fetch(`/api/reservations/${targetId}/render-template`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ templateKey, language: useLang }),
     });
     if (!res.ok) {
-      showBrief('Template unavailable', true);
+      if (selectedIdRef.current === targetId) showBrief('Template unavailable', true);
       return;
     }
     const data = (await res.json()) as { rendered: string };
+    composeByResRef.current.set(targetId, { body: data.rendered, template: templateKey });
+    if (selectedIdRef.current !== targetId) return;
     setSelectedTemplate(templateKey);
     setComposeBody(data.rendered);
     showBrief(`${templateKey.replace('_', ' ')} loaded`);
@@ -437,9 +481,12 @@ export function MessagesView({
   }
 
   async function handleAiDraft() {
-    if (!selectedId || draftingAi) return;
-    setDraftingAi(true);
-    showBrief('Drafting with AI…');
+    if (!selectedId || draftingIds.includes(selectedId)) return;
+    const targetId = selectedId;
+    const targetGuest = detail?.reservation?.id === targetId ? detail.reservation.guest_first : 'guest';
+    const targetLang = detail?.reservation?.id === targetId ? detail.reservation.guest_lang || 'en' : 'en';
+    setDraftingIds((prev) => (prev.includes(targetId) ? prev : [...prev, targetId]));
+    showBrief(`Drafting with AI for ${targetGuest}…`);
     const rawText = composeBody.trim();
     const instruction =
       selectedTemplate === 'AI_Instr'
@@ -448,29 +495,49 @@ export function MessagesView({
           ? rawText.slice(1).trim() || undefined
           : undefined;
     try {
-      const res = await fetch(`/api/reservations/${selectedId}/ai-draft`, {
+      const res = await fetch(`/api/reservations/${targetId}/ai-draft`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          language: detail?.reservation.guest_lang || 'en',
+          language: targetLang,
           instruction,
         }),
       });
       const data = (await res.json()) as { draft?: string; usedKbIds?: number[]; warning?: string; error?: string };
       if (!res.ok || !data.draft) {
-        showBrief(data.error || 'AI draft failed', true);
+        showBrief(data.error || `AI draft failed (${targetGuest})`, true);
         return;
       }
-      setComposeBody(data.draft);
-      setSelectedTemplate('AI_Draft');
-      if (instruction) {
-        setDetail((prev) => (prev ? { ...prev, lastAiInstruction: instruction } : prev));
+      // Always bind the completed AI draft strictly to targetId — never overwrite another reservation's compose box
+      composeByResRef.current.set(targetId, { body: data.draft, template: 'AI_Draft' });
+      const cachedTarget = detailCacheRef.current.get(targetId);
+      if (cachedTarget) {
+        detailCacheRef.current.set(targetId, {
+          ...cachedTarget,
+          activeDraft: { body: data.draft, template_key: 'AI_Draft' },
+          ...(instruction ? { lastAiInstruction: instruction } : {}),
+        });
       }
-      showBrief(data.warning || `AI draft ready (${data.usedKbIds?.length || 0} KB facts)`);
+      if (selectedIdRef.current === targetId) {
+        setComposeBody(data.draft);
+        setSelectedTemplate('AI_Draft');
+        setDetail((prev) =>
+          prev && prev.reservation.id === targetId
+            ? {
+                ...prev,
+                activeDraft: { body: data.draft!, template_key: 'AI_Draft' },
+                ...(instruction ? { lastAiInstruction: instruction } : {}),
+              }
+            : prev
+        );
+        showBrief(data.warning || `AI draft ready (${data.usedKbIds?.length || 0} KB facts)`);
+      } else {
+        showBrief(`AI draft ready for ${targetGuest} — saved to their thread`);
+      }
     } catch {
-      showBrief('AI draft failed', true);
+      showBrief(`AI draft failed (${targetGuest})`, true);
     } finally {
-      setDraftingAi(false);
+      setDraftingIds((prev) => prev.filter((id) => id !== targetId));
     }
   }
 
@@ -538,7 +605,8 @@ export function MessagesView({
       }
       if (data.job?.status === 'completed') {
         sendIntentKeyRef.current = null;
-        setComposeBody('');
+        composeByResRef.current.delete(selectedId);
+        if (selectedIdRef.current === selectedId) setComposeBody('');
         showBrief('Sent to guest');
         await Promise.all([loadList(), loadDetail(selectedId, true)]);
       } else if (data.job?.status === 'check') {
@@ -560,17 +628,18 @@ export function MessagesView({
   async function handleComposeAction(action: string) {
     if (!action || !selectedId) return;
     if (action === 'clear') {
+      composeByResRef.current.set(selectedId, { body: '', template: selectedTemplate });
       setComposeBody('');
       showBrief('Cleared');
       return;
     }
     if (action === 'load') {
-      if (selectedTemplate === 'Saved') {
+      if (selectedTemplate === 'Saved' || selectedTemplate === 'AI_Draft') {
         if (detail?.activeDraft?.body) {
           setComposeBody(detail.activeDraft.body);
-          showBrief('Saved draft loaded');
+          showBrief(selectedTemplate === 'AI_Draft' ? 'AI draft loaded' : 'Saved draft loaded');
         } else {
-          showBrief('No saved draft found', true);
+          showBrief(selectedTemplate === 'AI_Draft' ? 'No saved AI draft found' : 'No saved draft found', true);
         }
         return;
       }

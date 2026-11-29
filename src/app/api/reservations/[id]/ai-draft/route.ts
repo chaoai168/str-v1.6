@@ -76,6 +76,14 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
         allowFallback: true,
       });
 
+      saveReservationDraft(db, user, resId, {
+        templateKey: 'AI_Draft',
+        origin: 'ai',
+        language: targetLang,
+        body: result.draft,
+        bodyJa: result.draftJa,
+      });
+
       completeJob(db, job.id, {
         status: 'completed',
         summary: `Drafted via ${result.provider} using ${result.usedKbIds.length} KB facts.`,
