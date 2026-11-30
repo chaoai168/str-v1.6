@@ -94,6 +94,20 @@ export function applyMessageFrame(body: string, frame: { header: string; footer:
 
 export const GEMINI_BIN = process.env.STR_GEMINI_BIN || '/opt/homebrew/bin/gemini';
 
+export function resolveGeminiBin(): string | null {
+  const candidates = [
+    process.env.STR_GEMINI_BIN,
+    '/opt/homebrew/bin/gemini',
+    '/usr/local/bin/gemini',
+    '/usr/bin/gemini',
+    path.join(os.homedir(), '.local', 'bin', 'gemini'),
+  ].filter(Boolean) as string[];
+  for (const bin of candidates) {
+    if (fs.existsSync(bin)) return bin;
+  }
+  return null;
+}
+
 export function resolveAgyBin(): string | null {
   const candidates = [
     process.env.STR_AGY_BIN,
@@ -124,7 +138,7 @@ export interface GeminiRunResult {
 }
 
 export function isGeminiCliInstalled(): boolean {
-  return fs.existsSync(GEMINI_BIN);
+  return Boolean(resolveGeminiBin());
 }
 
 /**
@@ -140,7 +154,7 @@ export async function runGeminiCli(
   const timeoutMs = options.timeoutMs ?? 45000;
 
   const useAgy = isAgyModel(model);
-  const bin = useAgy ? resolveAgyBin() : isGeminiCliInstalled() ? GEMINI_BIN : null;
+  const bin = useAgy ? resolveAgyBin() : resolveGeminiBin();
 
   if (!bin) {
     return {
