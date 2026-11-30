@@ -1,5 +1,18 @@
 # STR V1.5 Baseline Workflow Rules
 
+## Live Setup
+- Production runs 24/7 on Google Cloud VM `str-v15-vm` (`us-west1-b`, project `str-v15`, Always Free) behind Cloudflare Named Tunnel, with Gemini Flash Free tier and nightly 04:00 JST Google Drive backups (`STR-V15-Backups/`).
+- Mac Mini tunnel is off; Mac Mini STR V1.3.4 is completely untouched.
+- Never touch live production or GCP project `str-console-login`.
+
+## Permanent 3-Step Dev & Deploy Loop (FOLLOW ON EVERY TASK)
+1. **Local Dev & Preview:** Build on a named branch (`feat/...` or `fix/...`), verify tests (`npm test`) and production build (`npm run build`) pass, start local preview at `http://localhost:3140` on the MacBook Pro, and wait for owner approval. Always remind the owner **not to click Send on real guests** during local preview.
+2. **Publish to GitHub:** Only after owner approval, merge into `main` and push to `origin/main`.
+3. **Cloud Update:** Right after pushing to `main`, automatically provide this exact 1-line command to paste into Google Cloud (`str-v15-vm` -> SSH) so live bookings/drafts stay intact while the app updates:
+   ```bash
+   cd /opt/str-v1.5 && git pull --ff-only && npm ci && NODE_OPTIONS="--max-old-space-size=1024" npm run build && sudo systemctl restart str-v15
+   ```
+
 ## Git & Commit Baseline
 - Never make code or config changes directly on `main` unless explicitly asked; create a focused feature/fix branch (`fix/...` or `feat/...`).
 - Run relevant tests (`npm test`) and production build (`npm run build`) before committing.
