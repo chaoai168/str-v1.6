@@ -664,16 +664,39 @@ export function ReportsView({
         </div>
       )}
 
-      {/* MINIMAL HEADER */}
-      <header className="shrink-0 border-b border-[var(--border)] bg-[var(--surface)] px-4 md:px-6 py-2.5">
-        <div className="max-w-[1320px] mx-auto flex items-center justify-between gap-2">
+      {/* MINIMAL RESPONSIVE HEADER */}
+      <header className="shrink-0 border-b border-[var(--border)] bg-[var(--surface)] px-3 md:px-6 py-2">
+        <div className="max-w-[1320px] mx-auto flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <h1 className="text-[17px] md:text-[19px] font-bold tracking-tight">Reports</h1>
+            <div className="inline-flex p-0.5 rounded-xl bg-[var(--surface-2)] border border-[var(--border)]" role="tablist">
+              {(
+                [
+                  ['financial', 'P&L', null],
+                  ['tax', 'Tax', null],
+                  ['reviews', 'Reviews', reviewsData?.summary.unrepliedRecent ?? null],
+                ] as const
+              ).map(([k, lbl, badge]) => (
+                <button
+                  key={k}
+                  type="button"
+                  role="tab"
+                  aria-selected={subTab === k}
+                  onClick={() => setSubTab(k)}
+                  className={`px-2.5 sm:px-3 py-1 rounded-[10px] text-[12.5px] font-semibold transition-all flex items-center gap-1.5 cursor-pointer ${
+                    subTab === k ? 'bg-[var(--surface)] text-[var(--text)] shadow-sm' : 'text-[var(--text-secondary)]'
+                  }`}
+                >
+                  <span>{lbl}</span>
+                  {badge ? <Dot color="amber" /> : null}
+                </button>
+              ))}
+            </div>
             {subTab === 'financial' && financial && financial.issues.length > 0 && (
               <button
                 type="button"
                 onClick={() => setShowIssuesModal(true)}
-                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-amber-500/12 text-amber-500 text-[11.5px] font-semibold cursor-pointer"
+                title={`${financial.issues.length} booking(s) with missing financial fields`}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/12 text-amber-500 text-[11.5px] font-semibold cursor-pointer shrink-0"
               >
                 <Dot color="amber" />
                 <span>{financial.issues.length}</span>
@@ -681,31 +704,7 @@ export function ReportsView({
             )}
           </div>
 
-          <div className="inline-flex p-0.5 rounded-xl bg-[var(--surface-2)] border border-[var(--border)]" role="tablist">
-            {(
-              [
-                ['financial', 'P&L', null],
-                ['tax', 'Tax', null],
-                ['reviews', 'Reviews', reviewsData?.summary.unrepliedRecent ?? null],
-              ] as const
-            ).map(([k, lbl, badge]) => (
-              <button
-                key={k}
-                type="button"
-                role="tab"
-                aria-selected={subTab === k}
-                onClick={() => setSubTab(k)}
-                className={`px-3 py-1.5 rounded-[10px] text-[12.5px] font-semibold transition-all flex items-center gap-1.5 cursor-pointer ${
-                  subTab === k ? 'bg-[var(--surface)] text-[var(--text)] shadow-sm' : 'text-[var(--text-secondary)]'
-                }`}
-              >
-                <span>{lbl}</span>
-                {badge ? <Dot color="amber" /> : null}
-              </button>
-            ))}
-          </div>
-
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 ml-auto">
             {subTab === 'financial' && (
               <>
                 <div className="inline-flex p-0.5 rounded-lg bg-[var(--surface-2)] border border-[var(--border)]">
@@ -714,7 +713,7 @@ export function ReportsView({
                       key={k}
                       type="button"
                       onClick={() => setPeriod(k)}
-                      className={`px-2 py-1 rounded-md text-[11.5px] font-semibold cursor-pointer ${
+                      className={`px-2 sm:px-2.5 py-1 rounded-md text-[11.5px] font-semibold cursor-pointer whitespace-nowrap ${
                         period === k ? 'bg-[var(--surface)] text-[var(--text)] shadow-sm' : 'text-[var(--text-secondary)]'
                       }`}
                     >
@@ -722,7 +721,7 @@ export function ReportsView({
                     </button>
                   ))}
                 </div>
-                <button type="button" onClick={exportFinancialCsv} aria-label="Export CSV" className="apple-btn !min-h-[30px] h-8 w-8 !px-0">
+                <button type="button" onClick={exportFinancialCsv} aria-label="Export CSV" className="apple-btn !min-h-[30px] h-8 w-8 !px-0 shrink-0">
                   <Download className="w-3.5 h-3.5" />
                 </button>
               </>
@@ -736,7 +735,7 @@ export function ReportsView({
                   onChange={(e) => setTaxMonth(e.target.value)}
                   className="apple-input !min-h-[30px] h-8 px-2 text-[12px]"
                 />
-                <button type="button" onClick={exportTaxCsv} aria-label="Export CSV" className="apple-btn apple-btn-primary !min-h-[30px] h-8 w-8 !px-0">
+                <button type="button" onClick={exportTaxCsv} aria-label="Export CSV" className="apple-btn apple-btn-primary !min-h-[30px] h-8 w-8 !px-0 shrink-0">
                   <Download className="w-3.5 h-3.5" />
                 </button>
               </>
