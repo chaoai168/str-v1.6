@@ -3,7 +3,6 @@
 import {
   BarChart3,
   Building2,
-  Gauge,
   LogOut,
   MessageSquare,
   Settings,
@@ -13,14 +12,13 @@ import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useState } from 'react';
 import type { SystemHealthOverview } from '@/lib/services/health';
 import type { SendMode, UiLang, UserSessionInfo } from '@/lib/types';
-import { CockpitView } from './CockpitView';
 import { MessagesView } from './MessagesView';
 import { PricingView } from './PricingView';
 import { PropertiesView } from './PropertiesView';
 import { ReportsView } from './ReportsView';
 import { SettingsView } from './SettingsView';
 
-type TabKey = 'cockpit' | 'messages' | 'properties' | 'pricing' | 'reports' | 'settings';
+type TabKey = 'messages' | 'properties' | 'pricing' | 'reports' | 'settings';
 type SettingsSection = 'health' | 'operations' | 'ai' | 'team' | 'tax';
 
 export function AppShell({
@@ -32,7 +30,7 @@ export function AppShell({
 }) {
   const router = useRouter();
   const isAdmin = initialUser.role === 'owner';
-  const [activeTab, setActiveTab] = useState<TabKey>('cockpit');
+  const [activeTab, setActiveTab] = useState<TabKey>('messages');
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('health');
   const [lang, setLang] = useState<UiLang>(initialUser.uiLang);
   const [sendMode, setSendMode] = useState<SendMode>(initialSendMode);
@@ -83,11 +81,10 @@ export function AppShell({
   const navButtons: Array<{
     key: TabKey;
     label: string;
-    icon: typeof Gauge;
+    icon: typeof MessageSquare;
     hidden?: boolean;
     dot?: string;
   }> = [
-    { key: 'cockpit', label: lang === 'ja' ? 'ホーム' : 'Cockpit', icon: Gauge },
     { key: 'messages', label: lang === 'ja' ? '受信箱' : 'Inbox', icon: MessageSquare },
     { key: 'pricing', label: lang === 'ja' ? '料金' : 'Pricing', icon: TrendingUp },
     { key: 'reports', label: lang === 'ja' ? '集計' : 'Reports', icon: BarChart3 },
@@ -104,15 +101,7 @@ export function AppShell({
   return (
     <div className="h-dvh w-screen overflow-hidden flex flex-col bg-[var(--bg)]" suppressHydrationWarning>
       <main className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
-        {activeTab === 'cockpit' ? (
-          <CockpitView
-            user={initialUser}
-            lang={lang}
-            sseTick={sseTick}
-            onLangChange={setLang}
-            onNavigateTab={(tab) => setActiveTab(tab)}
-          />
-        ) : activeTab === 'settings' && isAdmin ? (
+        {activeTab === 'settings' && isAdmin ? (
           <SettingsView
             user={initialUser}
             lang={lang}

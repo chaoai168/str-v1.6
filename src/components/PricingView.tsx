@@ -582,11 +582,6 @@ export function PricingView({
           </div>
 
           <div className="hidden md:flex items-center gap-2">
-            {data && data.stats.totalPotentialUpsideJpy > 0 && (
-              <span className="text-[12px] font-bold px-2.5 py-1 rounded-full bg-emerald-500/12 text-[var(--ok)] tabular-nums">
-                +{fmtCompactYen(data.stats.totalPotentialUpsideJpy)}
-              </span>
-            )}
             <div className="inline-flex p-0.5 rounded-lg bg-[var(--surface-2)] border border-[var(--border)]">
               {(['All', 'Furano', 'Otaru', 'Sapporo'] as const).map((r) => (
                 <button

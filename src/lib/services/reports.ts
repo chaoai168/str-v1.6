@@ -7,7 +7,7 @@ import { refreshAllPipelineHealth } from './health';
 import { createKbEntry } from './kb';
 import { scheduleInstantMirrorUpdate } from './mirror';
 
-export type ReportPeriodKey = 'last_month' | 'this_month' | 'future' | 'rolling_12m' | 'custom';
+export type ReportPeriodKey = 'last_month' | 'this_month' | 'next_month' | 'future' | 'rolling_12m' | 'custom';
 
 export interface FinancialUnitRow {
   propertyId: number;
@@ -54,32 +54,65 @@ function fromDayNum(n: number): string {
   return new Date(n * 86_400_000).toISOString().slice(0, 10);
 }
 
-function resolvePeriodRange(period: ReportPeriodKey, customStart?: string, customEnd?: string) {
-  const todayIso = new Date().toISOString().slice(0, 10);
+const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
+
+function todayJstIso(): string {
+  return new Date(Date.now() + 9 * 3600_000).toISOString().slice(0, 10);
+}
+
+function resolvePeriodRange(db: DatabaseSync, period: ReportPeriodKey, customStart?: string, customEnd?: string) {
+  const todayIso = todayJstIso();
   const [y, m] = todayIso.split('-').map(Number);
 
   if (period === 'last_month') {
-    const start = new Date(Date.UTC(y, m - 2, 1)).toISOString().slice(0, 10);
-    const end = new Date(Date.UTC(y, m - 1, 1)).toISOString().slice(0, 10);
-    return { start, end, label: `${start.slice(0, 7)} (Last Month)` };
+    const startDt = new Date(Date.UTC(y, m - 2, 1));
+    const endDt = new Date(Date.UTC(y, m - 1, 1));
+    const mName = SHORT_MONTHS[startDt.getUTCMonth()];
+    return {
+      start: startDt.toISOString().slice(0, 10),
+      end: endDt.toISOString().slice(0, 10),
+      label: `${mName} ${startDt.getUTCFullYear()}`,
+      shortLabel: mName,
+    };
   }
   if (period === 'this_month') {
-    const start = new Date(Date.UTC(y, m - 1, 1)).toISOString().slice(0, 10);
-    const end = new Date(Date.UTC(y, m, 1)).toISOString().slice(0, 10);
-    return { start, end, label: `${start.slice(0, 7)} (This Month)` };
+    const startDt = new Date(Date.UTC(y, m - 1, 1));
+    const endDt = new Date(Date.UTC(y, m, 1));
+    const mName = SHORT_MONTHS[startDt.getUTCMonth()];
+    return {
+      start: startDt.toISOString().slice(0, 10),
+      end: endDt.toISOString().slice(0, 10),
+      label: `${mName} ${startDt.getUTCFullYear()}`,
+      shortLabel: mName,
+    };
+  }
+  if (period === 'next_month') {
+    const startDt = new Date(Date.UTC(y, m, 1));
+    const endDt = new Date(Date.UTC(y, m + 1, 1));
+    const mName = SHORT_MONTHS[startDt.getUTCMonth()];
+    return {
+      start: startDt.toISOString().slice(0, 10),
+      end: endDt.toISOString().slice(0, 10),
+      label: `${mName} ${startDt.getUTCFullYear()}`,
+      shortLabel: mName,
+    };
   }
   if (period === 'rolling_12m') {
     const start = new Date(Date.UTC(y - 1, m, 1)).toISOString().slice(0, 10);
     const end = new Date(Date.UTC(y, m, 1)).toISOString().slice(0, 10);
-    return { start, end, label: 'Rolling 12 Months' };
+    return { start, end, label: 'Rolling 12 Months', shortLabel: '12M' };
   }
   if (period === 'custom' && customStart && customEnd && customEnd > customStart) {
-    return { start: customStart, end: customEnd, label: `${customStart} → ${customEnd}` };
+    return { start: customStart, end: customEnd, label: `${customStart} → ${customEnd}`, shortLabel: 'Custom' };
   }
-  // Future: tomorrow through +180 days (or latest checkout)
+  // Future: ALL booked days starting tomorrow through the furthest booked checkout date
   const start = fromDayNum(dayNum(todayIso) + 1);
-  const end = fromDayNum(dayNum(todayIso) + 181);
-  return { start, end, label: 'Future Booked (Next 180d)' };
+  const maxRow = db
+    .prepare(`SELECT MAX(checkout) AS max_co FROM reservations WHERE status IN ('confirmed', 'archived') AND checkout > ?`)
+    .get(start) as { max_co: string | null } | undefined;
+  const minEnd = fromDayNum(dayNum(todayIso) + 31);
+  const end = maxRow?.max_co && maxRow.max_co > minEnd ? maxRow.max_co : minEnd;
+  return { start, end, label: 'Future (From Tomorrow)', shortLabel: 'Future' };
 }
 
 function getScopedProperties(db: DatabaseSync, user: UserSessionInfo) {
@@ -121,7 +154,7 @@ export function getFinancialReport(
   opts: { period?: ReportPeriodKey; startDate?: string; endDate?: string } = {}
 ) {
   const period = opts.period || 'this_month';
-  const range = resolvePeriodRange(period, opts.startDate, opts.endDate);
+  const range = resolvePeriodRange(db, period, opts.startDate, opts.endDate);
   const pStart = dayNum(range.start);
   const pEnd = dayNum(range.end);
   const periodDays = Math.max(1, pEnd - pStart);
@@ -346,10 +379,10 @@ export function getFinancialReport(
     effectiveCommPct: c.grossRevenue > 0 ? Math.round((c.commission / c.grossRevenue) * 1000) / 10 : 0,
   }));
 
-  // 12-Month Visual Trend Series (past 6 months + current + next 5 months booked pace)
-  const todayIso = new Date().toISOString().slice(0, 10);
+  // 12-Month Visual Trend Series (past 5 months + current + next 6 months booked pace, JST)
+  const todayIso = todayJstIso();
   const [ty, tm] = todayIso.split('-').map(Number);
-  const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const monthNames = SHORT_MONTHS;
   const trendStart = new Date(Date.UTC(ty, tm - 6, 1)).toISOString().slice(0, 10);
   const trendEnd = new Date(Date.UTC(ty, tm + 6, 1)).toISOString().slice(0, 10);
   const trendBookings = db

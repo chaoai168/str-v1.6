@@ -28,7 +28,7 @@ interface TrendPoint {
 }
 
 interface FinancialResponse {
-  range: { start: string; end: string; label: string };
+  range: { start: string; end: string; label: string; shortLabel?: string };
   kpis: {
     grossRevenue: number;
     payout: number;
@@ -188,22 +188,33 @@ function MinimalTrendChart({ trend }: { trend: TrendPoint[] }) {
     <div className="rounded-3xl bg-[var(--surface)] border border-[var(--border)] p-4 sm:p-5 flex flex-col justify-between gap-3 flex-1 min-h-0">
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-baseline gap-2.5">
-          <span className="text-[22px] sm:text-[26px] font-bold tracking-tight tabular-nums">
+          <span className="text-[22px] sm:text-[26px] font-bold tracking-tight tabular-nums" title="Gross Revenue">
             {fmtCompactYen(selected.grossRevenue)}
           </span>
-          <span className="text-[12.5px] font-semibold text-[var(--ok)] tabular-nums">
+          <span className="text-[12.5px] font-semibold text-[var(--ok)] tabular-nums" title="Gross Margin">
             {fmtCompactYen(selected.grossMargin)}
           </span>
         </div>
-        <span className="text-[12px] font-semibold text-[var(--text-secondary)] tabular-nums">
-          {selected.label} · {selected.occPct}%
-        </span>
+        <div className="flex items-center gap-2.5 text-[11.5px] font-semibold text-[var(--text-secondary)] tabular-nums">
+          <span className="hidden sm:inline-flex items-center gap-1">
+            <span className="w-2 h-2 rounded-sm bg-[var(--accent)]/45" />
+            Rev
+          </span>
+          <span className="hidden sm:inline-flex items-center gap-1">
+            <span className="w-2 h-2 rounded-sm bg-emerald-500" />
+            Margin
+          </span>
+          <span>
+            {selected.label}
+            {selected.isFuture ? ' (Booked)' : ''} · {selected.occPct}%
+          </span>
+        </div>
       </div>
 
       <div className="grid grid-cols-12 gap-1.5 sm:gap-2 items-end h-[120px] lg:h-auto lg:flex-1 lg:min-h-[150px] pt-2">
         {trend.map((pt, idx) => {
-          const revH = Math.max(6, Math.round((pt.grossRevenue / maxRev) * 100));
-          const margH = Math.max(2, Math.round((Math.max(0, pt.grossMargin) / maxRev) * 100));
+          const revH = pt.grossRevenue > 0 ? Math.max(4, Math.round((pt.grossRevenue / maxRev) * 100)) : 0;
+          const margH = pt.grossMargin > 0 ? Math.max(2, Math.round((pt.grossMargin / maxRev) * 100)) : 0;
           const isActive = idx === activeIdx;
           return (
             <button
@@ -211,20 +222,33 @@ function MinimalTrendChart({ trend }: { trend: TrendPoint[] }) {
               type="button"
               onMouseEnter={() => setActiveIdx(idx)}
               onClick={() => setActiveIdx(idx)}
+              title={`${pt.month}${pt.isFuture ? ' (Booked)' : ''} · Rev ${fmtYen(pt.grossRevenue)} · Margin ${fmtYen(pt.grossMargin)} · Occ ${pt.occPct}%`}
               className="h-full flex flex-col items-center justify-end gap-1 cursor-pointer"
             >
               <div className="w-full flex-1 flex items-end justify-center">
-                <div
-                  className={`w-full max-w-[26px] rounded-t-md relative overflow-hidden transition-all ${
-                    isActive ? 'bg-[var(--accent)]/45 ring-2 ring-[var(--accent)]' : 'bg-[var(--accent)]/22'
-                  }`}
-                  style={{ height: `${revH}%` }}
-                >
+                {revH > 0 ? (
                   <div
-                    className={`absolute bottom-0 left-0 right-0 rounded-t-sm ${isActive ? 'bg-emerald-500' : 'bg-emerald-500/75'}`}
-                    style={{ height: `${Math.min(100, Math.round((margH / Math.max(1, revH)) * 100))}%` }}
-                  />
-                </div>
+                    className={`w-full max-w-[26px] rounded-t-md relative overflow-hidden transition-all ${
+                      isActive
+                        ? 'bg-[var(--accent)]/45 ring-2 ring-[var(--accent)]'
+                        : pt.isFuture
+                          ? 'bg-[var(--accent)]/15'
+                          : 'bg-[var(--accent)]/28'
+                    }`}
+                    style={{ height: `${revH}%` }}
+                  >
+                    {margH > 0 && (
+                      <div
+                        className={`absolute bottom-0 left-0 right-0 rounded-t-sm ${
+                          isActive ? 'bg-emerald-500' : pt.isFuture ? 'bg-emerald-500/55' : 'bg-emerald-500/80'
+                        }`}
+                        style={{ height: `${Math.min(100, Math.round((margH / Math.max(1, revH)) * 100))}%` }}
+                      />
+                    )}
+                  </div>
+                ) : (
+                  <div className="w-full max-w-[26px] h-[2px] rounded bg-[var(--border)]" />
+                )}
               </div>
               <span className={`text-[10px] tabular-nums ${isActive ? 'font-bold text-[var(--accent)]' : 'text-[var(--text-secondary)]'}`}>
                 {pt.label.slice(0, 3)}
@@ -305,6 +329,22 @@ export function ReportsView({
     const t = setTimeout(() => setToast(null), 2400);
     return () => clearTimeout(t);
   }, [toast]);
+
+  const periodTabs = useMemo(() => {
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const jst = new Date(Date.now() + 9 * 3600_000);
+    const y = jst.getUTCFullYear();
+    const m = jst.getUTCMonth();
+    const lastLabel = months[new Date(Date.UTC(y, m - 1, 1)).getUTCMonth()];
+    const thisLabel = months[m];
+    const nextLabel = months[new Date(Date.UTC(y, m + 1, 1)).getUTCMonth()];
+    return [
+      ['last_month', lastLabel],
+      ['this_month', thisLabel],
+      ['next_month', nextLabel],
+      ['future', 'Future'],
+    ] as ReadonlyArray<readonly [ReportPeriodKey, string]>;
+  }, []);
 
   const loadFinancial = useCallback(async () => {
     const res = await fetch(`/api/reports?view=financial&period=${period}`);
@@ -668,15 +708,8 @@ export function ReportsView({
           <div className="flex items-center gap-1.5">
             {subTab === 'financial' && (
               <>
-                <div className="hidden sm:inline-flex p-0.5 rounded-lg bg-[var(--surface-2)] border border-[var(--border)]">
-                  {(
-                    [
-                      ['last_month', 'Last'],
-                      ['this_month', 'Now'],
-                      ['future', 'Next'],
-                      ['rolling_12m', '12M'],
-                    ] as const
-                  ).map(([k, label]) => (
+                <div className="inline-flex p-0.5 rounded-lg bg-[var(--surface-2)] border border-[var(--border)]">
+                  {periodTabs.map(([k, label]) => (
                     <button
                       key={k}
                       type="button"
@@ -722,19 +755,21 @@ export function ReportsView({
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 shrink-0">
                   {(
                     [
-                      ['Revenue', fmtCompactYen(financial.kpis.grossRevenue), `${financial.kpis.bookings} stays`, 'green'],
-                      ['Margin', fmtCompactYen(financial.kpis.grossMargin), `${financial.kpis.grossMarginPct}%`, financial.kpis.grossMarginPct >= 45 ? 'green' : 'amber'],
-                      ['Occupancy', `${financial.kpis.occPct}%`, `${financial.kpis.occupiedNights}n`, financial.kpis.occPct >= 55 ? 'green' : 'amber'],
-                      ['Net Profit', fmtCompactYen(financial.kpis.netProfit), fmtCompactYen(financial.kpis.revpar), financial.kpis.netProfit >= 0 ? 'green' : 'red'],
-                    ] as Array<[string, string, string, DotColor]>
-                  ).map(([lbl, big, sub, dot]) => (
-                    <div key={lbl} className="rounded-3xl bg-[var(--surface)] border border-[var(--border)] p-4 flex flex-col justify-between gap-2">
+                      ['Revenue', fmtCompactYen(financial.kpis.grossRevenue), `${financial.kpis.bookings} stays`, 'green', `Gross Revenue: ${fmtYen(financial.kpis.grossRevenue)}`],
+                      ['Gross Margin', fmtCompactYen(financial.kpis.grossMargin), `${financial.kpis.grossMarginPct}%`, financial.kpis.grossMarginPct >= 45 ? 'green' : 'amber', `Gross Margin: ${fmtYen(financial.kpis.grossMargin)} (${financial.kpis.grossMarginPct}%)`],
+                      period === 'future'
+                        ? ['Booked', `${financial.kpis.occupiedNights}n`, `${financial.kpis.bookings} stays`, 'green', `${financial.kpis.occupiedNights} booked nights across ${financial.kpis.bookings} stays from tomorrow`]
+                        : ['Occupancy', `${financial.kpis.occPct}%`, `${financial.kpis.occupiedNights}n`, financial.kpis.occPct >= 55 ? 'green' : 'amber', `${financial.kpis.occupiedNights} / ${financial.kpis.availableNights} nights`],
+                      ['Net Profit', fmtCompactYen(financial.kpis.netProfit), `RevPAR ${fmtCompactYen(financial.kpis.revpar)}`, financial.kpis.netProfit >= 0 ? 'green' : 'red', `Net Profit: ${fmtYen(financial.kpis.netProfit)} · Fixed Costs: ${fmtYen(financial.kpis.fixedCost)} · ADR: ${fmtYen(financial.kpis.adr)} · RevPAR: ${fmtYen(financial.kpis.revpar)}`],
+                    ] as Array<[string, string, string, DotColor, string]>
+                  ).map(([lbl, big, sub, dot, tip]) => (
+                    <div key={lbl} title={tip} className="rounded-3xl bg-[var(--surface)] border border-[var(--border)] p-4 flex flex-col justify-between gap-2">
                       <div className="flex items-center justify-between">
                         <span className="text-[12px] font-semibold text-[var(--text-secondary)]">{lbl}</span>
                         <Dot color={dot} />
                       </div>
                       <div className="text-[22px] font-bold tracking-tight tabular-nums leading-none">{big}</div>
-                      <div className="text-[11.5px] text-[var(--text-secondary)] tabular-nums">{sub}</div>
+                      <div className="text-[11.5px] text-[var(--text-secondary)] tabular-nums truncate">{sub}</div>
                     </div>
                   ))}
                 </div>
@@ -766,8 +801,8 @@ export function ReportsView({
                       </button>
                     ))}
                   </div>
-                  <span className="text-[12px] font-semibold text-[var(--text-secondary)] tabular-nums">
-                    {financial.range.label.split(' ')[0]}
+                  <span className="text-[12px] font-semibold text-[var(--text-secondary)] tabular-nums" title={financial.range.label}>
+                    {financial.range.shortLabel || financial.range.label}
                   </span>
                 </div>
 
@@ -781,6 +816,7 @@ export function ReportsView({
                           key={u.propertyId}
                           type="button"
                           onClick={() => setSelectedUnitSheet(u)}
+                          title={`${u.unit} · Gross Margin ${fmtYen(u.grossMargin)} · Revenue ${fmtYen(u.grossRevenue)} · Occ ${u.occPct}%`}
                           className="w-full px-4 py-3 text-left hover:bg-[var(--surface-hover)]/45 cursor-pointer space-y-1.5"
                         >
                           <div className="flex items-center justify-between gap-2">
