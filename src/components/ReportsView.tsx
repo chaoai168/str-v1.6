@@ -346,6 +346,29 @@ export function ReportsView({
     ] as ReadonlyArray<readonly [ReportPeriodKey, string]>;
   }, []);
 
+  const taxMonthOptions = useMemo(() => {
+    const shortMonths = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const fullMonths = [
+      'January', 'February', 'March', 'April', 'May', 'June',
+      'July', 'August', 'September', 'October', 'November', 'December',
+    ];
+    const jst = new Date(Date.now() + 9 * 3600_000);
+    const baseY = jst.getUTCFullYear();
+    const baseM = jst.getUTCMonth();
+    const opts: Array<{ value: string; label: string; fullLabel: string }> = [];
+    for (let offset = -24; offset <= 12; offset++) {
+      const d = new Date(Date.UTC(baseY, baseM + offset, 1));
+      const y = d.getUTCFullYear();
+      const m = d.getUTCMonth();
+      const value = `${y}-${String(m + 1).padStart(2, '0')}`;
+      opts.push({ value, label: `${shortMonths[m]} ${y}`, fullLabel: `${fullMonths[m]} ${y}` });
+    }
+    if (!opts.some((o) => o.value === taxMonth)) {
+      opts.push({ value: taxMonth, label: taxMonth, fullLabel: taxMonth });
+    }
+    return opts;
+  }, [taxMonth]);
+
   const loadFinancial = useCallback(async () => {
     const res = await fetch(`/api/reports?view=financial&period=${period}`);
     if (res.ok) setFinancial(await res.json());
@@ -743,12 +766,19 @@ export function ReportsView({
 
             {subTab === 'tax' && (
               <>
-                <input
-                  type="month"
+                <select
+                  aria-label="Tax month"
+                  title={taxMonthOptions.find((o) => o.value === taxMonth)?.fullLabel ?? taxMonth}
                   value={taxMonth}
                   onChange={(e) => setTaxMonth(e.target.value)}
-                  className="apple-input !min-h-[28px] h-7 sm:h-8 px-1.5 sm:px-2 text-[11.5px] sm:text-[12px] w-[124px] sm:w-auto"
-                />
+                  className="apple-input !min-h-[28px] h-7 sm:h-8 !text-[12px] leading-none py-0 px-2.5 w-auto whitespace-nowrap cursor-pointer"
+                >
+                  {taxMonthOptions.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
                 <button type="button" onClick={exportTaxCsv} aria-label="Export CSV" className="apple-btn apple-btn-primary !min-h-[28px] h-7 w-7 sm:h-8 sm:w-8 !px-0 shrink-0">
                   <Download className="w-3.5 h-3.5" />
                 </button>
