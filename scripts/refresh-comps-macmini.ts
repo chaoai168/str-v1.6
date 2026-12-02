@@ -551,12 +551,23 @@ async function main() {
   }
 
   const state = loadCheckpoint(reset || Boolean(onlyArg));
-  const browser = await playwrightMod.chromium.launch({ headless: !visible });
+  const launchOpts: Record<string, unknown> = {
+    headless: !visible,
+    args: ['--disable-blink-features=AutomationControlled'],
+  };
+  if (!visible) {
+    // Use Chromium's full new headless engine so Airbnb lazy-loads calendar GraphQL identically to --visible
+    launchOpts.channel = 'chromium';
+  }
+  const browser = await playwrightMod.chromium.launch(launchOpts);
   const context = await browser.newContext({
     locale: 'en-US',
     viewport: { width: 1280, height: 860 },
     userAgent:
       'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+  });
+  await context.addInitScript(() => {
+    Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
   });
   await context.addCookies([
     { name: 'currency', value: 'JPY', domain: '.airbnb.com', path: '/' },

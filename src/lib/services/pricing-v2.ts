@@ -443,9 +443,11 @@ export function getPricingWorkspaceV2(
     let cleaningFee: number | null = fb?.cf ?? null;
     let oldestAgeHours: number | null = null;
 
+    // Per-competitor freshness = most recent refresh timestamp across its calendar/quotes.
+    // Group top-bar freshness (groupOldestCompHours below) = oldest competitor in the group.
     const considerTs = (ts: string | null | undefined) => {
       const h = hoursSince(ts, nowMs);
-      if (h !== null && (oldestAgeHours === null || h > oldestAgeHours)) {
+      if (h !== null && (oldestAgeHours === null || h < oldestAgeHours)) {
         oldestAgeHours = h;
       }
     };
@@ -468,8 +470,8 @@ export function getPricingWorkspaceV2(
       dailyPrices.push(isBooked ? null : (q?.rate ?? null));
     }
 
-    if (oldestAgeHours === null && fb?.oldest_q) {
-      considerTs(fb.oldest_q);
+    if (oldestAgeHours === null && fb?.latest_q) {
+      considerTs(fb.latest_q);
     }
 
     if (oldestAgeHours !== null) {
