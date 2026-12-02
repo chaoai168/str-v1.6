@@ -79,6 +79,9 @@ export interface CompRefreshStatusV2 {
   completedCount: number;
   totalCount: number;
   currentComp: string | null;
+  lastFinishedComp: string | null;
+  lastFinishedNote: string | null;
+  nextComp: string | null;
   pausedItems: string[];
 }
 
@@ -532,17 +535,38 @@ export function readCompRefreshStatus(db: DatabaseSync): CompRefreshStatusV2 {
     completedCount: 0,
     totalCount: 0,
     currentComp: null,
+    lastFinishedComp: null,
+    lastFinishedNote: null,
+    nextComp: null,
     pausedItems: [],
   };
   try {
     const row = db
       .prepare(`SELECT value_json FROM settings WHERE key = 'comp_refresh_status'`)
       .get() as { value_json: string } | undefined;
-    if (!row?.value_json) return fallback;
-    const parsed = JSON.parse(row.value_json) as Partial<CompRefreshStatusV2>;
+    const parsed = row?.value_json ? (JSON.parse(row.value_json) as Partial<CompRefreshStatusV2>) : {};
+    let lastFinishedComp = parsed.lastFinishedComp ?? null;
+    if (!lastFinishedComp) {
+      const recent = db
+        .prepare(
+          `SELECT p.code AS property_code, c.slot, c.name, MAX(a.checked_at) AS ts
+           FROM comp_availability a
+           JOIN competitors c ON c.property_id = a.property_id AND c.slot = a.slot
+           JOIN properties p ON p.id = a.property_id
+           GROUP BY a.property_id, a.slot
+           ORDER BY ts DESC
+           LIMIT 1`
+        )
+        .get() as { property_code: string; slot: number; name: string } | undefined;
+      if (recent) {
+        const meta = parseCompetitorMeta(recent.name);
+        lastFinishedComp = `${recent.property_code}#${recent.slot} · ${meta.shortName}`;
+      }
+    }
     return {
       ...fallback,
       ...parsed,
+      lastFinishedComp,
       pausedItems: Array.isArray(parsed.pausedItems) ? parsed.pausedItems : [],
     };
   } catch {

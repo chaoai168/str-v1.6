@@ -220,6 +220,9 @@ function reportProgress(
     completedCount: number;
     totalCount: number;
     currentComp: string | null;
+    lastFinishedComp: string | null;
+    lastFinishedNote: string | null;
+    nextComp: string | null;
     pausedItems: string[];
   }
 ) {
@@ -577,12 +580,20 @@ async function main() {
   let completed = 0;
   let paused = 0;
   const pausedItems: string[] = [];
+  let lastFinishedComp: string | null = null;
+  let lastFinishedNote: string | null = null;
+  const formatCompLabel = (target: CompTarget) =>
+    `${target.propertyCode}#${target.slot} · ${target.name.replace(/\s*\[.*\]\s*$/, '').trim()}`;
 
   try {
-    for (const t of targets) {
+    for (let idx = 0; idx < targets.length; idx++) {
+      const t = targets[idx];
       const key = `${t.propertyCode}#${t.slot}`;
+      const label = formatCompLabel(t);
       if (!onlyArg && state.items[key]?.status === 'done') {
         skipped++;
+        lastFinishedComp = label;
+        lastFinishedNote = state.items[key]?.note ?? null;
         continue;
       }
 
@@ -593,13 +604,26 @@ async function main() {
         continue;
       }
 
+      let nextComp: string | null = null;
+      for (let j = idx + 1; j < targets.length; j++) {
+        const cand = targets[j];
+        const candKey = `${cand.propertyCode}#${cand.slot}`;
+        if (onlyArg || state.items[candKey]?.status !== 'done') {
+          nextComp = formatCompLabel(cand);
+          break;
+        }
+      }
+
       reportProgress(db, pushCloud, {
         state: 'running',
         source: 'mac_mini',
         cycleStartedAt: state.cycleStartedAt,
         completedCount: skipped + completed,
         totalCount: targets.length,
-        currentComp: `${t.propertyCode} · ${t.name}`,
+        currentComp: label,
+        lastFinishedComp,
+        lastFinishedNote,
+        nextComp,
         pausedItems,
       });
 
@@ -609,7 +633,7 @@ async function main() {
       const res = await scrapeAirbnbWithPlaywright(context, roomId, t.baseGuests, prevCfRow?.cf ?? null);
       if (res.status === 'captcha') {
         paused++;
-        pausedItems.push(`${t.propertyCode} · ${t.name}`);
+        pausedItems.push(label);
         state.items[key] = { status: 'paused_captcha', updatedAt: new Date().toISOString(), note: res.note };
         saveCheckpoint(state);
         console.warn(`[PAUSED CAPTCHA] ${key}: ${res.note}`);
@@ -636,9 +660,24 @@ async function main() {
       }
 
       completed++;
+      lastFinishedComp = label;
+      lastFinishedNote = res.note ?? null;
       state.items[key] = { status: 'done', updatedAt: new Date().toISOString(), note: res.note };
       saveCheckpoint(state);
       console.log(`[OK] ${key}: ${res.note}`);
+
+      reportProgress(db, pushCloud, {
+        state: nextComp ? 'running' : 'done',
+        source: 'mac_mini',
+        cycleStartedAt: state.cycleStartedAt,
+        completedCount: skipped + completed,
+        totalCount: targets.length,
+        currentComp: nextComp,
+        lastFinishedComp,
+        lastFinishedNote,
+        nextComp: null,
+        pausedItems,
+      });
 
       await new Promise((r) => setTimeout(r, 3500 + Math.floor(Math.random() * 2500)));
     }
@@ -655,6 +694,9 @@ async function main() {
     completedCount: doneTotal,
     totalCount: targets.length,
     currentComp: null,
+    lastFinishedComp,
+    lastFinishedNote,
+    nextComp: null,
     pausedItems,
   });
 

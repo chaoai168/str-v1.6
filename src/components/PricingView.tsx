@@ -135,6 +135,29 @@ export function PricingView({
     void loadWorkspace(groupId);
   }, [groupId, sseTick, loadWorkspace]);
 
+  // Silently poll every 5s while Comp Refresh popover is open so live progress updates automatically
+  useEffect(() => {
+    if (!showCompPopover) return;
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const res = await fetch(`/api/pricing?mode=v2&group=${encodeURIComponent(groupId)}`, {
+          cache: 'no-store',
+        });
+        if (!res.ok || cancelled) return;
+        const json = (await res.json()) as PricingWorkspaceV2;
+        if (!cancelled) setData(json);
+      } catch {
+        // ignore transient poll errors
+      }
+    };
+    const timer = setInterval(() => void poll(), 5000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [showCompPopover, groupId]);
+
   // Compute Next Month & Month After jump buttons from tomorrowIso
   const monthJumps = useMemo(() => {
     if (!data?.tomorrowIso) return null;
@@ -516,17 +539,56 @@ export function PricingView({
                   </div>
                 )}
 
-                {data.compRefreshStatus.currentComp && (
-                  <div className="text-[11px] text-[var(--text-secondary)] truncate">
-                    Current: <span className="text-[var(--text)] font-medium">{data.compRefreshStatus.currentComp}</span>
+                <div className="space-y-1.5 text-[11px]">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[var(--text-secondary)] shrink-0">In progress</span>
+                    <span
+                      title={data.compRefreshStatus.currentComp || 'None'}
+                      className={`font-semibold truncate text-right ${
+                        data.compRefreshStatus.currentComp ? 'text-[#38bdf8]' : 'text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      {data.compRefreshStatus.currentComp || 'None'}
+                    </span>
                   </div>
-                )}
 
-                {data.compRefreshStatus.lastCompletedAt && (
-                  <div className="text-[11px] text-[var(--text-secondary)] tabular-nums">
-                    Last done: {new Date(data.compRefreshStatus.lastCompletedAt).toLocaleString()}
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[var(--text-secondary)] shrink-0">Just finished</span>
+                    <span
+                      title={
+                        data.compRefreshStatus.lastFinishedComp
+                          ? `${data.compRefreshStatus.lastFinishedComp}${
+                              data.compRefreshStatus.lastFinishedNote
+                                ? ` · ${data.compRefreshStatus.lastFinishedNote}`
+                                : ''
+                            }`
+                          : 'None yet'
+                      }
+                      className="text-[var(--text)] font-semibold truncate text-right"
+                    >
+                      {data.compRefreshStatus.lastFinishedComp || 'None yet'}
+                    </span>
                   </div>
-                )}
+
+                  {data.compRefreshStatus.nextComp && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[var(--text-secondary)] shrink-0">Next</span>
+                      <span
+                        title={data.compRefreshStatus.nextComp}
+                        className="text-[var(--text-secondary)] font-medium truncate text-right"
+                      >
+                        {data.compRefreshStatus.nextComp}
+                      </span>
+                    </div>
+                  )}
+
+                  {data.compRefreshStatus.updatedAt && (
+                    <div className="flex items-center justify-between gap-2 text-[var(--text-secondary)] tabular-nums">
+                      <span>Updated</span>
+                      <span>{new Date(data.compRefreshStatus.updatedAt).toLocaleTimeString()}</span>
+                    </div>
+                  )}
+                </div>
 
                 {data.compRefreshStatus.pausedItems.length > 0 && (
                   <div className="text-[11px] text-[#f59e0b] space-y-0.5">
