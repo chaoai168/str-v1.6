@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { recordAudit } from '../db';
 import type { UserSessionInfo } from '../types';
 import { assertPropertyAccess } from './auth';
-import { pushBeds24DailyPrices } from './beds24';
+import { fetchBeds24PricesForEdits, pushBeds24DailyPrices } from './beds24';
 import { emitAppEvent } from './events';
 import { refreshAllPipelineHealth } from './health';
 import { scheduleInstantMirrorUpdate } from './mirror';
@@ -25,8 +25,9 @@ export interface ReservationBarV2 {
   checkin: string;
   checkout: string;
   nights: number;
+  payout: number | null;
   subtotal: number | null;
-  nightlyRate: number | null; // subtotal / nights
+  nightlyRate: number | null; // payout / nights
   startIdx: number;           // relative to window start (can be negative if started before tomorrow)
   visibleStartIdx: number;
   visibleEndIdx: number;      // exclusive day index in window
@@ -193,7 +194,7 @@ export function getPricingWorkspaceV2(
   const resRows = db
     .prepare(
       `SELECT id, reservation_no, property_id, status, ota, checkin, checkout, nights,
-              guest_first, guest_last, adults, children, subtotal, received_at, cancelled_at, modified_at
+              guest_first, guest_last, adults, children, payout, subtotal, received_at, cancelled_at, modified_at
        FROM reservations
        WHERE property_id IN (${propPlaceholders})
          AND status IN ('confirmed', 'cancelled')
@@ -214,6 +215,7 @@ export function getPricingWorkspaceV2(
     guest_last: string;
     adults: number;
     children: number;
+    payout: number | null;
     subtotal: number | null;
     received_at: string | null;
     cancelled_at: string | null;
@@ -284,7 +286,7 @@ export function getPricingWorkspaceV2(
       }
 
       const nights = Math.max(1, r.nights || diffDaysIso(r.checkin, r.checkout));
-      const nightlyRate = r.subtotal != null && nights > 0 ? Math.round(r.subtotal / nights) : null;
+      const nightlyRate = r.payout != null && nights > 0 ? Math.round(r.payout / nights) : null;
       const booker = `${r.guest_first || ''} ${r.guest_last || ''}`.trim() || r.reservation_no;
 
       reservations.push({
@@ -296,6 +298,7 @@ export function getPricingWorkspaceV2(
         checkin: r.checkin,
         checkout: r.checkout,
         nights,
+        payout: r.payout != null ? Math.round(r.payout) : null,
         subtotal: r.subtotal != null ? Math.round(r.subtotal) : null,
         nightlyRate,
         startIdx: sIdx,
@@ -581,7 +584,7 @@ export async function pushCalendarEditsV2(
   db: DatabaseSync,
   user: UserSessionInfo,
   edits: Array<{ propertyId: number; date: string; priceJpy: number }>
-): Promise<{ updated: number; mode: 'live' | 'safe_preview' }> {
+): Promise<{ updated: number; b24RowsSynced: number; mode: 'live' | 'safe_preview' }> {
   if (!Array.isArray(edits) || edits.length === 0) {
     throw new Error('No price edits supplied');
   }
@@ -601,23 +604,35 @@ export async function pushCalendarEditsV2(
     }
   }
 
-  // When Live Price Write is enabled, push directly to Beds24 v2 API BEFORE committing local b24_price
+  // Closed-loop Beds24 upload:
+  // 1) Push edited rates to Beds24
+  // 2) Fetch live rates back from Beds24 (NEVER blindly copy Edit row into Beds24 row!)
+  // 3) Compare & update `b24_price` ONLY for cells where Beds24 differs from our stored `b24_price`
+  let fetchedB24 = new Map<string, number>();
   if (mode === 'live') {
     await pushBeds24DailyPrices(db, edits);
+    fetchedB24 = await fetchBeds24PricesForEdits(db, edits);
   }
+
+  let b24RowsSynced = 0;
 
   db.exec('BEGIN');
   try {
-    const upsertRate = db.prepare(
-      `INSERT INTO daily_rates (property_id, stay_date, final_price, b24_price, decision_status, decision_updated_at, decision_by, decision_note)
-       VALUES (?, ?, ?, ?, 'posted', ?, ?, ?)
+    const upsertFinalOnly = db.prepare(
+      `INSERT INTO daily_rates (property_id, stay_date, final_price, decision_status, decision_updated_at, decision_by, decision_note)
+       VALUES (?, ?, ?, 'posted', ?, ?, ?)
        ON CONFLICT(property_id, stay_date) DO UPDATE SET
          final_price = excluded.final_price,
-         b24_price = CASE WHEN ? = 'live' THEN excluded.final_price ELSE daily_rates.b24_price END,
          decision_status = 'posted',
          decision_updated_at = excluded.decision_updated_at,
          decision_by = excluded.decision_by,
          decision_note = excluded.decision_note`
+    );
+
+    const updateB24FromFetch = db.prepare(
+      `UPDATE daily_rates
+       SET b24_price = ?, b24_fetched_at = ?
+       WHERE property_id = ? AND stay_date = ?`
     );
 
     const logDecision = db.prepare(
@@ -630,17 +645,26 @@ export async function pushCalendarEditsV2(
     for (const item of edits) {
       const price = Math.round(Number(item.priceJpy));
       const prev = getPrev.get(item.propertyId, item.date) as { b24_price: number | null } | undefined;
-      upsertRate.run(
+      const prevB24 = prev?.b24_price ?? null;
+
+      upsertFinalOnly.run(
         item.propertyId,
         item.date,
         price,
-        price,
         now,
         user.email,
-        mode === 'live' ? 'Pushed from Price Calendar V2' : 'Saved in Safe Preview (Price Calendar V2)',
-        mode
+        mode === 'live' ? 'Pushed from Price Calendar V2 (verified via Beds24 fetch)' : 'Saved in Safe Preview (Price Calendar V2)'
       );
-      logDecision.run(item.propertyId, item.date, item.date, price, prev?.b24_price ?? null, mode, user.email);
+
+      if (mode === 'live') {
+        const verifiedB24 = fetchedB24.get(`${item.propertyId}|${item.date}`);
+        if (verifiedB24 !== undefined && verifiedB24 !== prevB24) {
+          updateB24FromFetch.run(verifiedB24, now, item.propertyId, item.date);
+          b24RowsSynced++;
+        }
+      }
+
+      logDecision.run(item.propertyId, item.date, item.date, price, prevB24, mode, user.email);
     }
     db.exec('COMMIT');
   } catch (err) {
@@ -648,12 +672,16 @@ export async function pushCalendarEditsV2(
     throw err;
   }
 
-  recordAudit(db, user.email, 'price_v2_push', 'daily_rates', String(edits.length), null, { mode, count: edits.length });
+  recordAudit(db, user.email, 'price_v2_push', 'daily_rates', String(edits.length), null, {
+    mode,
+    count: edits.length,
+    b24RowsSynced,
+  });
   refreshAllPipelineHealth(db);
   emitAppEvent({ type: 'pricing_updated', propertyId: edits[0]?.propertyId });
   scheduleInstantMirrorUpdate(db);
 
-  return { updated: edits.length, mode };
+  return { updated: edits.length, b24RowsSynced, mode };
 }
 
 /**

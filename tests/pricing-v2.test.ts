@@ -93,8 +93,8 @@ describe('Price Tab V2 — Price Engine V1.2 Calendar & Heatmap', () => {
     const day6 = ws0.dates[6];
     const day8 = ws0.dates[8];
     db.prepare(
-      `INSERT INTO reservations (beds24_ref, reservation_no, property_id, status, ota, checkin, checkout, nights, guest_first, adults, subtotal, received_at, modified_at)
-       VALUES ('B1', 'R1', 13, 'confirmed', 'ABB', ?, ?, 2, 'Tanaka', 8, 119000, ?, ?)`
+      `INSERT INTO reservations (beds24_ref, reservation_no, property_id, status, ota, checkin, checkout, nights, guest_first, adults, payout, subtotal, received_at, modified_at)
+       VALUES ('B1', 'R1', 13, 'confirmed', 'ABB', ?, ?, 2, 'Tanaka', 8, 99980, 119000, ?, ?)`
     ).run(day0, day2, nowIso, nowIso);
     db.prepare(
       `INSERT INTO reservations (beds24_ref, reservation_no, property_id, status, ota, checkin, checkout, nights, guest_first, adults, subtotal, received_at, cancelled_at, modified_at)
@@ -126,7 +126,8 @@ describe('Price Tab V2 — Price Engine V1.2 Calendar & Heatmap', () => {
     const ws1 = getPricingWorkspaceV2(db, OWNER_USER, 'tokinoma');
     assert.equal(ws1.units[0].abbCleanFee, 34320);
     assert.equal(ws1.units[0].reservations.length, 2); // B1 + B3 (cancelled B2 excluded)
-    assert.equal(ws1.units[0].reservations[0].nightlyRate, 59500);
+    assert.equal(ws1.units[0].reservations[0].nightlyRate, 49990); // payout / nights = 99980 / 2
+    assert.equal(ws1.units[0].b24Prices[0], null); // Edit row NEVER directly overwrites Beds24 row
     assert.equal(ws1.units[0].editPrices[0], 62000);
     assert.equal(ws1.competitors[0].oldestAgeHours, 0);
     assert.equal(ws1.competitors[0].dailyPrices[0], 64000);

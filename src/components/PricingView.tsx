@@ -362,13 +362,18 @@ export function PricingView({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'push_v2', edits: payloadEdits }),
       });
-      const json = (await res.json()) as { updated?: number; mode?: string; error?: string };
+      const json = (await res.json()) as {
+        updated?: number;
+        b24RowsSynced?: number;
+        mode?: string;
+        error?: string;
+      };
       if (!res.ok) throw new Error(json.error || 'Push failed');
       setEdits({});
       setDraftInputs({});
       showToast(
         json.mode === 'live'
-          ? `Pushed ${json.updated} rate(s) LIVE to Beds24`
+          ? `Pushed ${json.updated} rate(s) · verified ${json.b24RowsSynced ?? 0} Beds24 cell(s)`
           : `Saved ${json.updated} rate(s) in Safe Preview (enable Live Price Write in Settings to upload to Beds24)`,
         'ok'
       );
@@ -559,6 +564,25 @@ export function PricingView({
             {pushing ? 'Pushing…' : 'Push B24'}
           </button>
 
+          <span
+            title={
+              data.pricingWriteOn
+                ? 'Live Beds24 rate upload is enabled'
+                : 'Safe Preview: edits save locally without pushing to Beds24 (enable in Settings)'
+            }
+            className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full text-[11px] font-semibold shrink-0 ${
+              data.pricingWriteOn
+                ? 'bg-[#22c55e]/15 text-[#22c55e]'
+                : 'bg-amber-500/15 text-amber-500'
+            }`}
+          >
+            <span
+              className="w-1.5 h-1.5 rounded-full shrink-0"
+              style={{ backgroundColor: data.pricingWriteOn ? '#22c55e' : '#f59e0b' }}
+            />
+            {data.pricingWriteOn ? 'Live' : 'Safe Preview'}
+          </span>
+
           {pendingCount > 0 && (
             <>
               <span className="text-xs font-semibold tabular-nums px-2 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent)] shrink-0">
@@ -577,15 +601,6 @@ export function PricingView({
             </>
           )}
         </div>
-
-        {!data.pricingWriteOn && (
-          <span
-            title="Live Beds24 rate upload is off; edits save in Safe Preview"
-            className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-500 shrink-0"
-          >
-            Safe Preview
-          </span>
-        )}
       </div>
 
       {/* SECTION 2: AIRBNB-STYLE CALENDAR */}
@@ -1234,8 +1249,8 @@ export function PricingView({
               </span>
             </div>
             <div className="flex justify-between gap-3">
-              <span>Subtotal</span>
-              <span className="text-[var(--text)] font-medium">{fmtNum(hoveredRes.res.subtotal)}</span>
+              <span>Payout</span>
+              <span className="text-[var(--text)] font-medium">{fmtNum(hoveredRes.res.payout)}</span>
             </div>
           </div>
         </div>

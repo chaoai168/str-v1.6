@@ -855,6 +855,62 @@ export async function pushBeds24DailyPrices(
 }
 
 /**
+ * Fetches live room prices from Beds24 for a targeted list of (propertyId, date) cells.
+ * Used after `pushBeds24DailyPrices` to verify actual Beds24 prices before updating the Beds24 row.
+ */
+export async function fetchBeds24PricesForEdits(
+  db: DatabaseSync,
+  edits: Array<{ propertyId: number; date: string }>
+): Promise<Map<string, number>> {
+  const result = new Map<string, number>();
+  if (!isBeds24Configured() || edits.length === 0) return result;
+
+  const byProp = new Map<number, { minDate: string; maxDate: string }>();
+  for (const e of edits) {
+    const cur = byProp.get(e.propertyId);
+    if (!cur) {
+      byProp.set(e.propertyId, { minDate: e.date, maxDate: e.date });
+    } else {
+      if (e.date < cur.minDate) cur.minDate = e.date;
+      if (e.date > cur.maxDate) cur.maxDate = e.date;
+    }
+  }
+
+  const getRoom = db.prepare(`SELECT beds24_room_id FROM properties WHERE id = ?`);
+
+  for (const [propertyId, range] of byProp.entries()) {
+    const row = getRoom.get(propertyId) as { beds24_room_id: string | null } | undefined;
+    const roomId = row?.beds24_room_id?.trim();
+    if (!roomId) continue;
+
+    const url = `${BEDS24_BASE_URL}/inventory/rooms/calendar?roomId=${encodeURIComponent(roomId)}&startDate=${range.minDate}&endDate=${range.maxDate}&includePrices=true`;
+    const rows = await beds24GetAllPages(url, 3);
+    for (const item of rows) {
+      const cal = Array.isArray(item.calendar) ? (item.calendar as Array<Record<string, unknown>>) : [];
+      for (const seg of cal) {
+        const from = String(seg.from || '').slice(0, 10);
+        const to = String(seg.to || from).slice(0, 10);
+        const priceRaw = seg.price1 ?? seg.price;
+        const price = priceRaw !== null && priceRaw !== undefined && priceRaw !== '' ? Math.round(Number(priceRaw)) : null;
+        if (!from || price === null || !Number.isFinite(price) || price <= 0) continue;
+
+        const startMs = Date.parse(`${from}T00:00:00Z`);
+        const endMs = Date.parse(`${to}T00:00:00Z`);
+        if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) continue;
+
+        for (let ms = startMs; ms <= endMs; ms += 86_400_000) {
+          const iso = new Date(ms).toISOString().slice(0, 10);
+          if (iso < range.minDate || iso > range.maxDate) continue;
+          result.set(`${propertyId}|${iso}`, price);
+        }
+      }
+    }
+  }
+
+  return result;
+}
+
+/**
  * Lightweight message-only read-only poll for fast background polling (default every 3 min).
  */
 export async function syncMessagesOnly(db: DatabaseSync): Promise<{ messagesChecked: number; inserted: number }> {
