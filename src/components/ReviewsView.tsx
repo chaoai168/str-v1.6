@@ -121,6 +121,7 @@ export function ReviewsView({
   const [selectedReview, setSelectedReview] = useState<ReviewItem | null>(null);
   const [replyDrafts, setReplyDrafts] = useState<Record<number, string>>({});
   const [busy, setBusy] = useState(false);
+  const [analyzing, setAnalyzing] = useState<'single' | 'batch' | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   const flash = useCallback((msg: string) => {
@@ -287,6 +288,35 @@ export function ReviewsView({
       }
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function runAiAnalysis(mode: 'single' | 'batch') {
+    if (!activeGroup || analyzing) return;
+    setAnalyzing(mode);
+    try {
+      const res = await fetch('/api/reports', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(
+          mode === 'batch'
+            ? { action: 'batch_analyze' }
+            : { action: 'analyze_group', groupId: activeGroup.groupId }
+        ),
+      });
+      if (res.ok) {
+        await loadReviews();
+        flash(
+          mode === 'batch'
+            ? 'Batch AI Analysis completed for all properties'
+            : `AI Analysis updated for ${activeGroup.label}`
+        );
+      } else {
+        const err = (await res.json().catch(() => ({}))) as { error?: string };
+        flash(err.error || 'AI Analysis failed');
+      }
+    } finally {
+      setAnalyzing(null);
     }
   }
 
@@ -498,15 +528,27 @@ export function ReviewsView({
         <div className="flex flex-col items-start gap-6 pb-8">
           {/* 1. SCORE BOARD (JUST-FIT COLUMN WIDTH FROM THE LEFT) */}
           <section className="max-w-full">
-            <h2 className="text-[16px] font-bold mb-2.5">Score board</h2>
+            <div className="flex items-center justify-between gap-4 mb-2">
+              <h2 className="text-[16px] font-bold">Score board</h2>
+              <button
+                type="button"
+                disabled={Boolean(analyzing)}
+                onClick={() => void runAiAnalysis('batch')}
+                className="apple-btn !min-h-[28px] h-7 px-2.5 text-[11.5px]"
+                title="Run AI Analysis across all 7 properties to summarize Positives, Negatives, and AI Recommendations"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>{analyzing === 'batch' ? 'Analyzing all...' : 'Batch AI Analyze'}</span>
+              </button>
+            </div>
             <div className="overflow-x-auto">
               <table className="w-auto border-collapse text-left">
                 <thead>
                   <tr className="border-b border-[var(--border)] text-[11.5px] text-[var(--text-secondary)]">
-                    <th className="py-2 pr-6 font-medium whitespace-nowrap">Property</th>
-                    <th className="py-2 px-5 font-medium whitespace-nowrap text-right">Airbnb / 5</th>
-                    <th className="py-2 px-5 font-medium whitespace-nowrap text-right">Booking.com / 10</th>
-                    <th className="py-2 pl-5 pr-2 font-medium whitespace-nowrap text-right">Low scores</th>
+                    <th className="py-1.5 pl-1 pr-3 font-medium whitespace-nowrap">Property</th>
+                    <th className="py-1.5 px-3 font-medium whitespace-nowrap text-right">Airbnb / 5</th>
+                    <th className="py-1.5 px-3 font-medium whitespace-nowrap text-right">Booking.com / 10</th>
+                    <th className="py-1.5 pl-3 pr-1 font-medium whitespace-nowrap text-right">Low scores</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--border)]">
@@ -522,12 +564,12 @@ export function ReviewsView({
                             : 'hover:bg-[var(--surface-hover)]/45'
                         }`}
                       >
-                        <td className="py-2.5 pl-2 pr-6 whitespace-nowrap">
+                        <td className="py-2 pl-1 pr-3 whitespace-nowrap">
                           <span className="text-[14px] font-semibold text-teal-400" title={g.label}>
                             {g.label}
                           </span>
                         </td>
-                        <td className="py-2.5 px-5 whitespace-nowrap text-right tabular-nums">
+                        <td className="py-2 px-3 whitespace-nowrap text-right tabular-nums">
                           {g.abbScore !== null ? (
                             <div className="leading-tight">
                               <div className="text-[14px] font-bold">{g.abbScore.toFixed(2)}</div>
@@ -537,7 +579,7 @@ export function ReviewsView({
                             <span className="text-[var(--text-secondary)]">—</span>
                           )}
                         </td>
-                        <td className="py-2.5 px-5 whitespace-nowrap text-right tabular-nums">
+                        <td className="py-2 px-3 whitespace-nowrap text-right tabular-nums">
                           {g.bkgByUnit && g.bkgByUnit.some((u) => u.count > 0) ? (
                             <div className="space-y-1 leading-tight">
                               {g.bkgByUnit.map((u) => (
@@ -558,7 +600,7 @@ export function ReviewsView({
                             <span className="text-[var(--text-secondary)]">—</span>
                           )}
                         </td>
-                        <td className="py-2.5 pl-5 pr-2 whitespace-nowrap text-right tabular-nums">
+                        <td className="py-2 pl-3 pr-1 whitespace-nowrap text-right tabular-nums">
                           {g.lowScores > 0 ? (
                             <span className="text-[14px] font-bold text-[#ef4444]">{g.lowScores}</span>
                           ) : (
@@ -576,8 +618,8 @@ export function ReviewsView({
             </p>
           </section>
 
-          {/* 2. DETAIL CARD (CATEGORY AVERAGES FOR SELECTED PROPERTY) */}
-          <section className="w-full max-w-[540px] rounded-xl bg-[var(--surface)] border border-[var(--border)] p-4 space-y-3">
+          {/* 2. DETAIL CARD (JUST-FIT COLUMN WIDTHS — ZERO WASTED SPACE) */}
+          <section className="w-fit max-w-full rounded-xl bg-[var(--surface)] border border-[var(--border)] p-4 space-y-3">
             <div>
               <h3 className="text-[16px] font-bold">{activeGroup.label}</h3>
               <p className="text-[12px] text-[var(--text-secondary)]">
@@ -585,35 +627,37 @@ export function ReviewsView({
               </p>
             </div>
 
-            <table className="w-full border-collapse text-[13.5px]">
-              <thead>
-                <tr className="border-b border-[var(--border)] text-[11.5px] text-[var(--text-secondary)]">
-                  <th className="py-1.5 text-left font-medium">Airbnb category</th>
-                  <th className="py-1.5 pr-4 text-right font-medium">/ 5</th>
-                  <th className="py-1.5 pl-4 text-right font-medium">Booking.com category</th>
-                  <th className="py-1.5 pl-3 text-right font-medium">/ 10</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--border)]/70 tabular-nums">
-                {(
-                  [
-                    ['Cleanliness', activeGroup.abbCategories.cleanliness, 'Cleanliness', activeGroup.bkgCategories.cleanliness],
-                    ['Location', activeGroup.abbCategories.location, 'Location', activeGroup.bkgCategories.location],
-                    ['Value', activeGroup.abbCategories.value, 'Value', activeGroup.bkgCategories.value],
-                    ['Accuracy', activeGroup.abbCategories.accuracy, 'Comfort', activeGroup.bkgCategories.comfort],
-                    ['Check-in', activeGroup.abbCategories.checkin, 'Facilities', activeGroup.bkgCategories.facilities],
-                    ['Communication', activeGroup.abbCategories.communication, 'Staff', activeGroup.bkgCategories.staff],
-                  ] as const
-                ).map(([abbLabel, abbVal, bkgLabel, bkgVal]) => (
-                  <tr key={abbLabel}>
-                    <td className="py-2 text-left">{abbLabel}</td>
-                    <td className="py-2 pr-4 text-right font-semibold">{fmtCat(abbVal)}</td>
-                    <td className="py-2 pl-4 text-right">{bkgLabel}</td>
-                    <td className="py-2 pl-3 text-right font-semibold">{fmtCat(bkgVal)}</td>
+            <div className="overflow-x-auto">
+              <table className="w-auto border-collapse text-[13.5px]">
+                <thead>
+                  <tr className="border-b border-[var(--border)] text-[11.5px] text-[var(--text-secondary)]">
+                    <th className="py-1.5 pr-4 text-left font-medium whitespace-nowrap">Airbnb category</th>
+                    <th className="py-1.5 pr-6 text-right font-medium whitespace-nowrap">/ 5</th>
+                    <th className="py-1.5 pr-4 text-left font-medium whitespace-nowrap">Booking.com category</th>
+                    <th className="py-1.5 text-right font-medium whitespace-nowrap">/ 10</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-[var(--border)]/70 tabular-nums">
+                  {(
+                    [
+                      ['Cleanliness', activeGroup.abbCategories.cleanliness, 'Cleanliness', activeGroup.bkgCategories.cleanliness],
+                      ['Location', activeGroup.abbCategories.location, 'Location', activeGroup.bkgCategories.location],
+                      ['Value', activeGroup.abbCategories.value, 'Value', activeGroup.bkgCategories.value],
+                      ['Accuracy', activeGroup.abbCategories.accuracy, 'Comfort', activeGroup.bkgCategories.comfort],
+                      ['Check-in', activeGroup.abbCategories.checkin, 'Facilities', activeGroup.bkgCategories.facilities],
+                      ['Communication', activeGroup.abbCategories.communication, 'Staff', activeGroup.bkgCategories.staff],
+                    ] as const
+                  ).map(([abbLabel, abbVal, bkgLabel, bkgVal]) => (
+                    <tr key={abbLabel}>
+                      <td className="py-1.5 pr-4 text-left whitespace-nowrap">{abbLabel}</td>
+                      <td className="py-1.5 pr-6 text-right font-semibold whitespace-nowrap">{fmtCat(abbVal)}</td>
+                      <td className="py-1.5 pr-4 text-left whitespace-nowrap">{bkgLabel}</td>
+                      <td className="py-1.5 text-right font-semibold whitespace-nowrap">{fmtCat(bkgVal)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
 
             <div className="text-[11.5px] text-[var(--text-secondary)] space-y-0.5 pt-0.5">
               <p>Category averages from downloaded reviews; missing scores omitted.</p>
@@ -623,7 +667,19 @@ export function ReviewsView({
 
           {/* 3. PROPERTY OVERVIEW (ACTIONED REVIEWS CARD REMOVED) */}
           <section className="w-full max-w-[540px] space-y-3">
-            <h3 className="text-[16px] font-bold">Property Overview · {activeGroup.label}</h3>
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-[16px] font-bold">Property Overview · {activeGroup.label}</h3>
+              <button
+                type="button"
+                disabled={Boolean(analyzing)}
+                onClick={() => void runAiAnalysis('single')}
+                className="apple-btn !min-h-[28px] h-7 px-2.5 text-[11.5px]"
+                title={`Summarize Positives, Negatives, and AI Recommendations from all ${activeGroup.label} reviews`}
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>{analyzing === 'single' ? 'Analyzing...' : 'AI Analyze'}</span>
+              </button>
+            </div>
 
             {renderPointCard({
               title: 'Positives',

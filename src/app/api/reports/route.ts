@@ -3,11 +3,15 @@ import { apiErrorResponse } from '@/lib/api-helpers';
 import { getDb } from '@/lib/db';
 import { requireRequestUser } from '@/lib/services/auth';
 import {
+  analyzePropertyGroupReviews,
+  batchAnalyzeAllReviewGroups,
   deleteReviewAction,
   generateReviewReplyDraft,
   getFinancialReport,
   getReviewsWorkspace,
   getTaxReport,
+  ingestDownloadedReviews,
+  type IncomingReviewRecord,
   markReviewReplied,
   type ReportPeriodKey,
   upsertReviewAction,
@@ -43,11 +47,20 @@ export async function POST(request: Request) {
     const user = await requireRequestUser();
     const db = getDb();
     const body = (await request.json()) as {
-      action?: 'draft_reply' | 'mark_replied' | 'save_action' | 'delete_action';
+      action?:
+        | 'draft_reply'
+        | 'mark_replied'
+        | 'save_action'
+        | 'delete_action'
+        | 'analyze_group'
+        | 'batch_analyze'
+        | 'ingest_reviews';
       reviewId?: number;
       replyText?: string;
       actionId?: number;
       propertyId?: number;
+      groupId?: string;
+      reviews?: IncomingReviewRecord[];
       category?: string;
       title?: string;
       detail?: string;
@@ -85,6 +98,21 @@ export async function POST(request: Request) {
     if (body.action === 'delete_action' && body.actionId) {
       deleteReviewAction(db, user, Number(body.actionId));
       return NextResponse.json({ ok: true });
+    }
+
+    if (body.action === 'analyze_group' && body.groupId) {
+      const result = await analyzePropertyGroupReviews(db, user, body.groupId);
+      return NextResponse.json({ ok: true, result });
+    }
+
+    if (body.action === 'batch_analyze') {
+      const results = await batchAnalyzeAllReviewGroups(db, user);
+      return NextResponse.json({ ok: true, results });
+    }
+
+    if (body.action === 'ingest_reviews' && Array.isArray(body.reviews)) {
+      const result = ingestDownloadedReviews(db, user, body.reviews);
+      return NextResponse.json({ ok: true, ...result });
     }
 
     return NextResponse.json({ error: 'Invalid reports POST action' }, { status: 400 });

@@ -718,6 +718,17 @@ export const MIGRATIONS: Migration[] = [
       WHERE status = 'cancelled' AND cancelled_at IS NULL;
     `,
   },
+  {
+    version: 12,
+    name: 'reviews_full_subscores',
+    sql: `
+      ALTER TABLE reviews ADD COLUMN checkin_score REAL;
+      ALTER TABLE reviews ADD COLUMN communication_score REAL;
+      ALTER TABLE reviews ADD COLUMN comfort_score REAL;
+      ALTER TABLE reviews ADD COLUMN facilities_score REAL;
+      ALTER TABLE reviews ADD COLUMN staff_score REAL;
+    `,
+  },
 ];
 
 export function runMigrations(db: DatabaseSync): void {

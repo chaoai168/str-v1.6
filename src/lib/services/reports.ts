@@ -2,10 +2,12 @@ import type { DatabaseSync } from 'node:sqlite';
 import { recordAudit } from '../db';
 import type { UserSessionInfo } from '../types';
 import { assertPropertyAccess } from './auth';
+import { runGeminiCli } from './ai';
 import { emitAppEvent } from './events';
 import { refreshAllPipelineHealth } from './health';
 import { createKbEntry } from './kb';
 import { scheduleInstantMirrorUpdate } from './mirror';
+import { readSettings } from './settings';
 
 export type ReportPeriodKey = 'last_month' | 'this_month' | 'next_month' | 'future' | 'rolling_12m' | 'custom';
 
@@ -756,16 +758,16 @@ export function getReviewsWorkspace(db: DatabaseSync, user: UserSessionInfo) {
         location: avg(abb, 'location'),
         value: avg(abb, 'value_score'),
         accuracy: avg(abb, 'accuracy'),
-        checkin: null as number | null,
-        communication: null as number | null,
+        checkin: avg(abb, 'checkin_score'),
+        communication: avg(abb, 'communication_score'),
       },
       bkgCategories: {
         cleanliness: avg(bkg, 'cleanliness'),
         location: avg(bkg, 'location'),
         value: avg(bkg, 'value_score'),
-        comfort: null as number | null,
-        facilities: null as number | null,
-        staff: null as number | null,
+        comfort: avg(bkg, 'comfort_score'),
+        facilities: avg(bkg, 'facilities_score'),
+        staff: avg(bkg, 'staff_score'),
       },
     };
   }).filter((x): x is NonNullable<typeof x> => Boolean(x));
@@ -955,4 +957,332 @@ export function deleteReviewAction(db: DatabaseSync, user: UserSessionInfo, acti
   db.prepare('DELETE FROM review_actions WHERE id = ?').run(actionId);
   emitAppEvent({ type: 'reviews_updated', propertyId: row.property_id });
   scheduleInstantMirrorUpdate(db);
+}
+
+interface ReviewAnalysisOutput {
+  positives: string[];
+  negatives: string[];
+  recommendations: string[];
+}
+
+function parseReviewAnalysisJson(raw: string): ReviewAnalysisOutput | null {
+  const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenced ? fenced[1].trim() : raw.trim();
+  const start = candidate.indexOf('{');
+  const end = candidate.lastIndexOf('}');
+  if (start < 0 || end <= start) return null;
+  try {
+    const parsed = JSON.parse(candidate.slice(start, end + 1)) as Partial<ReviewAnalysisOutput>;
+    const cleanArr = (arr: unknown, max: number) =>
+      Array.isArray(arr)
+        ? arr
+            .map((x) => String(x || '').replace(/^[•\-*]\s*/, '').trim())
+            .filter((x) => x.length >= 4)
+            .slice(0, max)
+        : [];
+    return {
+      positives: cleanArr(parsed.positives, 4),
+      negatives: cleanArr(parsed.negatives, 4),
+      recommendations: cleanArr(parsed.recommendations, 4),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function analyzePropertyGroupReviews(
+  db: DatabaseSync,
+  user: UserSessionInfo,
+  groupId: string
+): Promise<{
+  groupId: string;
+  label: string;
+  positives: number;
+  negatives: number;
+  recommendations: number;
+  model: string;
+  durationMs: number;
+}> {
+  const group = REVIEW_GROUPS.find((g) => g.id === groupId);
+  if (!group) throw new Error(`Unknown review property group: ${groupId}`);
+
+  const props = getScopedProperties(db, user).filter((p) => group.codes.includes(p.code));
+  if (!props.length) throw new Error(`No accessible properties for group: ${groupId}`);
+
+  const propIds = props.map((p) => p.id);
+  const ph = propIds.map(() => '?').join(',');
+  const revs = db
+    .prepare(
+      `SELECT ota, review_date, overall_score, score_scale, comments, positive_text, negative_text
+       FROM reviews
+       WHERE property_id IN (${ph})
+       ORDER BY review_date DESC
+       LIMIT 120`
+    )
+    .all(...propIds) as Array<{
+    ota: string;
+    review_date: string;
+    overall_score: number | null;
+    score_scale: number;
+    comments: string | null;
+    positive_text: string | null;
+    negative_text: string | null;
+  }>;
+
+  const textLines = revs
+    .map((r) => {
+      const parts = [
+        r.comments?.trim(),
+        r.positive_text?.trim() ? `+ ${r.positive_text.trim()}` : '',
+        r.negative_text?.trim() ? `- ${r.negative_text.trim()}` : '',
+      ].filter(Boolean);
+      if (!parts.length) return null;
+      return `[${r.ota} ${r.overall_score ?? '-'}/${r.score_scale} ${r.review_date}] ${parts.join(' | ')}`;
+    })
+    .filter((x): x is string => Boolean(x));
+
+  const settings = readSettings(db);
+  const model = settings.ai_model_fast || 'gemini-2.5-flash';
+
+  if (textLines.length === 0) {
+    return {
+      groupId: group.id,
+      label: group.label,
+      positives: 0,
+      negatives: 0,
+      recommendations: 0,
+      model,
+      durationMs: 0,
+    };
+  }
+
+  const prompt = [
+    `You are an executive short-term rental operations analyst for Hokkaido property "${group.label}".`,
+    `Analyze ALL ${textLines.length} written guest reviews below and return STRICT JSON ONLY (no markdown, no explanation) with this exact schema:`,
+    `{"positives":["..."],"negatives":["..."],"recommendations":["..."]}`,
+    `Rules:`,
+    `- positives: 3 to 4 crisp, factual 1-sentence points (max 14 words each) summarizing what guests consistently praised.`,
+    `- negatives: 2 to 4 crisp, factual 1-sentence points (max 14 words each) summarizing real guest complaints or friction (empty array if none).`,
+    `- recommendations: 2 to 4 concrete, actionable host fixes directly addressing the negatives (empty array if no negatives).`,
+    `- Plain English only. No fluff, no guest names, no speculation beyond the reviews.`,
+    ``,
+    `REVIEWS:`,
+    ...textLines.slice(0, 90),
+  ].join('\n');
+
+  const res = await runGeminiCli(prompt, { model, timeoutMs: 75_000 });
+  if (!res.ok) {
+    throw new Error(res.error || 'AI review analysis failed');
+  }
+  const parsed = parseReviewAnalysisJson(res.text);
+  if (!parsed) {
+    throw new Error('AI returned unreadable analysis JSON');
+  }
+
+  const primaryProp = props[0];
+  const today = new Date().toISOString().slice(0, 10);
+  const detailTag = `AI Analysis · ${today}`;
+  const assignee = primaryProp.region === 'Sapporo' ? 'Sapporo Manager' : 'Owner';
+
+  db.exec('BEGIN');
+  try {
+    // Replace only previous open AI-generated points for this property group; preserve manual & completed points
+    db.prepare(
+      `DELETE FROM review_actions
+       WHERE property_id IN (${ph})
+         AND status != 'done'
+         AND (detail LIKE 'AI Analysis%' OR detail LIKE 'Extracted from%')`
+    ).run(...propIds);
+
+    const ins = db.prepare(
+      `INSERT INTO review_actions (property_id, ota, category, title, detail, assignee, status, created_at, updated_at)
+       VALUES (?, 'ALL', ?, ?, ?, ?, 'open', datetime('now'), datetime('now'))`
+    );
+
+    for (const p of parsed.positives) {
+      ins.run(primaryProp.id, 'positive', p, detailTag, assignee);
+    }
+    for (const n of parsed.negatives) {
+      ins.run(primaryProp.id, 'negative', n, detailTag, assignee);
+    }
+    for (const rec of parsed.recommendations) {
+      ins.run(primaryProp.id, 'ai_rec', rec, detailTag, assignee);
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+
+  emitAppEvent({ type: 'reviews_updated', propertyId: primaryProp.id });
+  scheduleInstantMirrorUpdate(db);
+
+  return {
+    groupId: group.id,
+    label: group.label,
+    positives: parsed.positives.length,
+    negatives: parsed.negatives.length,
+    recommendations: parsed.recommendations.length,
+    model: res.model,
+    durationMs: res.durationMs,
+  };
+}
+
+export async function batchAnalyzeAllReviewGroups(db: DatabaseSync, user: UserSessionInfo) {
+  const props = getScopedProperties(db, user);
+  const propCodes = new Set(props.map((p) => p.code));
+  const results = [];
+  for (const g of REVIEW_GROUPS) {
+    if (!g.codes.some((c) => propCodes.has(c))) continue;
+    try {
+      const r = await analyzePropertyGroupReviews(db, user, g.id);
+      results.push({ ok: true, ...r });
+    } catch (err) {
+      results.push({
+        ok: false,
+        groupId: g.id,
+        label: g.label,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+  return results;
+}
+
+export interface IncomingReviewRecord {
+  propertyId: number;
+  ota: 'ABB' | 'BKG';
+  externalReviewId: string;
+  reservationNo?: string | null;
+  beds24Ref?: string | null;
+  reviewDate: string;
+  language?: string | null;
+  reviewerName?: string | null;
+  reviewerCountry?: string | null;
+  overallScore?: number | null;
+  scoreScale?: number;
+  comments?: string | null;
+  positiveText?: string | null;
+  negativeText?: string | null;
+  cleanliness?: number | null;
+  location?: number | null;
+  valueScore?: number | null;
+  accuracy?: number | null;
+  checkinScore?: number | null;
+  communicationScore?: number | null;
+  comfortScore?: number | null;
+  facilitiesScore?: number | null;
+  staffScore?: number | null;
+  hostReply?: string | null;
+  replyDate?: string | null;
+}
+
+/**
+ * Upserts newly downloaded reviews (including all 9 sub-scores) and automatically triggers
+ * background AI Analysis for every property group that received at least 1 new review.
+ */
+export function ingestDownloadedReviews(
+  db: DatabaseSync,
+  user: UserSessionInfo,
+  items: IncomingReviewRecord[]
+): { inserted: number; updated: number; autoTriggeredGroups: string[] } {
+  const affectedPropIds = new Set<number>();
+  let inserted = 0;
+  let updated = 0;
+
+  db.exec('BEGIN');
+  try {
+    const checkExists = db.prepare('SELECT id FROM reviews WHERE external_review_id = ?');
+    const upsert = db.prepare(
+      `INSERT INTO reviews (
+         property_id, ota, external_review_id, reservation_no, beds24_ref, review_date,
+         language, reviewer_name, reviewer_country, overall_score, score_scale,
+         comments, positive_text, negative_text, cleanliness, location, value_score, accuracy,
+         checkin_score, communication_score, comfort_score, facilities_score, staff_score,
+         host_reply, reply_date, reply_status, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+       ON CONFLICT(external_review_id) DO UPDATE SET
+         overall_score = COALESCE(excluded.overall_score, reviews.overall_score),
+         comments = COALESCE(excluded.comments, reviews.comments),
+         positive_text = COALESCE(excluded.positive_text, reviews.positive_text),
+         negative_text = COALESCE(excluded.negative_text, reviews.negative_text),
+         cleanliness = COALESCE(excluded.cleanliness, reviews.cleanliness),
+         location = COALESCE(excluded.location, reviews.location),
+         value_score = COALESCE(excluded.value_score, reviews.value_score),
+         accuracy = COALESCE(excluded.accuracy, reviews.accuracy),
+         checkin_score = COALESCE(excluded.checkin_score, reviews.checkin_score),
+         communication_score = COALESCE(excluded.communication_score, reviews.communication_score),
+         comfort_score = COALESCE(excluded.comfort_score, reviews.comfort_score),
+         facilities_score = COALESCE(excluded.facilities_score, reviews.facilities_score),
+         staff_score = COALESCE(excluded.staff_score, reviews.staff_score),
+         host_reply = COALESCE(NULLIF(reviews.host_reply, ''), excluded.host_reply),
+         reply_date = COALESCE(reviews.reply_date, excluded.reply_date),
+         reply_status = CASE WHEN reviews.reply_status = 'replied' THEN 'replied' ELSE excluded.reply_status END,
+         updated_at = datetime('now')`
+    );
+
+    for (const item of items) {
+      assertPropertyAccess(user, item.propertyId);
+      const existed = Boolean(checkExists.get(item.externalReviewId));
+      const hostReply = item.hostReply?.trim() || null;
+      const replyStatus = hostReply ? 'replied' : 'needs_reply';
+      upsert.run(
+        item.propertyId,
+        item.ota,
+        item.externalReviewId,
+        item.reservationNo ?? null,
+        item.beds24Ref ?? null,
+        item.reviewDate,
+        item.language ?? null,
+        item.reviewerName ?? null,
+        item.reviewerCountry ?? null,
+        item.overallScore ?? null,
+        item.scoreScale ?? (item.ota === 'BKG' ? 10 : 5),
+        item.comments ?? null,
+        item.positiveText ?? null,
+        item.negativeText ?? null,
+        item.cleanliness ?? null,
+        item.location ?? null,
+        item.valueScore ?? null,
+        item.accuracy ?? null,
+        item.checkinScore ?? null,
+        item.communicationScore ?? null,
+        item.comfortScore ?? null,
+        item.facilitiesScore ?? null,
+        item.staffScore ?? null,
+        hostReply,
+        item.replyDate ?? null,
+        replyStatus
+      );
+      if (existed) {
+        updated++;
+      } else {
+        inserted++;
+        affectedPropIds.add(item.propertyId);
+      }
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+
+  // Auto-trigger AI Analysis in background for every property group with newly downloaded reviews
+  const autoTriggeredGroups: string[] = [];
+  if (affectedPropIds.size > 0) {
+    const props = getScopedProperties(db, user).filter((p) => affectedPropIds.has(p.id));
+    const affectedCodes = new Set(props.map((p) => p.code));
+    for (const g of REVIEW_GROUPS) {
+      if (g.codes.some((c) => affectedCodes.has(c))) {
+        autoTriggeredGroups.push(g.id);
+        void analyzePropertyGroupReviews(db, user, g.id).catch(() => {
+          // non-fatal background auto-analysis
+        });
+      }
+    }
+    refreshAllPipelineHealth(db);
+    emitAppEvent({ type: 'reviews_updated' });
+  }
+
+  return { inserted, updated, autoTriggeredGroups };
 }

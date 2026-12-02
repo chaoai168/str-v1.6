@@ -292,11 +292,21 @@ if (fs.existsSync(rev1Path)) {
          property_id, ota, external_review_id, reservation_no, beds24_ref, review_date,
          language, reviewer_name, reviewer_country, overall_score, score_scale,
          comments, positive_text, negative_text, cleanliness, location, value_score, accuracy,
+         checkin_score, communication_score, comfort_score, facilities_score, staff_score,
          host_reply, reply_date, reply_status, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
        ON CONFLICT(external_review_id) DO UPDATE SET
          overall_score = excluded.overall_score,
          comments = excluded.comments,
+         cleanliness = COALESCE(excluded.cleanliness, reviews.cleanliness),
+         location = COALESCE(excluded.location, reviews.location),
+         value_score = COALESCE(excluded.value_score, reviews.value_score),
+         accuracy = COALESCE(excluded.accuracy, reviews.accuracy),
+         checkin_score = COALESCE(excluded.checkin_score, reviews.checkin_score),
+         communication_score = COALESCE(excluded.communication_score, reviews.communication_score),
+         comfort_score = COALESCE(excluded.comfort_score, reviews.comfort_score),
+         facilities_score = COALESCE(excluded.facilities_score, reviews.facilities_score),
+         staff_score = COALESCE(excluded.staff_score, reviews.staff_score),
          host_reply = COALESCE(NULLIF(reviews.host_reply, ''), excluded.host_reply),
          reply_status = CASE WHEN reviews.reply_status = 'replied' THEN 'replied' ELSE excluded.reply_status END`
     ).run(
@@ -318,6 +328,11 @@ if (fs.existsSync(rev1Path)) {
       num(r[idx('Location')]),
       num(r[idx('Value')]),
       num(r[idx('ABB Accuracy')]),
+      num(r[idx('ABB Check-in')] || r[idx('Check-in')]),
+      num(r[idx('ABB Communication')] || r[idx('Communication')]),
+      num(r[idx('BKG Comfort')] || r[idx('Comfort')]),
+      num(r[idx('BKG Facilities')] || r[idx('Facilities')]),
+      num(r[idx('BKG Staff')] || r[idx('Staff')]),
       hostReply || null,
       (r[idx('Reply Date (source)')] || '').slice(0, 10) || null,
       replyStatus
