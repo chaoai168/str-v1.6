@@ -298,10 +298,15 @@ async function scrapeAirbnbWithPlaywright(
     await page.waitForTimeout(4500);
 
     const html: string = await page.content();
-    if (html.length < 5000 || /captcha|arkose|verify you are human|pardon our interruption/i.test(html)) {
+    const visibleText: string = await page.evaluate(() => document.body?.innerText || '').catch(() => '');
+    const pageTitle: string = await page.title().catch(() => '');
+    const looksLikeBotWall =
+      html.length < 5000 ||
+      /verify you are human|pardon our interruption|access denied|robot or human/i.test(`${pageTitle}\n${visibleText}`);
+    if (looksLikeBotWall) {
       return {
         status: 'captcha',
-        note: `Bot/CAPTCHA wall detected (${html.length} bytes) — paused cleanly for resume`,
+        note: `Bot/CAPTCHA wall detected (${html.length} bytes, title="${pageTitle}") — paused cleanly for resume`,
         availability: [],
         quotes: [],
       };
