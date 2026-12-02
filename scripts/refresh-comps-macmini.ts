@@ -279,8 +279,8 @@ function extractPriceFromVisibleText(
     if (cf && cf >= 1000) cleaningFee = cf;
   }
 
-  // 2. Explicit breakdown: "¥68,000 x 2 nights" or "¥68,000 × 2泊" (already excludes cleaning fee!)
-  const breakdownMatch = text.match(/[¥￥]\s*([0-9,]+)\s*[x×]\s*(\d+)\s*(?:night|泊)/i);
+  // 2. Explicit breakdown: "¥68,000 x 2 nights" or "¥68,000\n× 2泊" (already excludes cleaning fee!)
+  const breakdownMatch = text.match(/(?:[¥￥]|JPY\s*)([0-9,]+)[\s\S]{0,12}[x×][\s\S]{0,8}(\d+)[\s\S]{0,8}(?:night|泊)/i);
   if (breakdownMatch) {
     const perNight = parseYenNumber(breakdownMatch[1]);
     if (perNight && perNight >= 2000) {
@@ -288,17 +288,8 @@ function extractPriceFromVisibleText(
     }
   }
 
-  // 3. Explicit per-night headline: "¥68,000 night" or "¥68,000 / night"
-  const perNightMatch = text.match(/[¥￥]\s*([0-9,]+)\s*(?:\/\s*)?(?:night|per\s+night|泊)\b/i);
-  if (perNightMatch) {
-    const perNight = parseYenNumber(perNightMatch[1]);
-    if (perNight && perNight >= 2000) {
-      return { baseNightly: perNight, cleaningFee };
-    }
-  }
-
-  // 4. All-in total: "¥161,300 for 2 nights" or "Total ... ¥161,300" -> strip cleaning fee and divide by nights!
-  const forNightsMatch = text.match(/[¥￥]\s*([0-9,]+)\s*(?:JPY\s*)?(?:for|total\s+for)\s*(\d+)\s*night/i);
+  // 3. All-in total: "¥161,300\nfor 2 nights" -> strip cleaning fee and divide by nights!
+  const forNightsMatch = text.match(/(?:[¥￥]|JPY\s*)([0-9,]+)[\s\S]{0,20}(?:for|total\s+for)\s*(\d+)\s*night/i);
   if (forNightsMatch) {
     const total = parseYenNumber(forNightsMatch[1]);
     const n = Math.max(1, parseInt(forNightsMatch[2], 10) || nights);
@@ -308,7 +299,16 @@ function extractPriceFromVisibleText(
     }
   }
 
-  const totalMatch = text.match(/\bTotal\b[^\n¥￥0-9]{0,30}[¥￥]\s*([0-9,]+)/i);
+  // 4. Explicit per-night headline: "¥68,000\nnight" or "¥68,000 / night"
+  const perNightMatch = text.match(/(?:[¥￥]|JPY\s*)([0-9,]+)[\s\S]{0,12}(?:\/\s*)?(?:night|per\s+night|泊)\b/i);
+  if (perNightMatch) {
+    const perNight = parseYenNumber(perNightMatch[1]);
+    if (perNight && perNight >= 2000) {
+      return { baseNightly: perNight, cleaningFee };
+    }
+  }
+
+  const totalMatch = text.match(/\bTotal\b[\s\S]{0,30}(?:[¥￥]|JPY\s*)([0-9,]+)/i);
   if (totalMatch) {
     const total = parseYenNumber(totalMatch[1]);
     if (total && total >= 2000) {
@@ -445,7 +445,16 @@ async function scrapeAirbnbWithPlaywright(
         const bodyText: string = await page.evaluate(() => document.body?.innerText || '').catch(() => '');
         const parsedDom = extractPriceFromVisibleText(bodyText, minN, cleaningFee);
         if (parsedDom.cleaningFee && !cleaningFee) cleaningFee = parsedDom.cleaningFee;
-        if (parsedDom.baseNightly) sampledBase = parsedDom.baseNightly;
+        if (parsedDom.baseNightly) {
+          sampledBase = parsedDom.baseNightly;
+        } else if (checkIn === sampleDates[0]) {
+          const priceLines = bodyText
+            .split('\n')
+            .filter((l) => /[¥￥$]|JPY|AUD|night|Total|Reserve/i.test(l))
+            .slice(0, 6)
+            .join(' | ');
+          console.log(`[PRICE DEBUG ${checkIn}] ${priceLines.slice(0, 200)}`);
+        }
       }
 
       if (sampledBase) {
@@ -549,6 +558,9 @@ async function main() {
     userAgent:
       'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
   });
+  await context.addCookies([
+    { name: 'currency', value: 'JPY', domain: '.airbnb.com', path: '/' },
+  ]);
 
   let skipped = 0;
   let completed = 0;
