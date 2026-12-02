@@ -3,6 +3,7 @@ import { apiErrorResponse } from '@/lib/api-helpers';
 import { getDb } from '@/lib/db';
 import { requireRequestUser } from '@/lib/services/auth';
 import {
+  deleteReviewAction,
   generateReviewReplyDraft,
   getFinancialReport,
   getReviewsWorkspace,
@@ -42,7 +43,7 @@ export async function POST(request: Request) {
     const user = await requireRequestUser();
     const db = getDb();
     const body = (await request.json()) as {
-      action?: 'draft_reply' | 'mark_replied' | 'save_action';
+      action?: 'draft_reply' | 'mark_replied' | 'save_action' | 'delete_action';
       reviewId?: number;
       replyText?: string;
       actionId?: number;
@@ -79,6 +80,11 @@ export async function POST(request: Request) {
         publishToKb: body.publishToKb,
       });
       return NextResponse.json({ ok: true, ...res });
+    }
+
+    if (body.action === 'delete_action' && body.actionId) {
+      deleteReviewAction(db, user, Number(body.actionId));
+      return NextResponse.json({ ok: true });
     }
 
     return NextResponse.json({ error: 'Invalid reports POST action' }, { status: 400 });

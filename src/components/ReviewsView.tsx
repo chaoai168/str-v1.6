@@ -1,13 +1,6 @@
 'use client';
 
-import {
-  ArrowLeft,
-  BookPlus,
-  ChevronRight,
-  Plus,
-  Sparkles,
-  X,
-} from 'lucide-react';
+import { Plus, Sparkles, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { UiLang, UserSessionInfo } from '@/lib/types';
 
@@ -18,40 +11,52 @@ interface ReviewItem {
   unit_code?: string;
   region: string;
   ota: string;
+  reservation_no?: string | null;
+  beds24_ref?: string | null;
   review_date: string;
+  stay_checkin?: string | null;
+  stay_checkout?: string | null;
   reviewer_name: string | null;
-  reviewer_country?: string | null;
   overall_score: number | null;
   score_scale: number;
   comments: string | null;
   positive_text: string | null;
   negative_text: string | null;
-  cleanliness?: number | null;
-  location?: number | null;
-  value_score?: number | null;
-  accuracy?: number | null;
   host_reply: string | null;
   draft_reply: string | null;
   reply_status: string;
   isRecent?: boolean;
 }
 
-interface ScorecardItem {
-  propertyId: number;
-  code?: string;
-  unit: string;
-  region: string;
+interface ScoreboardGroup {
+  groupId: string;
+  label: string;
+  primaryPropertyId: number;
+  propertyIds: number[];
   totalReviews: number;
   unreplied: number;
   abbScore: number | null;
   abbCount: number;
   bkgScore: number | null;
   bkgCount: number;
-  cleanliness: number | null;
-  location: number | null;
-  valueScore: number | null;
-  accuracy: number | null;
-  alert: boolean;
+  bkgByUnit: Array<{ unitLabel: string; score: number | null; count: number }> | null;
+  lowScores: number;
+  abbCategories: {
+    cleanliness: number | null;
+    location: number | null;
+    value: number | null;
+    accuracy: number | null;
+    checkin: number | null;
+    communication: number | null;
+  };
+  bkgCategories: {
+    cleanliness: number | null;
+    location: number | null;
+    value: number | null;
+    comfort: number | null;
+    facilities: number | null;
+    staff: number | null;
+  };
 }
 
 interface ReviewActionItem {
@@ -61,8 +66,6 @@ interface ReviewActionItem {
   category: string;
   title: string;
   detail: string | null;
-  assignee: string;
-  due_date: string | null;
   status: string;
   pushed_kb_id: number | null;
 }
@@ -70,27 +73,25 @@ interface ReviewActionItem {
 interface ReviewsResponse {
   summary: { total: number; unreplied: number; unrepliedRecent?: number; openActions: number };
   reviews: ReviewItem[];
-  scorecards: ScorecardItem[];
+  scoreboards: ScoreboardGroup[];
   actions: ReviewActionItem[];
 }
 
-type ReviewSubTab = 'scoreboard' | 'inbox' | 'actions';
-type PropertyReviewFilter = 'all' | 'ABB' | 'BKG' | 'unreplied';
+type PeriodFilter = 'all' | '30d' | '90d' | '12m';
+type PlatformFilter = 'both' | 'ABB' | 'BKG';
+type ShowFilter = 'all' | 'unreplied' | 'low' | 'comments';
 
-function Dot({ color }: { color: 'green' | 'amber' | 'red' }) {
-  const cls =
-    color === 'green'
-      ? 'bg-[var(--ok)]'
-      : color === 'amber'
-        ? 'bg-amber-400'
-        : 'bg-[var(--danger)]';
-  return <span className={`inline-block w-2 h-2 rounded-full shrink-0 ${cls}`} />;
+function fmtShortDate(iso?: string | null): string {
+  if (!iso || iso.length < 10) return '';
+  return iso.slice(2, 10); // YY-MM-DD matching STR V1.3.4
 }
 
-function scoreColor(score: number | null, scale: number): 'green' | 'amber' | 'red' {
-  if (score === null) return 'green';
-  if (scale <= 5) return score >= 4.7 ? 'green' : score >= 4.3 ? 'amber' : 'red';
-  return score >= 8.5 ? 'green' : score >= 7.5 ? 'amber' : 'red';
+function fmtCat(val: number | null): string {
+  return val !== null ? val.toFixed(2) : '—';
+}
+
+function isAiRecItem(a: ReviewActionItem): boolean {
+  return a.category === 'ai_rec' || Boolean(a.detail && a.detail.startsWith('Extracted from'));
 }
 
 export function ReviewsView({
@@ -102,22 +103,29 @@ export function ReviewsView({
   lang: UiLang;
   sseTick: number;
 }) {
-  const [subTab, setSubTab] = useState<ReviewSubTab>('scoreboard');
-  const [selectedPropertyId, setSelectedPropertyId] = useState<number | null>(null);
-  const [propFilter, setPropFilter] = useState<PropertyReviewFilter>('all');
-  const [showOlderReviews, setShowOlderReviews] = useState(false);
-
   const [data, setData] = useState<ReviewsResponse | null>(null);
+  const [selectedGroupId, setSelectedGroupId] = useState<string>('tokinoma');
+
+  // Guest reviews filters
+  const [periodFilter, setPeriodFilter] = useState<PeriodFilter>('all');
+  const [platformFilter, setPlatformFilter] = useState<PlatformFilter>('both');
+  const [showFilter, setShowFilter] = useState<ShowFilter>('all');
+
+  // Inline "New point" inputs for each overview card
+  const [newPositive, setNewPositive] = useState('');
+  const [newNegative, setNewNegative] = useState('');
+  const [newAiRec, setNewAiRec] = useState('');
+  const [newAction, setNewAction] = useState('');
+
+  // Reply modal state
   const [selectedReview, setSelectedReview] = useState<ReviewItem | null>(null);
   const [replyDrafts, setReplyDrafts] = useState<Record<number, string>>({});
-  const [addingAction, setAddingAction] = useState(false);
-  const [actionDraft, setActionDraft] = useState({ propertyId: '', category: 'Maintenance', title: '' });
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const flash = useCallback((msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 2400);
+    setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 2200);
   }, []);
 
   const loadReviews = useCallback(async () => {
@@ -126,49 +134,161 @@ export function ReviewsView({
       if (res.ok) {
         const json = (await res.json()) as ReviewsResponse;
         setData(json);
-        if (!actionDraft.propertyId && json.scorecards.length) {
-          setActionDraft((d) => ({ ...d, propertyId: String(json.scorecards[0].propertyId) }));
+        if (json.scoreboards.length > 0) {
+          setSelectedGroupId((prev) =>
+            json.scoreboards.some((g) => g.groupId === prev) ? prev : json.scoreboards[0].groupId
+          );
         }
       }
     } catch {
       // ignore transient error
     }
-  }, [actionDraft.propertyId]);
+  }, []);
 
   useEffect(() => {
     void loadReviews();
   }, [loadReviews, sseTick]);
 
-  const recentUnreplied = useMemo(
-    () => (data?.reviews || []).filter((r) => r.reply_status !== 'replied' && r.isRecent),
-    [data]
-  );
-  const allUnreplied = useMemo(
-    () => (data?.reviews || []).filter((r) => r.reply_status !== 'replied'),
-    [data]
-  );
-  const displayedInbox = showOlderReviews ? allUnreplied : recentUnreplied;
+  const activeGroup = useMemo(() => {
+    if (!data?.scoreboards.length) return null;
+    return data.scoreboards.find((g) => g.groupId === selectedGroupId) || data.scoreboards[0];
+  }, [data, selectedGroupId]);
 
-  const selectedScorecard = useMemo(
-    () => (data?.scorecards || []).find((s) => s.propertyId === selectedPropertyId) || null,
-    [data, selectedPropertyId]
+  const groupPropertyIds = useMemo(
+    () => new Set(activeGroup?.propertyIds || []),
+    [activeGroup]
   );
 
-  const propertyReviews = useMemo(() => {
-    if (!data || selectedPropertyId === null) return [];
+  // Overview buckets for the selected property (Actioned Reviews intentionally excluded)
+  const groupActions = useMemo(
+    () => (data?.actions || []).filter((a) => groupPropertyIds.has(a.property_id)),
+    [data, groupPropertyIds]
+  );
+
+  const positives = useMemo(
+    () => groupActions.filter((a) => a.category === 'positive'),
+    [groupActions]
+  );
+  const negatives = useMemo(
+    () => groupActions.filter((a) => a.category === 'negative'),
+    [groupActions]
+  );
+  const aiRecs = useMemo(
+    () => groupActions.filter((a) => a.status !== 'done' && isAiRecItem(a)),
+    [groupActions]
+  );
+  const openActions = useMemo(
+    () =>
+      groupActions.filter(
+        (a) =>
+          a.status !== 'done' &&
+          a.category !== 'positive' &&
+          a.category !== 'negative' &&
+          !isAiRecItem(a)
+      ),
+    [groupActions]
+  );
+  const completedActions = useMemo(
+    () =>
+      groupActions.filter(
+        (a) => a.status === 'done' && a.category !== 'positive' && a.category !== 'negative'
+      ),
+    [groupActions]
+  );
+
+  const filteredReviews = useMemo(() => {
+    if (!data || !activeGroup) return [];
+    const nowMs = Date.now();
+    const cutoffIso =
+      periodFilter === '30d'
+        ? new Date(nowMs - 30 * 86_400_000).toISOString().slice(0, 10)
+        : periodFilter === '90d'
+          ? new Date(nowMs - 90 * 86_400_000).toISOString().slice(0, 10)
+          : periodFilter === '12m'
+            ? new Date(nowMs - 365 * 86_400_000).toISOString().slice(0, 10)
+            : null;
+
     return data.reviews.filter((r) => {
-      if (r.property_id !== selectedPropertyId) return false;
-      if (propFilter === 'ABB') return r.ota === 'ABB';
-      if (propFilter === 'BKG') return r.ota === 'BKG';
-      if (propFilter === 'unreplied') return r.reply_status !== 'replied';
+      if (!groupPropertyIds.has(r.property_id)) return false;
+      if (cutoffIso && r.review_date < cutoffIso) return false;
+      if (platformFilter !== 'both' && r.ota !== platformFilter) return false;
+      if (showFilter === 'unreplied' && r.reply_status === 'replied') return false;
+      if (showFilter === 'low') {
+        const s = r.overall_score ?? 99;
+        const isLow = r.ota === 'ABB' ? s <= 3 : s <= 7;
+        if (!isLow) return false;
+      }
+      if (showFilter === 'comments' && !r.comments && !r.positive_text && !r.negative_text) {
+        return false;
+      }
       return true;
     });
-  }, [data, selectedPropertyId, propFilter]);
+  }, [data, activeGroup, groupPropertyIds, periodFilter, platformFilter, showFilter]);
 
-  const propertyOpenActions = useMemo(() => {
-    if (!data || selectedPropertyId === null) return [];
-    return data.actions.filter((a) => a.property_id === selectedPropertyId && a.status !== 'done');
-  }, [data, selectedPropertyId]);
+  async function addPoint(category: string, title: string, clearFn: () => void) {
+    if (!activeGroup || !title.trim()) return;
+    setBusy(true);
+    try {
+      const res = await fetch('/api/reports', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'save_action',
+          propertyId: activeGroup.primaryPropertyId,
+          category,
+          title: title.trim(),
+          status: 'open',
+        }),
+      });
+      if (res.ok) {
+        clearFn();
+        await loadReviews();
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function toggleActionStatus(act: ReviewActionItem) {
+    setBusy(true);
+    try {
+      const nextStatus = act.status === 'done' ? 'open' : 'done';
+      const res = await fetch('/api/reports', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'save_action',
+          actionId: act.id,
+          propertyId: act.property_id,
+          category: act.category,
+          title: act.title,
+          detail: act.detail,
+          status: nextStatus,
+        }),
+      });
+      if (res.ok) {
+        await loadReviews();
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function removeAction(actionId: number) {
+    setBusy(true);
+    try {
+      const res = await fetch('/api/reports', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'delete_action', actionId }),
+      });
+      if (res.ok) {
+        await loadReviews();
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function draftReply(reviewId: number) {
     setBusy(true);
@@ -206,47 +326,89 @@ export function ReviewsView({
     }
   }
 
-  async function saveAction(payload: {
-    actionId?: number;
-    propertyId: number;
-    category?: string;
+  function renderPointCard(opts: {
     title: string;
-    status?: 'open' | 'in_progress' | 'done';
-    publishToKb?: boolean;
+    items: ReviewActionItem[];
+    inputVal?: string;
+    onInputChange?: (v: string) => void;
+    onAdd?: () => void;
+    hideAdd?: boolean;
   }) {
-    setBusy(true);
-    try {
-      const res = await fetch('/api/reports', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'save_action', ...payload }),
-      });
-      if (res.ok) {
-        flash(payload.publishToKb ? 'Published to KB' : 'Saved');
-        setAddingAction(false);
-        setActionDraft((d) => ({ ...d, title: '' }));
-        await loadReviews();
-      }
-    } finally {
-      setBusy(false);
-    }
-  }
+    return (
+      <div className="rounded-xl bg-[var(--surface)] border border-[var(--border)] px-4 py-3.5 space-y-2.5">
+        <div className="text-[14px] font-bold">{opts.title}</div>
 
-  function openPropertyDetail(propertyId: number) {
-    setSelectedPropertyId(propertyId);
-    setPropFilter('all');
-    setActionDraft((d) => ({ ...d, propertyId: String(propertyId) }));
+        {opts.items.length > 0 && (
+          <div className="space-y-2">
+            {opts.items.map((item) => {
+              const checked = item.status === 'done';
+              return (
+                <div key={item.id} className="flex items-start justify-between gap-2.5 text-[13px]">
+                  <label className="flex items-start gap-2.5 cursor-pointer min-w-0 flex-1">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      disabled={busy}
+                      onChange={() => void toggleActionStatus(item)}
+                      className="mt-0.5 h-4 w-4 rounded border-[var(--border)] accent-teal-500 cursor-pointer shrink-0"
+                    />
+                    <span className="leading-snug break-words" title={item.title}>
+                      {item.title}
+                    </span>
+                  </label>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void removeAction(item.id)}
+                    title="Delete"
+                    className="text-[var(--text-secondary)] hover:text-[var(--danger)] p-0.5 cursor-pointer shrink-0"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {!opts.hideAdd && opts.onAdd && opts.onInputChange && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              opts.onAdd?.();
+            }}
+            className="flex items-center justify-between gap-2 pt-1"
+          >
+            <input
+              type="text"
+              value={opts.inputVal ?? ''}
+              onChange={(e) => opts.onInputChange?.(e.target.value)}
+              placeholder="New point"
+              className="flex-1 bg-transparent text-[13px] text-[var(--text)] placeholder:text-[var(--text-secondary)]/70 focus:outline-none py-1"
+            />
+            <button
+              type="submit"
+              disabled={busy || !(opts.inputVal ?? '').trim()}
+              title="Add point"
+              className="text-[var(--text-secondary)] hover:text-[var(--text)] disabled:opacity-35 p-1 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+            </button>
+          </form>
+        )}
+      </div>
+    );
   }
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-[var(--bg)]">
+    <div className="flex-1 min-h-0 overflow-y-auto bg-[var(--bg)] px-3 sm:px-6 py-4">
       {toast && (
         <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-[var(--text)] text-[var(--bg)] text-[13px] font-semibold shadow-lg">
           {toast}
         </div>
       )}
 
-      {/* REVIEW DETAIL & AI REPLY MODAL */}
+      {/* AI REPLY DRAFT MODAL */}
       {selectedReview && (
         <div
           className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
@@ -283,7 +445,7 @@ export function ReviewsView({
                 <p className="text-amber-500 text-[13px]">− {selectedReview.negative_text}</p>
               )}
               {!selectedReview.comments && !selectedReview.positive_text && !selectedReview.negative_text && (
-                <p className="text-[var(--text-secondary)]">No comment text</p>
+                <p className="text-[var(--text-secondary)]">Score only; no written comment.</p>
               )}
             </div>
 
@@ -302,7 +464,6 @@ export function ReviewsView({
                     className="apple-input w-full p-3 text-[13px]"
                   />
                 )}
-
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
@@ -330,615 +491,284 @@ export function ReviewsView({
         </div>
       )}
 
-      {/* TOP 1-ROW HEADER */}
-      <div className="shrink-0 px-3 sm:px-5 pt-3 pb-2.5">
-        <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            {subTab === 'scoreboard' && selectedScorecard ? (
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedPropertyId(null);
-                  setAddingAction(false);
-                }}
-                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-xl bg-[var(--surface)] border border-[var(--border)] hover:border-[var(--accent)] text-[12.5px] font-semibold cursor-pointer"
-              >
-                <ArrowLeft className="w-3.5 h-3.5" />
-                <span>Score Board</span>
-              </button>
-            ) : (
-              <div className="inline-flex p-0.5 rounded-xl bg-[var(--surface-2)] border border-[var(--border)]">
-                {(
-                  [
-                    ['scoreboard', lang === 'ja' ? 'スコアボード' : 'Score Board'],
-                    ['inbox', `${lang === 'ja' ? '未返信' : 'New'} (${recentUnreplied.length})`],
-                    ['actions', `${lang === 'ja' ? 'アクション' : 'Actions'} (${data?.summary.openActions ?? 0})`],
-                  ] as const
-                ).map(([k, label]) => (
-                  <button
-                    key={k}
-                    type="button"
-                    onClick={() => {
-                      setSubTab(k);
-                      if (k !== 'scoreboard') setSelectedPropertyId(null);
-                    }}
-                    className={`px-3 py-1 rounded-[10px] text-[12.5px] font-semibold cursor-pointer transition-all ${
-                      subTab === k
-                        ? 'bg-[var(--surface)] text-[var(--text)] shadow-sm'
-                        : 'text-[var(--text-secondary)]'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <div className="flex items-center gap-2">
-            {subTab === 'inbox' && allUnreplied.length > recentUnreplied.length && (
-              <button
-                type="button"
-                onClick={() => setShowOlderReviews((v) => !v)}
-                className="text-[12px] font-semibold text-[var(--accent)] cursor-pointer"
-              >
-                {showOlderReviews ? 'Last 30d' : `All (${allUnreplied.length})`}
-              </button>
-            )}
-
-            {(subTab === 'actions' || (subTab === 'scoreboard' && selectedScorecard)) && (
-              <button
-                type="button"
-                onClick={() => setAddingAction((v) => !v)}
-                className="apple-btn apple-btn-primary !min-h-[32px] h-8 px-3 text-[12.5px]"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Add Action</span>
-              </button>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* MAIN CONTENT */}
-      <div className="flex-1 min-h-0 px-3 sm:px-5 pb-4 overflow-y-auto">
-        <div className="max-w-7xl mx-auto flex flex-col gap-3">
-          {!data ? (
-            <div className="py-16 text-center text-[13.5px] text-[var(--text-secondary)]">Loading...</div>
-          ) : subTab === 'scoreboard' && !selectedScorecard ? (
-            /* SCORE BOARD — JUST-FIT COLUMN WIDTH FROM THE LEFT */
+      {!data || !activeGroup ? (
+        <div className="py-16 text-[13.5px] text-[var(--text-secondary)]">Loading...</div>
+      ) : (
+        /* SINGLE LONG PAGE — LEFT-ALIGNED STR V1.3.4 LAYOUT */
+        <div className="flex flex-col items-start gap-6 pb-8">
+          {/* 1. SCORE BOARD (JUST-FIT COLUMN WIDTH FROM THE LEFT) */}
+          <section className="max-w-full">
+            <h2 className="text-[16px] font-bold mb-2.5">Score board</h2>
             <div className="overflow-x-auto">
-              <div className="inline-block rounded-3xl bg-[var(--surface)] border border-[var(--border)] overflow-hidden align-top">
-                <table className="w-auto border-collapse text-left text-[13px]">
-                  <thead>
-                    <tr className="border-b border-[var(--border)] text-[11px] uppercase tracking-wider text-[var(--text-secondary)] bg-[var(--surface-2)]/60">
-                      <th className="py-2.5 pl-4 pr-4 font-semibold whitespace-nowrap">Property</th>
-                      <th className="py-2.5 px-3 font-semibold whitespace-nowrap">Region</th>
-                      <th className="py-2.5 px-3 font-semibold whitespace-nowrap text-right">ABB</th>
-                      <th className="py-2.5 px-3 font-semibold whitespace-nowrap text-right">BKG</th>
-                      <th className="py-2.5 px-3 font-semibold whitespace-nowrap text-right">Reviews</th>
-                      <th className="py-2.5 px-3 font-semibold whitespace-nowrap text-right">Unreplied</th>
-                      <th className="py-2.5 px-3 font-semibold whitespace-nowrap text-right">Clean</th>
-                      <th className="py-2.5 px-3 font-semibold whitespace-nowrap text-right">Location</th>
-                      <th className="py-2.5 px-3 font-semibold whitespace-nowrap text-right">Value</th>
-                      <th className="py-2.5 px-3 font-semibold whitespace-nowrap text-right">Accuracy</th>
-                      <th className="py-2.5 pl-1 pr-3" />
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[var(--border)]">
-                    {data.scorecards.map((sc) => (
+              <table className="w-auto border-collapse text-left">
+                <thead>
+                  <tr className="border-b border-[var(--border)] text-[11.5px] text-[var(--text-secondary)]">
+                    <th className="py-2 pr-6 font-medium whitespace-nowrap">Property</th>
+                    <th className="py-2 px-5 font-medium whitespace-nowrap text-right">Airbnb / 5</th>
+                    <th className="py-2 px-5 font-medium whitespace-nowrap text-right">Booking.com / 10</th>
+                    <th className="py-2 pl-5 pr-2 font-medium whitespace-nowrap text-right">Low scores</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border)]">
+                  {data.scoreboards.map((g) => {
+                    const isSelected = g.groupId === activeGroup.groupId;
+                    return (
                       <tr
-                        key={sc.propertyId}
-                        onClick={() => openPropertyDetail(sc.propertyId)}
-                        className="hover:bg-[var(--surface-hover)]/50 cursor-pointer transition-colors"
+                        key={g.groupId}
+                        onClick={() => setSelectedGroupId(g.groupId)}
+                        className={`cursor-pointer transition-colors ${
+                          isSelected
+                            ? 'bg-teal-500/15'
+                            : 'hover:bg-[var(--surface-hover)]/45'
+                        }`}
                       >
-                        <td className="py-2.5 pl-4 pr-4 whitespace-nowrap">
-                          <span className="inline-flex items-center gap-2 font-semibold" title={sc.unit}>
-                            <Dot color={sc.alert ? 'amber' : 'green'} />
-                            <span>{sc.unit}</span>
+                        <td className="py-2.5 pl-2 pr-6 whitespace-nowrap">
+                          <span className="text-[14px] font-semibold text-teal-400" title={g.label}>
+                            {g.label}
                           </span>
                         </td>
-                        <td className="py-2.5 px-3 whitespace-nowrap text-[var(--text-secondary)]">{sc.region}</td>
-                        <td className="py-2.5 px-3 whitespace-nowrap text-right tabular-nums font-bold">
-                          {sc.abbScore !== null ? (
-                            <span
-                              className={sc.abbScore < 4.7 ? 'text-amber-400' : 'text-[var(--text)]'}
-                              title={`${sc.abbCount} Airbnb reviews`}
-                            >
-                              {sc.abbScore.toFixed(2)}★
-                            </span>
+                        <td className="py-2.5 px-5 whitespace-nowrap text-right tabular-nums">
+                          {g.abbScore !== null ? (
+                            <div className="leading-tight">
+                              <div className="text-[14px] font-bold">{g.abbScore.toFixed(2)}</div>
+                              <div className="text-[11px] text-[var(--text-secondary)]">{g.abbCount} reviews</div>
+                            </div>
                           ) : (
                             <span className="text-[var(--text-secondary)]">—</span>
                           )}
                         </td>
-                        <td className="py-2.5 px-3 whitespace-nowrap text-right tabular-nums font-bold">
-                          {sc.bkgScore !== null ? (
-                            <span
-                              className={sc.bkgScore < 8.5 ? 'text-amber-400' : 'text-[var(--text)]'}
-                              title={`${sc.bkgCount} Booking.com reviews`}
-                            >
-                              {sc.bkgScore.toFixed(1)}
-                            </span>
+                        <td className="py-2.5 px-5 whitespace-nowrap text-right tabular-nums">
+                          {g.bkgByUnit && g.bkgByUnit.some((u) => u.count > 0) ? (
+                            <div className="space-y-1 leading-tight">
+                              {g.bkgByUnit.map((u) => (
+                                <div key={u.unitLabel}>
+                                  <div className="text-[13.5px] font-bold">
+                                    {u.unitLabel} · {u.score !== null ? u.score.toFixed(1) : '—'}
+                                  </div>
+                                  <div className="text-[11px] text-[var(--text-secondary)]">{u.count} reviews</div>
+                                </div>
+                              ))}
+                            </div>
+                          ) : g.bkgScore !== null ? (
+                            <div className="leading-tight">
+                              <div className="text-[14px] font-bold">{g.bkgScore.toFixed(1)}</div>
+                              <div className="text-[11px] text-[var(--text-secondary)]">{g.bkgCount} reviews</div>
+                            </div>
                           ) : (
                             <span className="text-[var(--text-secondary)]">—</span>
                           )}
                         </td>
-                        <td className="py-2.5 px-3 whitespace-nowrap text-right tabular-nums text-[var(--text-secondary)]">
-                          {sc.totalReviews}
-                        </td>
-                        <td className="py-2.5 px-3 whitespace-nowrap text-right tabular-nums">
-                          {sc.unreplied > 0 ? (
-                            <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-400/20 text-amber-400">
-                              {sc.unreplied}
-                            </span>
+                        <td className="py-2.5 pl-5 pr-2 whitespace-nowrap text-right tabular-nums">
+                          {g.lowScores > 0 ? (
+                            <span className="text-[14px] font-bold text-[#ef4444]">{g.lowScores}</span>
                           ) : (
-                            <span className="text-[var(--text-secondary)]">0</span>
+                            <span className="text-[var(--text-secondary)]">—</span>
                           )}
-                        </td>
-                        <td className="py-2.5 px-3 whitespace-nowrap text-right tabular-nums text-[var(--text-secondary)]">
-                          {sc.cleanliness !== null ? sc.cleanliness.toFixed(2) : '—'}
-                        </td>
-                        <td className="py-2.5 px-3 whitespace-nowrap text-right tabular-nums text-[var(--text-secondary)]">
-                          {sc.location !== null ? sc.location.toFixed(2) : '—'}
-                        </td>
-                        <td className="py-2.5 px-3 whitespace-nowrap text-right tabular-nums text-[var(--text-secondary)]">
-                          {sc.valueScore !== null ? sc.valueScore.toFixed(2) : '—'}
-                        </td>
-                        <td className="py-2.5 px-3 whitespace-nowrap text-right tabular-nums text-[var(--text-secondary)]">
-                          {sc.accuracy !== null ? sc.accuracy.toFixed(2) : '—'}
-                        </td>
-                        <td className="py-2.5 pl-1 pr-3 text-[var(--text-secondary)]">
-                          <ChevronRight className="w-3.5 h-3.5" />
                         </td>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          ) : subTab === 'scoreboard' && selectedScorecard ? (
-            /* PROPERTY OVERVIEW + DETAIL CARDS (NO "ACTIONED REVIEWS" CARD) */
-            <div className="space-y-3">
-              {/* Property Title Bar */}
-              <div className="flex items-center gap-2.5">
-                <Dot color={selectedScorecard.alert ? 'amber' : 'green'} />
-                <h2 className="text-[18px] font-bold tracking-tight">{selectedScorecard.unit}</h2>
-                <span className="text-[12px] font-medium text-[var(--text-secondary)]">
-                  {selectedScorecard.region} · {selectedScorecard.totalReviews} reviews
-                </span>
-              </div>
-
-              {/* Property Overview KPI Row (3 cards — Actioned Reviews card intentionally removed) */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div className="rounded-3xl bg-[var(--surface)] border border-[var(--border)] p-4 flex flex-col justify-between">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[12px] font-semibold text-[var(--text-secondary)]">Airbnb</span>
-                    <Dot color={scoreColor(selectedScorecard.abbScore, 5)} />
-                  </div>
-                  <div className="text-[26px] font-bold tabular-nums mt-1">
-                    {selectedScorecard.abbScore !== null ? `${selectedScorecard.abbScore.toFixed(2)}★` : '—'}
-                  </div>
-                  <span className="text-[11.5px] text-[var(--text-secondary)] tabular-nums">
-                    {selectedScorecard.abbCount} reviews
-                  </span>
-                </div>
-
-                <div className="rounded-3xl bg-[var(--surface)] border border-[var(--border)] p-4 flex flex-col justify-between">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[12px] font-semibold text-[var(--text-secondary)]">Booking.com</span>
-                    <Dot color={scoreColor(selectedScorecard.bkgScore, 10)} />
-                  </div>
-                  <div className="text-[26px] font-bold tabular-nums mt-1">
-                    {selectedScorecard.bkgScore !== null ? selectedScorecard.bkgScore.toFixed(1) : '—'}
-                  </div>
-                  <span className="text-[11.5px] text-[var(--text-secondary)] tabular-nums">
-                    {selectedScorecard.bkgCount} reviews
-                  </span>
-                </div>
-
-                <div className="rounded-3xl bg-[var(--surface)] border border-[var(--border)] p-4 flex flex-col justify-between gap-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[12px] font-semibold text-[var(--text-secondary)]">Sub-Scores</span>
-                    <span className="text-[11px] font-semibold text-[var(--text-secondary)] tabular-nums">
-                      {selectedScorecard.unreplied} unreplied
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-[12.5px] tabular-nums">
-                    <div className="flex justify-between">
-                      <span className="text-[var(--text-secondary)]">Clean</span>
-                      <strong>{selectedScorecard.cleanliness !== null ? selectedScorecard.cleanliness.toFixed(2) : '—'}</strong>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-[var(--text-secondary)]">Location</span>
-                      <strong>{selectedScorecard.location !== null ? selectedScorecard.location.toFixed(2) : '—'}</strong>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-[var(--text-secondary)]">Value</span>
-                      <strong>{selectedScorecard.valueScore !== null ? selectedScorecard.valueScore.toFixed(2) : '—'}</strong>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-[var(--text-secondary)]">Accuracy</span>
-                      <strong>{selectedScorecard.accuracy !== null ? selectedScorecard.accuracy.toFixed(2) : '—'}</strong>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* Optional Inline Add Action Form */}
-              {addingAction && (
-                <div className="rounded-3xl bg-[var(--surface)] border border-[var(--accent)]/45 p-4 space-y-3">
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                    <select
-                      value={actionDraft.category}
-                      onChange={(e) => setActionDraft({ ...actionDraft, category: e.target.value })}
-                      className="apple-input h-9 px-3 text-[13px]"
-                    >
-                      {['Guide', 'Cleaning', 'Maintenance', 'Amenities', 'Listing'].map((c) => (
-                        <option key={c} value={c}>
-                          {c}
-                        </option>
-                      ))}
-                    </select>
-                    <input
-                      type="text"
-                      value={actionDraft.title}
-                      onChange={(e) => setActionDraft({ ...actionDraft, title: e.target.value })}
-                      placeholder="Action title"
-                      className="apple-input sm:col-span-2 h-9 px-3 text-[13px]"
-                    />
-                  </div>
-                  <div className="flex justify-end gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setAddingAction(false)}
-                      className="apple-btn !min-h-[32px] text-[12.5px]"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy || !actionDraft.title.trim()}
-                      onClick={() =>
-                        void saveAction({
-                          propertyId: selectedScorecard.propertyId,
-                          category: actionDraft.category,
-                          title: actionDraft.title,
-                          status: 'open',
-                        })
-                      }
-                      className="apple-btn apple-btn-primary !min-h-[32px] text-[12.5px]"
-                    >
-                      Save
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {/* Open Actions for this Property (if any) */}
-              {propertyOpenActions.length > 0 && (
-                <div className="rounded-3xl bg-[var(--surface)] border border-[var(--border)] divide-y divide-[var(--border)] overflow-hidden">
-                  {propertyOpenActions.map((act) => (
-                    <div key={act.id} className="px-4 py-2.5 flex items-center justify-between gap-3">
-                      <div className="min-w-0 flex items-center gap-2">
-                        <Dot color="amber" />
-                        <span className="text-[12px] font-semibold text-[var(--text-secondary)] shrink-0">
-                          {act.category}
-                        </span>
-                        <span className="text-[13px] font-semibold truncate" title={act.title}>
-                          {act.title}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() =>
-                            void saveAction({
-                              actionId: act.id,
-                              propertyId: act.property_id,
-                              title: act.title,
-                              status: 'done',
-                            })
-                          }
-                          className="apple-btn !min-h-[28px] h-7 px-2.5 text-[11.5px]"
-                        >
-                          Done
-                        </button>
-                        {!act.pushed_kb_id && (
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() =>
-                              void saveAction({
-                                actionId: act.id,
-                                propertyId: act.property_id,
-                                category: act.category,
-                                title: act.title,
-                                status: 'done',
-                                publishToKb: true,
-                              })
-                            }
-                            className="apple-btn !min-h-[28px] h-7 px-2.5 text-[11.5px] !text-[var(--accent)]"
-                          >
-                            <BookPlus className="w-3.5 h-3.5" />
-                            <span>KB</span>
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {/* Detail Cards Filter Row */}
-              <div className="flex items-center justify-between gap-2 pt-1">
-                <div className="inline-flex p-0.5 rounded-xl bg-[var(--surface-2)] border border-[var(--border)]">
-                  {(
-                    [
-                      ['all', `All (${selectedScorecard.totalReviews})`],
-                      ['ABB', `ABB (${selectedScorecard.abbCount})`],
-                      ['BKG', `BKG (${selectedScorecard.bkgCount})`],
-                      ['unreplied', `Unreplied (${selectedScorecard.unreplied})`],
-                    ] as const
-                  ).map(([k, label]) => (
-                    <button
-                      key={k}
-                      type="button"
-                      onClick={() => setPropFilter(k)}
-                      className={`px-2.5 py-1 rounded-[10px] text-[12px] font-semibold cursor-pointer ${
-                        propFilter === k
-                          ? 'bg-[var(--surface)] text-[var(--text)] shadow-sm'
-                          : 'text-[var(--text-secondary)]'
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Property Review Detail Cards */}
-              {propertyReviews.length === 0 ? (
-                <div className="rounded-3xl bg-[var(--surface)] border border-[var(--border)] py-12 text-center text-[13.5px] text-[var(--text-secondary)]">
-                  No reviews in this filter
-                </div>
-              ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  {propertyReviews.map((rev) => {
-                    const ratio = rev.overall_score ? rev.overall_score / rev.score_scale : 1;
-                    const isReplied = rev.reply_status === 'replied';
-                    return (
-                      <div
-                        key={rev.id}
-                        onClick={() => setSelectedReview(rev)}
-                        className="rounded-3xl bg-[var(--surface)] border border-[var(--border)] hover:border-[var(--accent)]/60 p-4 space-y-2.5 cursor-pointer transition-colors flex flex-col justify-between"
-                      >
-                        <div className="space-y-2">
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="flex items-center gap-2 min-w-0">
-                              <span
-                                className={`px-2 py-0.5 rounded-md text-[10.5px] font-bold shrink-0 ${
-                                  rev.ota === 'ABB'
-                                    ? 'bg-[#ef4444]/15 text-[#ef4444]'
-                                    : 'bg-[#0ea5e9]/15 text-[#0ea5e9]'
-                                }`}
-                              >
-                                {rev.ota}
-                              </span>
-                              <span
-                                className="font-semibold text-[13px] truncate"
-                                title={rev.reviewer_name || 'Guest'}
-                              >
-                                {rev.reviewer_name || 'Guest'}
-                              </span>
-                              <span className="text-[11.5px] text-[var(--text-secondary)] tabular-nums shrink-0">
-                                {rev.review_date}
-                              </span>
-                            </div>
-                            <span className="inline-flex items-center gap-1.5 font-bold tabular-nums text-[13.5px] shrink-0">
-                              <Dot color={ratio >= 0.9 ? 'green' : ratio >= 0.75 ? 'amber' : 'red'} />
-                              {rev.overall_score ?? '—'}/{rev.score_scale}
-                            </span>
-                          </div>
-
-                          <div className="text-[13px] leading-relaxed space-y-1 line-clamp-4">
-                            {rev.comments && <p>{rev.comments}</p>}
-                            {rev.positive_text && (
-                              <p className="text-[var(--ok)] text-[12.5px]">+ {rev.positive_text}</p>
-                            )}
-                            {rev.negative_text && (
-                              <p className="text-amber-500 text-[12.5px]">− {rev.negative_text}</p>
-                            )}
-                            {!rev.comments && !rev.positive_text && !rev.negative_text && (
-                              <p className="text-[var(--text-secondary)] italic">Rating only</p>
-                            )}
-                          </div>
-                        </div>
-
-                        <div className="flex items-center justify-between pt-2 border-t border-[var(--border)]/60 text-[11.5px]">
-                          <span className="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
-                            <Dot color={isReplied ? 'green' : 'amber'} />
-                            <span>{isReplied ? 'Replied' : 'Needs reply'}</span>
-                          </span>
-                          <span className="text-[var(--accent)] font-semibold">
-                            {isReplied ? 'View ›' : 'Reply ›'}
-                          </span>
-                        </div>
-                      </div>
                     );
                   })}
-                </div>
-              )}
+                </tbody>
+              </table>
             </div>
-          ) : subTab === 'inbox' ? (
-            /* UNREPLIED REVIEWS INBOX */
-            <div className="rounded-3xl bg-[var(--surface)] border border-[var(--border)] divide-y divide-[var(--border)] overflow-hidden">
-              {displayedInbox.length === 0 ? (
-                <div className="py-14 text-center font-semibold text-[var(--ok)]">All replied</div>
+            <p className="text-[11.5px] text-[var(--text-secondary)] mt-2">
+              Low individual scores: Airbnb ≤3/5 · Booking.com ≤7/10
+            </p>
+          </section>
+
+          {/* 2. DETAIL CARD (CATEGORY AVERAGES FOR SELECTED PROPERTY) */}
+          <section className="w-full max-w-[540px] rounded-xl bg-[var(--surface)] border border-[var(--border)] p-4 space-y-3">
+            <div>
+              <h3 className="text-[16px] font-bold">{activeGroup.label}</h3>
+              <p className="text-[12px] text-[var(--text-secondary)]">
+                {activeGroup.totalReviews} downloaded reviews · All time
+              </p>
+            </div>
+
+            <table className="w-full border-collapse text-[13.5px]">
+              <thead>
+                <tr className="border-b border-[var(--border)] text-[11.5px] text-[var(--text-secondary)]">
+                  <th className="py-1.5 text-left font-medium">Airbnb category</th>
+                  <th className="py-1.5 pr-4 text-right font-medium">/ 5</th>
+                  <th className="py-1.5 pl-4 text-right font-medium">Booking.com category</th>
+                  <th className="py-1.5 pl-3 text-right font-medium">/ 10</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border)]/70 tabular-nums">
+                {(
+                  [
+                    ['Cleanliness', activeGroup.abbCategories.cleanliness, 'Cleanliness', activeGroup.bkgCategories.cleanliness],
+                    ['Location', activeGroup.abbCategories.location, 'Location', activeGroup.bkgCategories.location],
+                    ['Value', activeGroup.abbCategories.value, 'Value', activeGroup.bkgCategories.value],
+                    ['Accuracy', activeGroup.abbCategories.accuracy, 'Comfort', activeGroup.bkgCategories.comfort],
+                    ['Check-in', activeGroup.abbCategories.checkin, 'Facilities', activeGroup.bkgCategories.facilities],
+                    ['Communication', activeGroup.abbCategories.communication, 'Staff', activeGroup.bkgCategories.staff],
+                  ] as const
+                ).map(([abbLabel, abbVal, bkgLabel, bkgVal]) => (
+                  <tr key={abbLabel}>
+                    <td className="py-2 text-left">{abbLabel}</td>
+                    <td className="py-2 pr-4 text-right font-semibold">{fmtCat(abbVal)}</td>
+                    <td className="py-2 pl-4 text-right">{bkgLabel}</td>
+                    <td className="py-2 pl-3 text-right font-semibold">{fmtCat(bkgVal)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+
+            <div className="text-[11.5px] text-[var(--text-secondary)] space-y-0.5 pt-0.5">
+              <p>Category averages from downloaded reviews; missing scores omitted.</p>
+              <p>{activeGroup.unreplied} reviews have no host reply recorded. Check the OTA before replying.</p>
+            </div>
+          </section>
+
+          {/* 3. PROPERTY OVERVIEW (ACTIONED REVIEWS CARD REMOVED) */}
+          <section className="w-full max-w-[540px] space-y-3">
+            <h3 className="text-[16px] font-bold">Property Overview · {activeGroup.label}</h3>
+
+            {renderPointCard({
+              title: 'Positives',
+              items: positives,
+              inputVal: newPositive,
+              onInputChange: setNewPositive,
+              onAdd: () => void addPoint('positive', newPositive, () => setNewPositive('')),
+            })}
+
+            {renderPointCard({
+              title: 'Negatives',
+              items: negatives,
+              inputVal: newNegative,
+              onInputChange: setNewNegative,
+              onAdd: () => void addPoint('negative', newNegative, () => setNewNegative('')),
+            })}
+
+            {renderPointCard({
+              title: 'AI Recommendations',
+              items: aiRecs,
+              inputVal: newAiRec,
+              onInputChange: setNewAiRec,
+              onAdd: () => void addPoint('ai_rec', newAiRec, () => setNewAiRec('')),
+            })}
+
+            {renderPointCard({
+              title: 'Actions',
+              items: openActions,
+              inputVal: newAction,
+              onInputChange: setNewAction,
+              onAdd: () => void addPoint('Maintenance', newAction, () => setNewAction('')),
+            })}
+
+            {renderPointCard({
+              title: 'Action completed',
+              items: completedActions,
+              hideAdd: true,
+            })}
+          </section>
+
+          {/* 4. GUEST REVIEWS */}
+          <section className="w-full max-w-[540px] space-y-3">
+            <h3 className="text-[16px] font-bold">Guest reviews</h3>
+
+            <div className="flex flex-wrap items-end gap-2.5">
+              <label className="flex flex-col gap-1 text-[11.5px] text-[var(--text-secondary)]">
+                <span>Period</span>
+                <select
+                  value={periodFilter}
+                  onChange={(e) => setPeriodFilter(e.target.value as PeriodFilter)}
+                  className="apple-input !min-h-[34px] h-9 px-3 pr-7 text-[13px] cursor-pointer"
+                >
+                  <option value="all">All time</option>
+                  <option value="30d">Last 30 days</option>
+                  <option value="90d">Last 90 days</option>
+                  <option value="12m">Last 12 months</option>
+                </select>
+              </label>
+
+              <label className="flex flex-col gap-1 text-[11.5px] text-[var(--text-secondary)]">
+                <span>Platform</span>
+                <select
+                  value={platformFilter}
+                  onChange={(e) => setPlatformFilter(e.target.value as PlatformFilter)}
+                  className="apple-input !min-h-[34px] h-9 px-3 pr-7 text-[13px] cursor-pointer"
+                >
+                  <option value="both">Both platforms</option>
+                  <option value="ABB">Airbnb</option>
+                  <option value="BKG">Booking.com</option>
+                </select>
+              </label>
+
+              <label className="flex flex-col gap-1 text-[11.5px] text-[var(--text-secondary)]">
+                <span>Show</span>
+                <select
+                  value={showFilter}
+                  onChange={(e) => setShowFilter(e.target.value as ShowFilter)}
+                  className="apple-input !min-h-[34px] h-9 px-3 pr-7 text-[13px] cursor-pointer"
+                >
+                  <option value="all">All reviews</option>
+                  <option value="unreplied">Needs reply</option>
+                  <option value="low">Low scores</option>
+                  <option value="comments">With comments</option>
+                </select>
+              </label>
+            </div>
+
+            <div className="divide-y divide-[var(--border)] border-t border-[var(--border)]">
+              {filteredReviews.length === 0 ? (
+                <div className="py-8 text-[13px] text-[var(--text-secondary)]">No reviews match this filter.</div>
               ) : (
-                displayedInbox.slice(0, 50).map((rev) => {
-                  const ratio = rev.overall_score ? rev.overall_score / rev.score_scale : 1;
+                filteredReviews.map((rev) => {
+                  const refCode = rev.reservation_no || rev.beds24_ref || '';
+                  const stayStr =
+                    rev.stay_checkin && rev.stay_checkout
+                      ? `Stay: ${fmtShortDate(rev.stay_checkin)} ~ ${fmtShortDate(rev.stay_checkout)}`
+                      : '';
+                  const scoreStr =
+                    rev.overall_score !== null
+                      ? rev.ota === 'BKG'
+                        ? `${rev.overall_score.toFixed(1)} / ${rev.score_scale}`
+                        : `${rev.overall_score} / ${rev.score_scale}`
+                      : `— / ${rev.score_scale}`;
+                  const isReplied = rev.reply_status === 'replied';
+
                   return (
-                    <button
-                      key={rev.id}
-                      type="button"
-                      onClick={() => setSelectedReview(rev)}
-                      className="w-full px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-[var(--surface-hover)]/45 cursor-pointer text-left"
-                    >
-                      <span className="flex items-center gap-2.5 min-w-0">
-                        <Dot color={ratio >= 0.9 ? 'green' : ratio >= 0.75 ? 'amber' : 'red'} />
-                        <span
-                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold shrink-0 ${
-                            rev.ota === 'ABB'
-                              ? 'bg-[#ef4444]/15 text-[#ef4444]'
-                              : 'bg-[#0ea5e9]/15 text-[#0ea5e9]'
-                          }`}
+                    <div key={rev.id} className="py-3.5 space-y-2 text-[13px]">
+                      <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 tabular-nums">
+                        <span className="font-semibold text-[var(--text-secondary)]">{rev.ota}</span>
+                        <span className="font-bold">{scoreStr}</span>
+                        <span className="text-[var(--text-secondary)]">{fmtShortDate(rev.review_date)}</span>
+                        {refCode && <span className="text-[var(--text-secondary)]">{refCode}</span>}
+                        {rev.reviewer_name && <span>{rev.reviewer_name}</span>}
+                        {stayStr && <span className="text-[var(--text-secondary)]">{stayStr}</span>}
+                      </div>
+
+                      <div className="leading-relaxed space-y-1 whitespace-pre-wrap">
+                        {rev.comments && <p>{rev.comments}</p>}
+                        {rev.positive_text && <p className="text-[var(--ok)]">+ {rev.positive_text}</p>}
+                        {rev.negative_text && <p className="text-amber-500">− {rev.negative_text}</p>}
+                        {!rev.comments && !rev.positive_text && !rev.negative_text && (
+                          <p className="text-[var(--text-secondary)]">Score only; no written comment.</p>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-3 text-[12px] pt-0.5">
+                        <span className={isReplied ? 'text-[var(--ok)]' : 'text-[var(--text-secondary)]'}>
+                          {isReplied ? 'Reply recorded' : 'No reply recorded'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedReview(rev)}
+                          className="text-teal-400 hover:underline font-medium cursor-pointer"
                         >
-                          {rev.ota}
-                        </span>
-                        <span className="font-semibold text-[14px] truncate" title={rev.unit}>
-                          {rev.unit}
-                        </span>
-                        <span className="text-[12px] text-[var(--text-secondary)] tabular-nums shrink-0">
-                          {rev.review_date}
-                        </span>
-                      </span>
-                      <span className="flex items-center gap-2 font-bold tabular-nums text-[14px] shrink-0">
-                        {rev.overall_score ?? '—'}/{rev.score_scale}
-                        <ChevronRight className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
-                      </span>
-                    </button>
+                          {isReplied ? 'View reply' : 'Draft reply'}
+                        </button>
+                      </div>
+                    </div>
                   );
                 })
               )}
             </div>
-          ) : (
-            /* ACTIONS LIST */
-            <div className="space-y-3">
-              {addingAction && (
-                <div className="rounded-3xl bg-[var(--surface)] border border-[var(--accent)]/45 p-4 space-y-3">
-                  <div className="grid grid-cols-2 gap-2">
-                    <select
-                      value={actionDraft.propertyId}
-                      onChange={(e) => setActionDraft({ ...actionDraft, propertyId: e.target.value })}
-                      className="apple-input h-9 px-3 text-[13px]"
-                    >
-                      {data.scorecards.map((s) => (
-                        <option key={s.propertyId} value={s.propertyId}>
-                          {s.unit}
-                        </option>
-                      ))}
-                    </select>
-                    <select
-                      value={actionDraft.category}
-                      onChange={(e) => setActionDraft({ ...actionDraft, category: e.target.value })}
-                      className="apple-input h-9 px-3 text-[13px]"
-                    >
-                      {['Guide', 'Cleaning', 'Maintenance', 'Amenities', 'Listing'].map((c) => (
-                        <option key={c} value={c}>
-                          {c}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <input
-                    type="text"
-                    value={actionDraft.title}
-                    onChange={(e) => setActionDraft({ ...actionDraft, title: e.target.value })}
-                    placeholder="Action title"
-                    className="apple-input w-full h-9 px-3 text-[13px]"
-                  />
-                  <div className="flex justify-end gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setAddingAction(false)}
-                      className="apple-btn !min-h-[32px] text-[12.5px]"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy || !actionDraft.title.trim()}
-                      onClick={() =>
-                        void saveAction({
-                          propertyId: Number(actionDraft.propertyId),
-                          category: actionDraft.category,
-                          title: actionDraft.title,
-                          status: 'open',
-                        })
-                      }
-                      className="apple-btn apple-btn-primary !min-h-[32px] text-[12.5px]"
-                    >
-                      Save
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              <div className="rounded-3xl bg-[var(--surface)] border border-[var(--border)] divide-y divide-[var(--border)] overflow-hidden">
-                {data.actions.length === 0 ? (
-                  <div className="py-12 text-center text-[13.5px] text-[var(--text-secondary)]">No actions yet</div>
-                ) : (
-                  data.actions.map((act) => (
-                    <div key={act.id} className="px-4 py-3 flex items-center justify-between gap-3">
-                      <div className="min-w-0 flex items-center gap-2.5">
-                        <Dot color={act.status === 'done' ? 'green' : 'amber'} />
-                        <span
-                          title={`${act.unit} · ${act.title}`}
-                          className={`font-semibold text-[13.5px] truncate ${
-                            act.status === 'done' ? 'line-through opacity-50' : ''
-                          }`}
-                        >
-                          {act.unit} · {act.title}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        {act.status !== 'done' && (
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() =>
-                              void saveAction({
-                                actionId: act.id,
-                                propertyId: act.property_id,
-                                title: act.title,
-                                status: 'done',
-                              })
-                            }
-                            className="apple-btn !min-h-[30px] h-7 px-2.5 text-[12px]"
-                          >
-                            Done
-                          </button>
-                        )}
-                        {!act.pushed_kb_id && (
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() =>
-                              void saveAction({
-                                actionId: act.id,
-                                propertyId: act.property_id,
-                                category: act.category,
-                                title: act.title,
-                                status: 'done',
-                                publishToKb: true,
-                              })
-                            }
-                            className="apple-btn !min-h-[30px] h-7 px-2.5 text-[12px] !text-[var(--accent)]"
-                          >
-                            <BookPlus className="w-3.5 h-3.5" />
-                            <span>KB</span>
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
-          )}
+          </section>
         </div>
-      </div>
+      )}
     </div>
   );
 }

@@ -642,31 +642,54 @@ export function getTaxReport(db: DatabaseSync, user: UserSessionInfo, month?: st
 /**
  * Reviews Inbox, Scorecards & Closed-Loop Action Tracker
  */
+const REVIEW_GROUPS: Array<{ id: string; label: string; codes: string[] }> = [
+  { id: 'tokinoma', label: 'Tokinoma', codes: ['TOKINOMA'] },
+  { id: 'shirakaba', label: 'Shirakaba', codes: ['SHIRAKABA'] },
+  { id: 'pier6', label: 'PIER6', codes: ['PIER6-101', 'PIER6-103', 'PIER6-202', 'PIER6-203'] },
+  { id: 'lavender', label: 'Lavender', codes: ['LAVENDER'] },
+  { id: 'lilac', label: 'Lilac', codes: ['LILAC'] },
+  { id: 'larc', label: "L'Arc", codes: ['LARC201', 'LARC202', 'LARC203', 'LARC303'] },
+  { id: 'odori', label: 'Odori', codes: ['ODORI501', 'ODORI601'] },
+];
+
 export function getReviewsWorkspace(db: DatabaseSync, user: UserSessionInfo) {
   const props = getScopedProperties(db, user);
   const propIds = props.map((p) => p.id);
-  if (!propIds.length) return { reviews: [], scorecards: [], actions: [], summary: { total: 0, unreplied: 0, openActions: 0 } };
+  if (!propIds.length) {
+    return { reviews: [], scorecards: [], scoreboards: [], actions: [], summary: { total: 0, unreplied: 0, openActions: 0 } };
+  }
   const ph = propIds.map(() => '?').join(',');
 
   const reviews = db
     .prepare(
-      `SELECT r.*, p.name_en AS unit, p.code AS unit_code, p.region
+      `SELECT r.*, p.name_en AS unit, p.code AS unit_code, p.region,
+              (SELECT res.checkin FROM reservations res
+               WHERE res.property_id = r.property_id
+                 AND ((r.reservation_no IS NOT NULL AND res.reservation_no = r.reservation_no)
+                   OR (r.beds24_ref IS NOT NULL AND res.beds24_ref = r.beds24_ref))
+               LIMIT 1) AS stay_checkin,
+              (SELECT res.checkout FROM reservations res
+               WHERE res.property_id = r.property_id
+                 AND ((r.reservation_no IS NOT NULL AND res.reservation_no = r.reservation_no)
+                   OR (r.beds24_ref IS NOT NULL AND res.beds24_ref = r.beds24_ref))
+               LIMIT 1) AS stay_checkout
        FROM reviews r
        JOIN properties p ON p.id = r.property_id
        WHERE r.property_id IN (${ph})
-       ORDER BY CASE WHEN r.reply_status != 'replied' THEN 0 ELSE 1 END, r.review_date DESC
+       ORDER BY r.review_date DESC, r.id DESC
        LIMIT 1000`
     )
     .all(...propIds) as Array<Record<string, unknown>>;
+
+  const avg = (arr: Array<Record<string, unknown>>, field = 'overall_score') => {
+    const nums = arr.map((x) => Number(x[field])).filter((n) => Number.isFinite(n) && n > 0);
+    return nums.length ? Math.round((nums.reduce((a, b) => a + b, 0) / nums.length) * 100) / 100 : null;
+  };
 
   const scorecards = props.map((p) => {
     const unitRevs = reviews.filter((r) => Number(r.property_id) === p.id);
     const abb = unitRevs.filter((r) => r.ota === 'ABB' && r.overall_score !== null);
     const bkg = unitRevs.filter((r) => r.ota === 'BKG' && r.overall_score !== null);
-    const avg = (arr: Array<Record<string, unknown>>, field = 'overall_score') => {
-      const nums = arr.map((x) => Number(x[field])).filter((n) => Number.isFinite(n) && n > 0);
-      return nums.length ? Math.round((nums.reduce((a, b) => a + b, 0) / nums.length) * 100) / 100 : null;
-    };
     const abbAvg = avg(abb);
     const bkgAvg = avg(bkg);
     return {
@@ -688,9 +711,68 @@ export function getReviewsWorkspace(db: DatabaseSync, user: UserSessionInfo) {
     };
   });
 
+  const propByCode = new Map(props.map((p) => [p.code, p]));
+  const scoreboards = REVIEW_GROUPS.map((g) => {
+    const groupProps = g.codes.map((c) => propByCode.get(c)).filter((p): p is NonNullable<typeof p> => Boolean(p));
+    if (!groupProps.length) return null;
+    const gPropIds = new Set(groupProps.map((p) => p.id));
+    const gRevs = reviews.filter((r) => gPropIds.has(Number(r.property_id)));
+    const abb = gRevs.filter((r) => r.ota === 'ABB' && r.overall_score !== null);
+    const bkg = gRevs.filter((r) => r.ota === 'BKG' && r.overall_score !== null);
+    const lowScores = gRevs.filter((r) => {
+      const s = Number(r.overall_score);
+      if (!Number.isFinite(s) || s <= 0) return false;
+      return r.ota === 'ABB' ? s <= 3 : s <= 7;
+    }).length;
+
+    const bkgByUnit =
+      g.id === 'odori'
+        ? groupProps.map((p) => {
+            const uBkg = bkg.filter((r) => Number(r.property_id) === p.id);
+            const shortUnit = p.code.replace(/^ODORI/i, '');
+            return {
+              unitLabel: shortUnit,
+              score: avg(uBkg),
+              count: uBkg.length,
+            };
+          })
+        : null;
+
+    return {
+      groupId: g.id,
+      label: g.label,
+      primaryPropertyId: groupProps[0].id,
+      propertyIds: groupProps.map((p) => p.id),
+      totalReviews: gRevs.length,
+      unreplied: gRevs.filter((r) => r.reply_status !== 'replied').length,
+      abbScore: avg(abb),
+      abbCount: abb.length,
+      bkgScore: avg(bkg),
+      bkgCount: bkg.length,
+      bkgByUnit,
+      lowScores,
+      abbCategories: {
+        cleanliness: avg(abb, 'cleanliness'),
+        location: avg(abb, 'location'),
+        value: avg(abb, 'value_score'),
+        accuracy: avg(abb, 'accuracy'),
+        checkin: null as number | null,
+        communication: null as number | null,
+      },
+      bkgCategories: {
+        cleanliness: avg(bkg, 'cleanliness'),
+        location: avg(bkg, 'location'),
+        value: avg(bkg, 'value_score'),
+        comfort: null as number | null,
+        facilities: null as number | null,
+        staff: null as number | null,
+      },
+    };
+  }).filter((x): x is NonNullable<typeof x> => Boolean(x));
+
   const actions = db
     .prepare(
-      `SELECT a.*, p.name_en AS unit, p.region
+      `SELECT a.*, p.name_en AS unit, p.code AS unit_code, p.region
        FROM review_actions a
        JOIN properties p ON p.id = a.property_id
        WHERE a.property_id IN (${ph})
@@ -707,6 +789,7 @@ export function getReviewsWorkspace(db: DatabaseSync, user: UserSessionInfo) {
   return {
     reviews: reviewsWithRecency,
     scorecards,
+    scoreboards,
     actions,
     summary: {
       total: reviewsWithRecency.length,
@@ -861,4 +944,15 @@ export function upsertReviewAction(
   emitAppEvent({ type: 'reviews_updated', propertyId: input.propertyId });
   scheduleInstantMirrorUpdate(db);
   return { id: actionId, pushedKbId };
+}
+
+export function deleteReviewAction(db: DatabaseSync, user: UserSessionInfo, actionId: number) {
+  const row = db.prepare('SELECT property_id FROM review_actions WHERE id = ?').get(actionId) as
+    | { property_id: number }
+    | undefined;
+  if (!row) return;
+  assertPropertyAccess(user, row.property_id);
+  db.prepare('DELETE FROM review_actions WHERE id = ?').run(actionId);
+  emitAppEvent({ type: 'reviews_updated', propertyId: row.property_id });
+  scheduleInstantMirrorUpdate(db);
 }
