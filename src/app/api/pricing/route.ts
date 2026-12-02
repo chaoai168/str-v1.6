@@ -9,12 +9,23 @@ import {
   submitPriceDecision,
   updatePropertyEconomics,
 } from '@/lib/services/pricing';
+import {
+  getPricingWorkspaceV2,
+  ingestCompetitorRefresh,
+  pushCalendarEditsV2,
+} from '@/lib/services/pricing-v2';
 
 export async function GET(request: Request) {
   try {
     const user = await requireRequestUser();
     const db = getDb();
     const { searchParams } = new URL(request.url);
+
+    if (searchParams.get('mode') === 'v2') {
+      const groupId = searchParams.get('group') || undefined;
+      const data = getPricingWorkspaceV2(db, user, groupId);
+      return NextResponse.json(data);
+    }
 
     // Optional single-date cell drilldown (Comp Breakdown + YoY + Floors + Recent Decisions)
     const detailProp = searchParams.get('propertyId');
@@ -49,10 +60,35 @@ export async function POST(request: Request) {
       propertyId?: number;
       startDate?: string;
       endDate?: string;
-      action?: 'post' | 'keep' | 'edit_final';
+      action?: 'post' | 'keep' | 'edit_final' | 'push_v2' | 'ingest_comps';
       priceJpy?: number;
       note?: string;
+      edits?: Array<{ propertyId: number; date: string; priceJpy: number }>;
+      propertyCode?: string;
+      slot?: number;
+      cleaningFee?: number | null;
+      quotes?: Array<{ date: string; nightRate: number | null; cleaningFee?: number | null; minNights?: number | null }>;
+      availability?: Array<{ date: string; available: boolean }>;
     };
+
+    if (body.action === 'push_v2') {
+      const result = pushCalendarEditsV2(getDb(), user, body.edits || []);
+      return NextResponse.json(result);
+    }
+
+    if (body.action === 'ingest_comps') {
+      if (!body.propertyCode || !body.slot) {
+        return NextResponse.json({ error: 'propertyCode and slot are required' }, { status: 400 });
+      }
+      const result = ingestCompetitorRefresh(getDb(), user, {
+        propertyCode: body.propertyCode,
+        slot: Number(body.slot),
+        cleaningFee: body.cleaningFee,
+        quotes: body.quotes,
+        availability: body.availability,
+      });
+      return NextResponse.json(result);
+    }
 
     if (!body.propertyId || !body.startDate || !body.endDate || !body.action) {
       return NextResponse.json({ error: 'propertyId, startDate, endDate, and action are required' }, { status: 400 });

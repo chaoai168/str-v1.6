@@ -1,0 +1,651 @@
+import type { DatabaseSync } from 'node:sqlite';
+import { recordAudit } from '../db';
+import type { UserSessionInfo } from '../types';
+import { assertPropertyAccess } from './auth';
+import { emitAppEvent } from './events';
+import { refreshAllPipelineHealth } from './health';
+import { scheduleInstantMirrorUpdate } from './mirror';
+import {
+  PROPERTY_GROUPS_V2,
+  calcAirbnbCleaningFee,
+  parseCompetitorMeta,
+  resolvePeriodsForWindow,
+  type PropertyGroupConfig,
+  type ResolvedPeriod,
+} from './pricing-v2-config';
+import { readSettings } from './settings';
+
+export interface ReservationBarV2 {
+  id: number;
+  reservationNo: string;
+  ota: string; // 'ABB' | 'BKG' | other
+  booker: string;
+  guests: number;
+  checkin: string;
+  checkout: string;
+  nights: number;
+  subtotal: number | null;
+  nightlyRate: number | null; // subtotal / nights
+  startIdx: number;           // relative to window start (can be negative if started before tomorrow)
+  visibleStartIdx: number;
+  visibleEndIdx: number;      // exclusive day index in window
+  startsBeforeWindow: boolean;
+  endsAfterWindow: boolean;
+}
+
+export interface UnitPeriodMetricV2 {
+  periodNum: number;
+  occPct: number;
+  bookedNights: number;
+  pickup72hPct: number; // Net (new - cancelled) / remainingNights * 100
+}
+
+export interface UnitCalendarDataV2 {
+  propertyId: number;
+  code: string;
+  name: string;
+  baseGuests: number;
+  floor40: number;
+  cleanCost: number;
+  abbCleanFee: number; // cleanCost / (1 - 0.155)
+  reservations: ReservationBarV2[];
+  b24Prices: Array<number | null>;
+  editPrices: Array<number | null>;
+  periodMetrics: UnitPeriodMetricV2[];
+}
+
+export interface CompetitorDataV2 {
+  slot: number;
+  name: string;
+  shortName: string;
+  bedrooms: string | null;
+  maxGuests: number | null;
+  cleaningFee: number | null;
+  airbnbUrl: string | null;
+  oldestAgeHours: number | null;
+  dailyPrices: Array<number | null>;
+  bookedDays: boolean[];
+  periodOcc: Array<number | null>; // matches periods array order
+}
+
+export interface PricingWorkspaceV2 {
+  pricingWriteOn: boolean;
+  tomorrowIso: string;
+  activeGroupId: string;
+  groups: Array<{ id: string; label: string; region: string }>;
+  dates: string[]; // 365 dates starting from tomorrow (JST)
+  periods: Array<ResolvedPeriod & { groupOccPct: number }>;
+  units: UnitCalendarDataV2[];
+  competitors: CompetitorDataV2[];
+  groupOldestCompHours: number | null;
+}
+
+function jstTomorrowIso(): string {
+  const jstNow = new Date(Date.now() + 9 * 3600_000);
+  const tomorrow = new Date(Date.UTC(jstNow.getUTCFullYear(), jstNow.getUTCMonth(), jstNow.getUTCDate() + 1));
+  return tomorrow.toISOString().slice(0, 10);
+}
+
+function addDaysIso(iso: string, delta: number): string {
+  const [y, m, d] = iso.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d + delta)).toISOString().slice(0, 10);
+}
+
+function diffDaysIso(a: string, b: string): number {
+  return Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86_400_000);
+}
+
+function normalizeOta(ota: string | null | undefined): string {
+  const u = (ota || '').trim().toUpperCase();
+  if (u.includes('BKG') || u.includes('BOOKING')) return 'BKG';
+  if (u.includes('ABB') || u.includes('AIRBNB')) return 'ABB';
+  return u || 'DIRECT';
+}
+
+function hoursSince(isoTs: string | null | undefined, nowMs: number): number | null {
+  if (!isoTs) return null;
+  const parsed = Date.parse(isoTs.includes('T') ? isoTs : `${isoTs.replace(' ', 'T')}Z`);
+  if (!Number.isFinite(parsed)) return null;
+  return Math.max(0, Math.floor((nowMs - parsed) / 3_600_000));
+}
+
+export function getPricingWorkspaceV2(
+  db: DatabaseSync,
+  user: UserSessionInfo,
+  groupId?: string
+): PricingWorkspaceV2 {
+  const settings = readSettings(db);
+  const nowMs = Date.now();
+  const cutoff72hMs = nowMs - 72 * 3_600_000;
+  const tomorrowIso = jstTomorrowIso();
+  const totalDays = 365;
+  const endIso = addDaysIso(tomorrowIso, totalDays - 1);
+
+  // Load permitted properties
+  const allProps = db
+    .prepare(
+      `SELECT p.id, p.code, p.name_en,
+              e.base_guests, e.floor_40, e.clean_cost, e.abb_clean_fee, e.base_rate_b24
+       FROM properties p
+       LEFT JOIN property_economics e ON e.property_id = p.id
+       WHERE p.active = 1`
+    )
+    .all() as Array<{
+    id: number;
+    code: string;
+    name_en: string;
+    base_guests: number | null;
+    floor_40: number | null;
+    clean_cost: number | null;
+    abb_clean_fee: number | null;
+    base_rate_b24: number | null;
+  }>;
+
+  const permittedSet = user.role === 'owner' ? null : new Set(user.allowedPropertyIds);
+  const propByCode = new Map<string, (typeof allProps)[number]>();
+  for (const pr of allProps) {
+    if (permittedSet && !permittedSet.has(pr.id)) continue;
+    propByCode.set(pr.code, pr);
+  }
+
+  const accessibleGroups: PropertyGroupConfig[] = PROPERTY_GROUPS_V2.filter((g) =>
+    g.propertyCodes.some((c) => propByCode.has(c))
+  );
+  const activeGroup =
+    accessibleGroups.find((g) => g.id === groupId) ||
+    accessibleGroups.find((g) => g.id === 'tokinoma') ||
+    accessibleGroups[0];
+
+  if (!activeGroup) {
+    throw new Error('No accessible property groups found');
+  }
+
+  const dates: string[] = [];
+  const dateIndex = new Map<string, number>();
+  for (let i = 0; i < totalDays; i++) {
+    const d = addDaysIso(tomorrowIso, i);
+    dates.push(d);
+    dateIndex.set(d, i);
+  }
+
+  const rawPeriods = resolvePeriodsForWindow(activeGroup.region, tomorrowIso, totalDays);
+  const groupProps = activeGroup.propertyCodes
+    .map((c) => propByCode.get(c))
+    .filter((x): x is NonNullable<typeof x> => Boolean(x));
+  const groupPropIds = groupProps.map((p) => p.id);
+  const propPlaceholders = groupPropIds.map(() => '?').join(',');
+
+  // Fetch all reservations (confirmed + recently cancelled for cancellation-aware 72h pickup)
+  const resRows = db
+    .prepare(
+      `SELECT id, reservation_no, property_id, status, ota, checkin, checkout, nights,
+              guest_first, guest_last, adults, children, subtotal, modified_at
+       FROM reservations
+       WHERE property_id IN (${propPlaceholders})
+         AND status IN ('confirmed', 'cancelled')
+         AND checkout > ?
+         AND checkin <= ?
+       ORDER BY checkin ASC`
+    )
+    .all(...groupPropIds, tomorrowIso, endIso) as Array<{
+    id: number;
+    reservation_no: string;
+    property_id: number;
+    status: string;
+    ota: string;
+    checkin: string;
+    checkout: string;
+    nights: number;
+    guest_first: string;
+    guest_last: string;
+    adults: number;
+    children: number;
+    subtotal: number | null;
+    modified_at: string | null;
+  }>;
+
+  // Fetch daily_rates for group properties across 365 days
+  const rateRows = db
+    .prepare(
+      `SELECT property_id, stay_date, b24_price, final_price
+       FROM daily_rates
+       WHERE property_id IN (${propPlaceholders})
+         AND stay_date >= ? AND stay_date <= ?`
+    )
+    .all(...groupPropIds, tomorrowIso, endIso) as Array<{
+    property_id: number;
+    stay_date: string;
+    b24_price: number | null;
+    final_price: number | null;
+  }>;
+
+  const rateMap = new Map<string, { b24: number | null; final: number | null }>();
+  for (const r of rateRows) {
+    rateMap.set(`${r.property_id}|${r.stay_date}`, { b24: r.b24_price, final: r.final_price });
+  }
+
+  // Track booked nights per unit and per-period group occupancy
+  const unitBookedSets = new Map<number, Set<number>>();
+  const units: UnitCalendarDataV2[] = groupProps.map((pr) => {
+    const bookedSet = new Set<number>();
+    const recentNewNights = new Set<number>();
+    const recentCancelledNights = new Set<number>();
+    const reservations: ReservationBarV2[] = [];
+
+    for (const r of resRows) {
+      if (r.property_id !== pr.id) continue;
+      const modMs = r.modified_at
+        ? Date.parse(r.modified_at.includes('T') ? r.modified_at : `${r.modified_at.replace(' ', 'T')}Z`)
+        : 0;
+      const within72h = Number.isFinite(modMs) && modMs >= cutoff72hMs;
+
+      const sIdx = diffDaysIso(tomorrowIso, r.checkin);
+      const eIdx = diffDaysIso(tomorrowIso, r.checkout); // checkout day index (exclusive for nights)
+
+      if (r.status === 'cancelled') {
+        if (within72h) {
+          for (let d = Math.max(0, sIdx); d < Math.min(totalDays, eIdx); d++) {
+            recentCancelledNights.add(d);
+          }
+        }
+        continue;
+      }
+
+      // Confirmed reservation
+      for (let d = Math.max(0, sIdx); d < Math.min(totalDays, eIdx); d++) {
+        bookedSet.add(d);
+        if (within72h) recentNewNights.add(d);
+      }
+
+      const nights = Math.max(1, r.nights || diffDaysIso(r.checkin, r.checkout));
+      const nightlyRate = r.subtotal != null && nights > 0 ? Math.round(r.subtotal / nights) : null;
+      const booker = `${r.guest_first || ''} ${r.guest_last || ''}`.trim() || r.reservation_no;
+
+      reservations.push({
+        id: r.id,
+        reservationNo: r.reservation_no,
+        ota: normalizeOta(r.ota),
+        booker,
+        guests: Math.max(1, (r.adults || 0) + (r.children || 0)),
+        checkin: r.checkin,
+        checkout: r.checkout,
+        nights,
+        subtotal: r.subtotal != null ? Math.round(r.subtotal) : null,
+        nightlyRate,
+        startIdx: sIdx,
+        visibleStartIdx: Math.max(0, sIdx),
+        visibleEndIdx: Math.min(totalDays, eIdx),
+        startsBeforeWindow: sIdx < 0,
+        endsAfterWindow: eIdx > totalDays,
+      });
+    }
+
+    unitBookedSets.set(pr.id, bookedSet);
+
+    const b24Prices: Array<number | null> = [];
+    const editPrices: Array<number | null> = [];
+    for (let i = 0; i < totalDays; i++) {
+      const cell = rateMap.get(`${pr.id}|${dates[i]}`);
+      const b24 = cell?.b24 ?? null;
+      b24Prices.push(b24);
+      editPrices.push(cell?.final ?? b24);
+    }
+
+    const periodMetrics: UnitPeriodMetricV2[] = rawPeriods.map((p) => {
+      let booked = 0;
+      let netPickupNights = 0;
+      for (let d = p.startIdx; d < p.startIdx + p.remainingNights; d++) {
+        if (bookedSet.has(d)) booked++;
+        if (recentNewNights.has(d)) netPickupNights++;
+        if (recentCancelledNights.has(d) && !bookedSet.has(d)) netPickupNights--;
+      }
+      const occPct = Math.round((booked / Math.max(1, p.remainingNights)) * 100);
+      const pickup72hPct = Math.round((netPickupNights / Math.max(1, p.remainingNights)) * 1000) / 10;
+      return { periodNum: p.num, occPct, bookedNights: booked, pickup72hPct };
+    });
+
+    const cleanCost = pr.clean_cost ?? 0;
+    const abbCleanFee = cleanCost > 0 ? calcAirbnbCleaningFee(cleanCost) : Math.round(pr.abb_clean_fee ?? 0);
+
+    return {
+      propertyId: pr.id,
+      code: pr.code,
+      name: pr.name_en,
+      baseGuests: pr.base_guests ?? 2,
+      floor40: Math.round(pr.floor_40 ?? 0),
+      cleanCost: Math.round(cleanCost),
+      abbCleanFee,
+      reservations,
+      b24Prices,
+      editPrices,
+      periodMetrics,
+    };
+  });
+
+  // Compute group-level occupancy for each period
+  const periods = rawPeriods.map((p) => {
+    let totalSlots = 0;
+    let bookedSlots = 0;
+    for (const pr of groupProps) {
+      const bSet = unitBookedSets.get(pr.id)!;
+      for (let d = p.startIdx; d < p.startIdx + p.remainingNights; d++) {
+        totalSlots++;
+        if (bSet.has(d)) bookedSlots++;
+      }
+    }
+    return {
+      ...p,
+      groupOccPct: Math.round((bookedSlots / Math.max(1, totalSlots)) * 100),
+    };
+  });
+
+  // Load competitors for primary property of the group
+  const primaryPropId = groupProps[0].id;
+  const compRows = db
+    .prepare(
+      `SELECT slot, name, airbnb_url
+       FROM competitors
+       WHERE property_id = ? AND active = 1
+       ORDER BY slot ASC`
+    )
+    .all(primaryPropId) as Array<{ slot: number; name: string; airbnb_url: string | null }>;
+
+  const quoteRows = db
+    .prepare(
+      `SELECT slot, stay_date, night_rate, cleaning_fee, checked_at
+       FROM comp_quotes
+       WHERE property_id = ? AND stay_date >= ? AND stay_date <= ?`
+    )
+    .all(primaryPropId, tomorrowIso, endIso) as Array<{
+    slot: number;
+    stay_date: string;
+    night_rate: number | null;
+    cleaning_fee: number | null;
+    checked_at: string | null;
+  }>;
+
+  const availRows = db
+    .prepare(
+      `SELECT slot, stay_date, available, checked_at
+       FROM comp_availability
+       WHERE property_id = ? AND stay_date >= ? AND stay_date <= ?`
+    )
+    .all(primaryPropId, tomorrowIso, endIso) as Array<{
+    slot: number;
+    stay_date: string;
+    available: number;
+    checked_at: string | null;
+  }>;
+
+  // Fallback latest cleaning fee / checked_at per slot across all dates
+  const compFallbackRows = db
+    .prepare(
+      `SELECT slot, MAX(cleaning_fee) as cf, MIN(checked_at) as oldest_q, MAX(checked_at) as latest_q
+       FROM comp_quotes
+       WHERE property_id = ?
+       GROUP BY slot`
+    )
+    .all(primaryPropId) as Array<{
+    slot: number;
+    cf: number | null;
+    oldest_q: string | null;
+    latest_q: string | null;
+  }>;
+  const compFallbackMap = new Map(compFallbackRows.map((r) => [r.slot, r]));
+
+  const quotesBySlot = new Map<number, Map<string, { rate: number | null; cf: number | null; checkedAt: string | null }>>();
+  for (const q of quoteRows) {
+    if (!quotesBySlot.has(q.slot)) quotesBySlot.set(q.slot, new Map());
+    quotesBySlot.get(q.slot)!.set(q.stay_date, { rate: q.night_rate, cf: q.cleaning_fee, checkedAt: q.checked_at });
+  }
+
+  const availBySlot = new Map<number, Map<string, { available: number; checkedAt: string | null }>>();
+  for (const a of availRows) {
+    if (!availBySlot.has(a.slot)) availBySlot.set(a.slot, new Map());
+    availBySlot.get(a.slot)!.set(a.stay_date, { available: a.available, checkedAt: a.checked_at });
+  }
+
+  let groupOldestCompHours: number | null = null;
+  const competitors: CompetitorDataV2[] = compRows.map((c) => {
+    const meta = parseCompetitorMeta(c.name);
+    const qMap = quotesBySlot.get(c.slot);
+    const aMap = availBySlot.get(c.slot);
+    const fb = compFallbackMap.get(c.slot);
+
+    let cleaningFee: number | null = fb?.cf ?? null;
+    let oldestAgeHours: number | null = null;
+
+    const considerTs = (ts: string | null | undefined) => {
+      const h = hoursSince(ts, nowMs);
+      if (h !== null && (oldestAgeHours === null || h > oldestAgeHours)) {
+        oldestAgeHours = h;
+      }
+    };
+
+    const dailyPrices: Array<number | null> = [];
+    const bookedDays: boolean[] = [];
+    const knownAvailDays: boolean[] = [];
+
+    for (let i = 0; i < totalDays; i++) {
+      const d = dates[i];
+      const q = qMap?.get(d);
+      const a = aMap?.get(d);
+      if (q?.cf && !cleaningFee) cleaningFee = q.cf;
+      if (q?.checkedAt) considerTs(q.checkedAt);
+      if (a?.checkedAt) considerTs(a.checkedAt);
+
+      const isBooked = a ? a.available === 0 : false;
+      bookedDays.push(isBooked);
+      knownAvailDays.push(Boolean(a) || (q !== undefined && q.rate !== null));
+      dailyPrices.push(isBooked ? null : (q?.rate ?? null));
+    }
+
+    if (oldestAgeHours === null && fb?.oldest_q) {
+      considerTs(fb.oldest_q);
+    }
+
+    if (oldestAgeHours !== null) {
+      if (groupOldestCompHours === null || oldestAgeHours > groupOldestCompHours) {
+        groupOldestCompHours = oldestAgeHours;
+      }
+    }
+
+    const periodOcc = periods.map((p) => {
+      let known = 0;
+      let booked = 0;
+      for (let d = p.startIdx; d < p.startIdx + p.remainingNights; d++) {
+        if (knownAvailDays[d]) {
+          known++;
+          if (bookedDays[d]) booked++;
+        }
+      }
+      if (known === 0) return null;
+      return Math.round((booked / known) * 100);
+    });
+
+    return {
+      slot: c.slot,
+      name: c.name,
+      shortName: meta.shortName,
+      bedrooms: meta.bedrooms,
+      maxGuests: meta.maxGuests,
+      cleaningFee: cleaningFee != null ? Math.round(cleaningFee) : null,
+      airbnbUrl: c.airbnb_url,
+      oldestAgeHours,
+      dailyPrices,
+      bookedDays,
+      periodOcc,
+    };
+  });
+
+  return {
+    pricingWriteOn: Boolean(settings.pricing_write_on),
+    tomorrowIso,
+    activeGroupId: activeGroup.id,
+    groups: accessibleGroups.map((g) => ({ id: g.id, label: g.label, region: g.region })),
+    dates,
+    periods,
+    units,
+    competitors,
+    groupOldestCompHours,
+  };
+}
+
+/**
+ * Push edited calendar prices from Price Tab V2.
+ * Allows editing ALL dates including booked dates (never blocks booked dates per owner rule).
+ */
+export function pushCalendarEditsV2(
+  db: DatabaseSync,
+  user: UserSessionInfo,
+  edits: Array<{ propertyId: number; date: string; priceJpy: number }>
+): { updated: number; mode: 'live' | 'safe_preview' } {
+  if (!Array.isArray(edits) || edits.length === 0) {
+    throw new Error('No price edits supplied');
+  }
+
+  const settings = readSettings(db);
+  const mode = settings.pricing_write_on ? 'live' : 'safe_preview';
+  const now = new Date().toISOString();
+
+  for (const item of edits) {
+    assertPropertyAccess(user, item.propertyId);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(item.date)) {
+      throw new Error(`Invalid date: ${item.date}`);
+    }
+    const price = Math.round(Number(item.priceJpy));
+    if (!Number.isFinite(price) || price < 1000) {
+      throw new Error(`Invalid price for ${item.date}: must be >= 1,000`);
+    }
+  }
+
+  db.exec('BEGIN');
+  try {
+    const upsertRate = db.prepare(
+      `INSERT INTO daily_rates (property_id, stay_date, final_price, b24_price, decision_status, decision_updated_at, decision_by, decision_note)
+       VALUES (?, ?, ?, ?, 'posted', ?, ?, ?)
+       ON CONFLICT(property_id, stay_date) DO UPDATE SET
+         final_price = excluded.final_price,
+         b24_price = CASE WHEN ? = 'live' THEN excluded.final_price ELSE daily_rates.b24_price END,
+         decision_status = 'posted',
+         decision_updated_at = excluded.decision_updated_at,
+         decision_by = excluded.decision_by,
+         decision_note = excluded.decision_note`
+    );
+
+    const logDecision = db.prepare(
+      `INSERT INTO price_decision_log (property_id, start_date, end_date, action, price_jpy, prev_price_jpy, mode, status, actor_email)
+       VALUES (?, ?, ?, 'post', ?, ?, ?, 'completed', ?)`
+    );
+
+    const getPrev = db.prepare(`SELECT b24_price FROM daily_rates WHERE property_id = ? AND stay_date = ?`);
+
+    for (const item of edits) {
+      const price = Math.round(Number(item.priceJpy));
+      const prev = getPrev.get(item.propertyId, item.date) as { b24_price: number | null } | undefined;
+      upsertRate.run(
+        item.propertyId,
+        item.date,
+        price,
+        price,
+        now,
+        user.email,
+        mode === 'live' ? 'Pushed from Price Calendar V2' : 'Saved in Safe Preview (Price Calendar V2)',
+        mode
+      );
+      logDecision.run(item.propertyId, item.date, item.date, price, prev?.b24_price ?? null, mode, user.email);
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+
+  recordAudit(db, user.email, 'price_v2_push', 'daily_rates', String(edits.length), null, { mode, count: edits.length });
+  refreshAllPipelineHealth(db);
+  emitAppEvent({ type: 'pricing_updated', propertyId: edits[0]?.propertyId });
+  scheduleInstantMirrorUpdate(db);
+
+  return { updated: edits.length, mode };
+}
+
+/**
+ * Unified bulk competitor refresh receiver for Stage 1 (Mac Mini resumable runner)
+ * and Stage 2 (Antigravity Remote Agents on cloud VM).
+ */
+export function ingestCompetitorRefresh(
+  db: DatabaseSync,
+  user: UserSessionInfo,
+  payload: {
+    propertyCode: string;
+    slot: number;
+    cleaningFee?: number | null;
+    quotes?: Array<{ date: string; nightRate: number | null; cleaningFee?: number | null; minNights?: number | null }>;
+    availability?: Array<{ date: string; available: boolean }>;
+  }
+): { quotesUpserted: number; availabilityUpserted: number } {
+  const prop = db
+    .prepare('SELECT id FROM properties WHERE code = ? AND active = 1')
+    .get(payload.propertyCode) as { id: number } | undefined;
+  if (!prop) throw new Error(`Unknown propertyCode: ${payload.propertyCode}`);
+  assertPropertyAccess(user, prop.id);
+
+  const now = new Date().toISOString();
+  let quotesUpserted = 0;
+  let availabilityUpserted = 0;
+
+  db.exec('BEGIN');
+  try {
+    const upsertQuote = db.prepare(
+      `INSERT INTO comp_quotes (property_id, slot, stay_date, night_rate, cleaning_fee, method, checked_at, min_nights)
+       VALUES (?, ?, ?, ?, ?, 'auto_72h', ?, ?)
+       ON CONFLICT(property_id, slot, stay_date) DO UPDATE SET
+         night_rate = excluded.night_rate,
+         cleaning_fee = COALESCE(excluded.cleaning_fee, comp_quotes.cleaning_fee),
+         method = excluded.method,
+         checked_at = excluded.checked_at,
+         min_nights = COALESCE(excluded.min_nights, comp_quotes.min_nights)`
+    );
+
+    const upsertAvail = db.prepare(
+      `INSERT INTO comp_availability (property_id, slot, stay_date, available, checked_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(property_id, slot, stay_date) DO UPDATE SET
+         available = excluded.available,
+         checked_at = excluded.checked_at`
+    );
+
+    for (const q of payload.quotes || []) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(q.date)) continue;
+      upsertQuote.run(
+        prop.id,
+        payload.slot,
+        q.date,
+        q.nightRate != null ? Math.round(q.nightRate) : null,
+        q.cleaningFee ?? payload.cleaningFee ?? null,
+        now,
+        q.minNights ?? null
+      );
+      quotesUpserted++;
+    }
+
+    for (const a of payload.availability || []) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(a.date)) continue;
+      upsertAvail.run(prop.id, payload.slot, a.date, a.available ? 1 : 0, now);
+      availabilityUpserted++;
+    }
+
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+
+  recordAudit(db, user.email, 'comp_refresh_ingest', 'comp_quotes', `${payload.propertyCode}#${payload.slot}`, null, {
+    quotesUpserted,
+    availabilityUpserted,
+  });
+  emitAppEvent({ type: 'pricing_updated', propertyId: prop.id });
+
+  return { quotesUpserted, availabilityUpserted };
+}

@@ -657,6 +657,57 @@ export const MIGRATIONS: Migration[] = [
       DELETE FROM faq_templates WHERE property_id IS NOT NULL;
     `,
   },
+  {
+    version: 10,
+    name: 'price_v2_comp_availability_and_missing_comps',
+    sql: `
+      CREATE TABLE IF NOT EXISTS comp_availability (
+        property_id INTEGER NOT NULL REFERENCES properties(id) ON DELETE CASCADE,
+        slot INTEGER NOT NULL,
+        stay_date TEXT NOT NULL,
+        available INTEGER NOT NULL DEFAULT 1,
+        checked_at TEXT,
+        PRIMARY KEY (property_id, slot, stay_date)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_comp_avail_lookup ON comp_availability(property_id, stay_date);
+
+      -- Seed Odori 501 / 601 competitors from Price Engine V1.2 Competitors tab
+      INSERT OR IGNORE INTO competitors (property_id, slot, name, airbnb_url, rationale, active)
+      SELECT p.id, v.slot, v.name, v.url, v.rationale, 1
+      FROM properties p
+      JOIN (
+        SELECT 1 AS slot, 'Odori Comp 1 [2BR / 6g]' AS name, 'https://www.airbnb.jp/rooms/1748447650036105341' AS url, 'Similar 2BR apartment benchmark (Price Engine V1.2)' AS rationale
+        UNION ALL SELECT 2, 'Odori Comp 2 [2BR / 6g]', 'https://www.airbnb.jp/rooms/1272676921945218725', 'Similar 2BR apartment benchmark (Price Engine V1.2)'
+        UNION ALL SELECT 3, 'Odori Comp 3 [2BR / 6g]', 'https://www.airbnb.jp/rooms/1382461147484335396', 'Similar 2BR apartment benchmark (Price Engine V1.2)'
+        UNION ALL SELECT 4, 'Odori Comp 4 [2BR / 6g]', 'https://www.airbnb.jp/rooms/1356962836347855612', 'Similar 2BR apartment benchmark (Price Engine V1.2)'
+      ) v
+      WHERE p.code IN ('ODORI501', 'ODORI601');
+
+      -- Seed PIER6-103 competitors from Price Engine V1.2 D_Comps tab
+      INSERT OR IGNORE INTO competitors (property_id, slot, name, airbnb_url, rationale, active)
+      SELECT p.id, v.slot, v.name, v.url, v.rationale, 1
+      FROM properties p
+      JOIN (
+        SELECT 1 AS slot, 'Sushidori [1L / 3g]' AS name, 'https://www.airbnb.com/rooms/1741182212245782353' AS url, 'Selected benchmark (Price Engine V1.2 D_Comps)' AS rationale
+        UNION ALL SELECT 2, 'Julia [1LDK / 3g]', 'https://www.airbnb.com/rooms/1349795981674186793', 'Selected benchmark (Price Engine V1.2 D_Comps)'
+        UNION ALL SELECT 3, 'AMS [1LDK / 3g]', 'https://www.airbnb.com/rooms/1265983300759798432', 'Selected benchmark (Price Engine V1.2 D_Comps)'
+      ) v
+      WHERE p.code = 'PIER6-103';
+
+      -- Seed PIER6-101 / 202 / 203 competitors from Price Engine V1.2 D_Comps tab
+      INSERT OR IGNORE INTO competitors (property_id, slot, name, airbnb_url, rationale, active)
+      SELECT p.id, v.slot, v.name, v.url, v.rationale, 1
+      FROM properties p
+      JOIN (
+        SELECT 1 AS slot, 'Glisten [2LDK / 8g]' AS name, 'https://www.airbnb.com/rooms/42006185' AS url, 'Selected benchmark (Price Engine V1.2 D_Comps)' AS rationale
+        UNION ALL SELECT 2, 'Satorie [2LDK / 6g]', 'https://www.airbnb.com/rooms/1045533744146638729', 'Selected benchmark max 6g (Price Engine V1.2 D_Comps)'
+        UNION ALL SELECT 3, 'Kaihourou [2LDK / 6g]', 'https://www.airbnb.com/rooms/922148672629463395', 'Selected benchmark max 6g (Price Engine V1.2 D_Comps)'
+        UNION ALL SELECT 4, 'Alphabed [2L / 6g]', 'https://www.airbnb.com/rooms/49840040', 'Selected benchmark max 6g (Price Engine V1.2 D_Comps)'
+      ) v
+      WHERE p.code IN ('PIER6-101', 'PIER6-202', 'PIER6-203');
+    `,
+  },
 ];
 
 export function runMigrations(db: DatabaseSync): void {
