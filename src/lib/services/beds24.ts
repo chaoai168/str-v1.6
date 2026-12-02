@@ -36,7 +36,10 @@ interface TokenCache {
   expiresAtMs: number;
 }
 
-const globalForB24 = globalThis as unknown as { __strB24Token?: TokenCache };
+const globalForB24 = globalThis as unknown as {
+  __strB24Token?: TokenCache;
+  __strB24PriceToken?: TokenCache;
+};
 
 export function isBeds24Configured(): boolean {
   return Boolean(process.env.BEDS24_REFRESH_TOKEN && process.env.BEDS24_REFRESH_TOKEN.trim().length > 10);
@@ -67,6 +70,39 @@ async function getBeds24AccessToken(forceRefresh = false): Promise<string> {
     throw new Error('Beds24 token response missing access token');
   }
   globalForB24.__strB24Token = {
+    token: data.token,
+    expiresAtMs: now + Math.max(300, Number(data.expiresIn || 3600)) * 1000,
+  };
+  return data.token;
+}
+
+/**
+ * Dedicated inventory-write token for `Push B24` (`BEDS24_PRICE_REFRESH_TOKEN` with `write:inventory`),
+ * falling back to `BEDS24_REFRESH_TOKEN` so guest messaging and price uploads stay cleanly isolated.
+ */
+async function getBeds24PriceAccessToken(forceRefresh = false): Promise<string> {
+  const priceRt = process.env.BEDS24_PRICE_REFRESH_TOKEN?.trim();
+  if (!priceRt) return getBeds24AccessToken(forceRefresh);
+
+  const now = Date.now();
+  if (!forceRefresh && globalForB24.__strB24PriceToken && globalForB24.__strB24PriceToken.expiresAtMs - 300_000 > now) {
+    return globalForB24.__strB24PriceToken.token;
+  }
+
+  const res = await fetch(`${BEDS24_BASE_URL}/authentication/token`, {
+    method: 'GET',
+    headers: { refreshToken: priceRt, accept: 'application/json' },
+    signal: AbortSignal.timeout(15000),
+  });
+
+  if (!res.ok) {
+    throw new Error(`Beds24 price token exchange failed (HTTP ${res.status})`);
+  }
+  const data = (await res.json()) as { token?: string; expiresIn?: number };
+  if (!data.token) {
+    throw new Error('Beds24 price token response missing access token');
+  }
+  globalForB24.__strB24PriceToken = {
     token: data.token,
     expiresAtMs: now + Math.max(300, Number(data.expiresIn || 3600)) * 1000,
   };
@@ -812,7 +848,7 @@ export async function pushBeds24DailyPrices(
 
   const payload = Array.from(byRoom.entries()).map(([roomId, calendar]) => ({ roomId, calendar }));
 
-  let token = await getBeds24AccessToken(false);
+  let token = await getBeds24PriceAccessToken(false);
   let res = await fetch(`${BEDS24_BASE_URL}/inventory/rooms/calendar`, {
     method: 'POST',
     headers: {
@@ -825,7 +861,7 @@ export async function pushBeds24DailyPrices(
   });
 
   if (res.status === 401) {
-    token = await getBeds24AccessToken(true);
+    token = await getBeds24PriceAccessToken(true);
     res = await fetch(`${BEDS24_BASE_URL}/inventory/rooms/calendar`, {
       method: 'POST',
       headers: {
