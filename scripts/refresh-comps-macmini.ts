@@ -265,15 +265,71 @@ async function sendQuietCompletionSummary(title: string, message: string) {
   }
 }
 
+function extractPriceFromVisibleText(
+  text: string,
+  nights: number,
+  knownCleaningFee: number | null
+): { baseNightly: number | null; cleaningFee: number | null } {
+  let cleaningFee: number | null = knownCleaningFee;
+
+  // 1. Look for explicit Cleaning Fee line
+  const cfMatch = text.match(/(?:cleaning\s*fee|清掃料金|清潔費|清洁费)[^\n¥￥0-9]{0,20}[¥￥]\s*([0-9,]+)/i);
+  if (cfMatch) {
+    const cf = parseYenNumber(cfMatch[1]);
+    if (cf && cf >= 1000) cleaningFee = cf;
+  }
+
+  // 2. Explicit breakdown: "¥68,000 x 2 nights" or "¥68,000 × 2泊" (already excludes cleaning fee!)
+  const breakdownMatch = text.match(/[¥￥]\s*([0-9,]+)\s*[x×]\s*(\d+)\s*(?:night|泊)/i);
+  if (breakdownMatch) {
+    const perNight = parseYenNumber(breakdownMatch[1]);
+    if (perNight && perNight >= 2000) {
+      return { baseNightly: perNight, cleaningFee };
+    }
+  }
+
+  // 3. Explicit per-night headline: "¥68,000 night" or "¥68,000 / night"
+  const perNightMatch = text.match(/[¥￥]\s*([0-9,]+)\s*(?:\/\s*)?(?:night|per\s+night|泊)\b/i);
+  if (perNightMatch) {
+    const perNight = parseYenNumber(perNightMatch[1]);
+    if (perNight && perNight >= 2000) {
+      return { baseNightly: perNight, cleaningFee };
+    }
+  }
+
+  // 4. All-in total: "¥161,300 for 2 nights" or "Total ... ¥161,300" -> strip cleaning fee and divide by nights!
+  const forNightsMatch = text.match(/[¥￥]\s*([0-9,]+)\s*(?:JPY\s*)?(?:for|total\s+for)\s*(\d+)\s*night/i);
+  if (forNightsMatch) {
+    const total = parseYenNumber(forNightsMatch[1]);
+    const n = Math.max(1, parseInt(forNightsMatch[2], 10) || nights);
+    if (total && total >= 2000) {
+      const stripped = cleaningFee && total > cleaningFee ? total - cleaningFee : total;
+      return { baseNightly: Math.round(stripped / n), cleaningFee };
+    }
+  }
+
+  const totalMatch = text.match(/\bTotal\b[^\n¥￥0-9]{0,30}[¥￥]\s*([0-9,]+)/i);
+  if (totalMatch) {
+    const total = parseYenNumber(totalMatch[1]);
+    if (total && total >= 2000) {
+      const stripped = cleaningFee && total > cleaningFee ? total - cleaningFee : total;
+      return { baseNightly: Math.round(stripped / Math.max(1, nights)), cleaningFee };
+    }
+  }
+
+  return { baseNightly: null, cleaningFee };
+}
+
 async function scrapeAirbnbWithPlaywright(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   context: any,
   roomId: string,
-  baseGuests: number
+  baseGuests: number,
+  knownCleaningFee: number | null
 ): Promise<ScrapedListingResult> {
   const page = await context.newPage();
   const availMap = new Map<string, { available: boolean; minNights: number | null }>();
-  let cleaningFee: number | null = null;
+  let cleaningFee: number | null = knownCleaningFee;
   const quoteMap = new Map<string, number>();
 
   page.on('response', async (response: { url: () => string; status: () => number; json: () => Promise<unknown> }) => {
@@ -358,8 +414,15 @@ async function scrapeAirbnbWithPlaywright(
           { waitUntil: 'domcontentloaded', timeout: 25_000 }
         )
         .catch(() => {});
-      await page.waitForTimeout(2500);
+      await page.waitForTimeout(3200);
       page.off('response', onQuoteRes);
+
+      if (!sampledBase) {
+        const bodyText: string = await page.evaluate(() => document.body?.innerText || '').catch(() => '');
+        const parsedDom = extractPriceFromVisibleText(bodyText, minN, cleaningFee);
+        if (parsedDom.cleaningFee && !cleaningFee) cleaningFee = parsedDom.cleaningFee;
+        if (parsedDom.baseNightly) sampledBase = parsedDom.baseNightly;
+      }
 
       if (sampledBase) {
         quoteMap.set(checkIn, sampledBase);
@@ -488,7 +551,10 @@ async function main() {
         pausedItems,
       });
 
-      const res = await scrapeAirbnbWithPlaywright(context, roomId, t.baseGuests);
+      const prevCfRow = db
+        .prepare('SELECT MAX(cleaning_fee) AS cf FROM comp_quotes WHERE property_id = ? AND slot = ?')
+        .get(t.propertyId, t.slot) as { cf: number | null } | undefined;
+      const res = await scrapeAirbnbWithPlaywright(context, roomId, t.baseGuests, prevCfRow?.cf ?? null);
       if (res.status === 'captcha') {
         paused++;
         pausedItems.push(`${t.propertyCode} · ${t.name}`);
