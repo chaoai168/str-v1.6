@@ -87,15 +87,23 @@ describe('Price Tab V2 — Price Engine V1.2 Calendar & Heatmap', () => {
     const day4 = ws0.dates[4];
     const nowIso = new Date().toISOString();
 
-    // Insert 1 confirmed booking (2 nights) and 1 cancelled booking (2 nights) modified within 72h
+    // Insert 1 confirmed booking (2 nights) created within 72h, 1 cancelled booking (2 nights) cancelled within 72h,
+    // and 1 OLD confirmed booking whose modified_at was touched today (must NOT count as pickup!)
+    const oldBookingTs = new Date(Date.now() - 40 * 86_400_000).toISOString();
+    const day6 = ws0.dates[6];
+    const day8 = ws0.dates[8];
     db.prepare(
-      `INSERT INTO reservations (beds24_ref, reservation_no, property_id, status, ota, checkin, checkout, nights, guest_first, adults, subtotal, modified_at)
-       VALUES ('B1', 'R1', 13, 'confirmed', 'ABB', ?, ?, 2, 'Tanaka', 8, 119000, ?)`
-    ).run(day0, day2, nowIso);
+      `INSERT INTO reservations (beds24_ref, reservation_no, property_id, status, ota, checkin, checkout, nights, guest_first, adults, subtotal, received_at, modified_at)
+       VALUES ('B1', 'R1', 13, 'confirmed', 'ABB', ?, ?, 2, 'Tanaka', 8, 119000, ?, ?)`
+    ).run(day0, day2, nowIso, nowIso);
     db.prepare(
-      `INSERT INTO reservations (beds24_ref, reservation_no, property_id, status, ota, checkin, checkout, nights, guest_first, adults, subtotal, modified_at)
-       VALUES ('B2', 'R2', 13, 'cancelled', 'BKG', ?, ?, 2, 'Sato', 6, 100000, ?)`
-    ).run(day2, day4, nowIso);
+      `INSERT INTO reservations (beds24_ref, reservation_no, property_id, status, ota, checkin, checkout, nights, guest_first, adults, subtotal, received_at, cancelled_at, modified_at)
+       VALUES ('B2', 'R2', 13, 'cancelled', 'BKG', ?, ?, 2, 'Sato', 6, 100000, ?, ?, ?)`
+    ).run(day2, day4, oldBookingTs, nowIso, nowIso);
+    db.prepare(
+      `INSERT INTO reservations (beds24_ref, reservation_no, property_id, status, ota, checkin, checkout, nights, guest_first, adults, subtotal, received_at, modified_at)
+       VALUES ('B3', 'R3', 13, 'confirmed', 'BKG', ?, ?, 2, 'OldGuest', 4, 120000, ?, ?)`
+    ).run(day6, day8, oldBookingTs, nowIso);
 
     // Push edited price on a BOOKED date (day0) — must succeed without blocking!
     const pushed = pushCalendarEditsV2(db, OWNER_USER, [{ propertyId: 13, date: day0, priceJpy: 62000 }]);
@@ -117,7 +125,7 @@ describe('Price Tab V2 — Price Engine V1.2 Calendar & Heatmap', () => {
 
     const ws1 = getPricingWorkspaceV2(db, OWNER_USER, 'tokinoma');
     assert.equal(ws1.units[0].abbCleanFee, 34320);
-    assert.equal(ws1.units[0].reservations.length, 1); // Cancelled stay excluded from Calendar bars
+    assert.equal(ws1.units[0].reservations.length, 2); // B1 + B3 (cancelled B2 excluded)
     assert.equal(ws1.units[0].reservations[0].nightlyRate, 59500);
     assert.equal(ws1.units[0].editPrices[0], 62000);
     assert.equal(ws1.competitors[0].oldestAgeHours, 0);

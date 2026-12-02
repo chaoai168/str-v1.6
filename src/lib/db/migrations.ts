@@ -708,6 +708,16 @@ export const MIGRATIONS: Migration[] = [
       WHERE p.code IN ('PIER6-101', 'PIER6-202', 'PIER6-203');
     `,
   },
+  {
+    version: 11,
+    name: 'reservations_cancelled_at_for_exact_pickup_72h',
+    sql: `
+      ALTER TABLE reservations ADD COLUMN cancelled_at TEXT;
+      UPDATE reservations
+      SET cancelled_at = modified_at
+      WHERE status = 'cancelled' AND cancelled_at IS NULL;
+    `,
+  },
 ];
 
 export function runMigrations(db: DatabaseSync): void {

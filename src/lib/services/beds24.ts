@@ -394,8 +394,8 @@ export async function runIncrementalSync(db: DatabaseSync): Promise<Beds24SyncSu
     `INSERT INTO reservations (
        beds24_ref, reservation_no, property_id, status, ota, checkin, checkout, nights,
        guest_first, guest_last, guest_lang, lang_source, adults, children, act_ttl, phone, email, country,
-       subtotal, cleaning_fee, commission, payout, clean_status, received_at, modified_at, synced_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       subtotal, cleaning_fee, commission, payout, clean_status, received_at, cancelled_at, modified_at, synced_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(beds24_ref) DO UPDATE SET
        reservation_no = excluded.reservation_no,
        property_id = excluded.property_id,
@@ -437,6 +437,7 @@ export async function runIncrementalSync(db: DatabaseSync): Promise<Beds24SyncSu
          ELSE reservations.payout
        END,
        received_at = COALESCE(reservations.received_at, excluded.received_at),
+       cancelled_at = COALESCE(excluded.cancelled_at, reservations.cancelled_at),
        modified_at = excluded.modified_at,
        synced_at = excluded.synced_at`
   );
@@ -490,6 +491,11 @@ export async function runIncrementalSync(db: DatabaseSync): Promise<Beds24SyncSu
       const defaultClean = propRegionRow?.region === 'Sapporo' ? 'Skip' : 'N_Send';
 
       const bookingTimeStr = b.bookingTime ? String(b.bookingTime) : null;
+      const cancelTimeStr = b.cancelTime
+        ? String(b.cancelTime)
+        : status === 'cancelled'
+          ? String(b.modifiedTime || now)
+          : null;
       upsertBooking.run(
         b24Ref,
         String(b.apiReference || b24Ref),
@@ -515,6 +521,7 @@ export async function runIncrementalSync(db: DatabaseSync): Promise<Beds24SyncSu
         fin.payout,
         defaultClean,
         bookingTimeStr,
+        cancelTimeStr,
         String(b.modifiedTime || now),
         now
       );
@@ -682,9 +689,17 @@ export async function runIncrementalSync(db: DatabaseSync): Promise<Beds24SyncSu
       AND payout IS NOT NULL AND payout > 0
       AND (act_clean IS NULL OR mgmt_fee IS NULL OR margin IS NULL);
   `);
+  // 4. Sync live 365-day Beds24 calendar prices into daily_rates (non-blocking)
+  let pricesUpdated = 0;
+  try {
+    pricesUpdated = await syncBeds24DailyPrices(db);
+  } catch (priceErr) {
+    console.warn('Beds24 daily price sync skipped:', priceErr instanceof Error ? priceErr.message : priceErr);
+  }
+
   refreshAllPipelineHealth(db);
 
-  if (updated > 0 || messagesChecked > 0) {
+  if (updated > 0 || messagesChecked > 0 || pricesUpdated > 0) {
     emitAppEvent({ type: 'sync_completed' });
     scheduleInstantMirrorUpdate(db);
   }
@@ -695,8 +710,79 @@ export async function runIncrementalSync(db: DatabaseSync): Promise<Beds24SyncSu
     bookingsChecked: rawBookings.length,
     messagesChecked,
     updated,
-    detail: `Synced ${propertiesSynced} units, ${updated} active bookings, ${messagesChecked} messages (read-only).`,
+    detail: `Synced ${propertiesSynced} units, ${updated} active bookings, ${messagesChecked} messages, ${pricesUpdated} daily rates (read-only).`,
   };
+}
+
+/**
+ * Fetches live 365-day room prices from Beds24 v2 `/inventory/rooms/calendar`
+ * and updates `daily_rates.b24_price` + `b24_fetched_at`.
+ */
+export async function syncBeds24DailyPrices(db: DatabaseSync): Promise<number> {
+  if (!isBeds24Configured()) return 0;
+
+  const props = db
+    .prepare(
+      `SELECT id, beds24_room_id FROM properties
+       WHERE active = 1 AND beds24_room_id IS NOT NULL AND TRIM(beds24_room_id) != ''`
+    )
+    .all() as Array<{ id: number; beds24_room_id: string }>;
+  if (props.length === 0) return 0;
+
+  const jstNow = new Date(Date.now() + 9 * 3600_000);
+  const startDate = new Date(Date.UTC(jstNow.getUTCFullYear(), jstNow.getUTCMonth(), jstNow.getUTCDate() + 1))
+    .toISOString()
+    .slice(0, 10);
+  const endDate = new Date(Date.UTC(jstNow.getUTCFullYear(), jstNow.getUTCMonth(), jstNow.getUTCDate() + 365))
+    .toISOString()
+    .slice(0, 10);
+  const fetchedAt = new Date().toISOString();
+
+  const upsertRate = db.prepare(
+    `INSERT INTO daily_rates (property_id, stay_date, b24_price, b24_fetched_at)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(property_id, stay_date) DO UPDATE SET
+       b24_price = excluded.b24_price,
+       b24_fetched_at = excluded.b24_fetched_at`
+  );
+
+  let totalUpserted = 0;
+  for (const prop of props) {
+    const roomId = String(prop.beds24_room_id).trim();
+    const url = `${BEDS24_BASE_URL}/inventory/rooms/calendar?roomId=${encodeURIComponent(roomId)}&startDate=${startDate}&endDate=${endDate}&includePrices=true`;
+    const rows = await beds24GetAllPages(url, 5);
+    if (rows.length === 0) continue;
+
+    db.exec('BEGIN');
+    try {
+      for (const item of rows) {
+        const cal = Array.isArray(item.calendar) ? (item.calendar as Array<Record<string, unknown>>) : [];
+        for (const seg of cal) {
+          const from = String(seg.from || '').slice(0, 10);
+          const to = String(seg.to || from).slice(0, 10);
+          const priceRaw = seg.price1 ?? seg.price;
+          const price = priceRaw !== null && priceRaw !== undefined && priceRaw !== '' ? Math.round(Number(priceRaw)) : null;
+          if (!from || price === null || !Number.isFinite(price) || price <= 0) continue;
+
+          const startMs = Date.parse(`${from}T00:00:00Z`);
+          const endMs = Date.parse(`${to}T00:00:00Z`);
+          if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) continue;
+
+          for (let ms = startMs; ms <= endMs; ms += 86_400_000) {
+            const iso = new Date(ms).toISOString().slice(0, 10);
+            if (iso < startDate || iso > endDate) continue;
+            upsertRate.run(prop.id, iso, price, fetchedAt);
+            totalUpserted++;
+          }
+        }
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+  return totalUpserted;
 }
 
 /**

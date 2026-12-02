@@ -175,11 +175,11 @@ export function getPricingWorkspaceV2(
   const groupPropIds = groupProps.map((p) => p.id);
   const propPlaceholders = groupPropIds.map(() => '?').join(',');
 
-  // Fetch all reservations (confirmed + recently cancelled for cancellation-aware 72h pickup)
+  // Fetch all reservations (confirmed + cancelled for exact V1.2 bookingTime (+1) / cancelTime (-1) 72h pickup)
   const resRows = db
     .prepare(
       `SELECT id, reservation_no, property_id, status, ota, checkin, checkout, nights,
-              guest_first, guest_last, adults, children, subtotal, modified_at
+              guest_first, guest_last, adults, children, subtotal, received_at, cancelled_at, modified_at
        FROM reservations
        WHERE property_id IN (${propPlaceholders})
          AND status IN ('confirmed', 'cancelled')
@@ -201,6 +201,8 @@ export function getPricingWorkspaceV2(
     adults: number;
     children: number;
     subtotal: number | null;
+    received_at: string | null;
+    cancelled_at: string | null;
     modified_at: string | null;
   }>;
 
@@ -224,37 +226,47 @@ export function getPricingWorkspaceV2(
     rateMap.set(`${r.property_id}|${r.stay_date}`, { b24: r.b24_price, final: r.final_price });
   }
 
+  const parseTsMs = (ts: string | null | undefined): number => {
+    if (!ts) return NaN;
+    return Date.parse(ts.includes('T') ? ts : `${ts.replace(' ', 'T')}Z`);
+  };
+
   // Track booked nights per unit and per-period group occupancy
   const unitBookedSets = new Map<number, Set<number>>();
   const units: UnitCalendarDataV2[] = groupProps.map((pr) => {
     const bookedSet = new Set<number>();
-    const recentNewNights = new Set<number>();
-    const recentCancelledNights = new Set<number>();
+    // Exact Price Engine V1.2 B24_Reservation_Events net delta per day index:
+    // +1 per night when bookingTime (received_at) is in (now - 72h, now]
+    // -1 per night when cancelTime (cancelled_at) is in (now - 72h, now]
+    const netPickupByDay = new Map<number, number>();
     const reservations: ReservationBarV2[] = [];
 
     for (const r of resRows) {
       if (r.property_id !== pr.id) continue;
-      const modMs = r.modified_at
-        ? Date.parse(r.modified_at.includes('T') ? r.modified_at : `${r.modified_at.replace(' ', 'T')}Z`)
-        : 0;
-      const within72h = Number.isFinite(modMs) && modMs >= cutoff72hMs;
+      const createdMs = parseTsMs(r.received_at);
+      const cancelledMs = r.status === 'cancelled' ? parseTsMs(r.cancelled_at ?? r.modified_at) : NaN;
+      const createdIn72h = Number.isFinite(createdMs) && createdMs > cutoff72hMs && createdMs <= nowMs;
+      const cancelledIn72h = Number.isFinite(cancelledMs) && cancelledMs > cutoff72hMs && cancelledMs <= nowMs;
 
       const sIdx = diffDaysIso(tomorrowIso, r.checkin);
       const eIdx = diffDaysIso(tomorrowIso, r.checkout); // checkout day index (exclusive for nights)
 
-      if (r.status === 'cancelled') {
-        if (within72h) {
+      if (createdIn72h || cancelledIn72h) {
+        const delta = (createdIn72h ? 1 : 0) + (cancelledIn72h ? -1 : 0);
+        if (delta !== 0) {
           for (let d = Math.max(0, sIdx); d < Math.min(totalDays, eIdx); d++) {
-            recentCancelledNights.add(d);
+            netPickupByDay.set(d, (netPickupByDay.get(d) || 0) + delta);
           }
         }
+      }
+
+      if (r.status === 'cancelled') {
         continue;
       }
 
       // Confirmed reservation
       for (let d = Math.max(0, sIdx); d < Math.min(totalDays, eIdx); d++) {
         bookedSet.add(d);
-        if (within72h) recentNewNights.add(d);
       }
 
       const nights = Math.max(1, r.nights || diffDaysIso(r.checkin, r.checkout));
@@ -296,8 +308,7 @@ export function getPricingWorkspaceV2(
       let netPickupNights = 0;
       for (let d = p.startIdx; d < p.startIdx + p.remainingNights; d++) {
         if (bookedSet.has(d)) booked++;
-        if (recentNewNights.has(d)) netPickupNights++;
-        if (recentCancelledNights.has(d) && !bookedSet.has(d)) netPickupNights--;
+        netPickupNights += netPickupByDay.get(d) || 0;
       }
       const occPct = Math.round((booked / Math.max(1, p.remainingNights)) * 100);
       const pickup72hPct = Math.round((netPickupNights / Math.max(1, p.remainingNights)) * 1000) / 10;
@@ -434,9 +445,9 @@ export function getPricingWorkspaceV2(
       if (q?.checkedAt) considerTs(q.checkedAt);
       if (a?.checkedAt) considerTs(a.checkedAt);
 
-      const isBooked = a ? a.available === 0 : false;
+      const isBooked = a ? a.available === 0 : q !== undefined && q.rate === null;
       bookedDays.push(isBooked);
-      knownAvailDays.push(Boolean(a) || (q !== undefined && q.rate !== null));
+      knownAvailDays.push(Boolean(a) || q !== undefined);
       dailyPrices.push(isBooked ? null : (q?.rate ?? null));
     }
 
