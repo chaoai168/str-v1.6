@@ -6,6 +6,7 @@ import {
   LogOut,
   MessageSquare,
   Settings,
+  Star,
   TrendingUp,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
@@ -16,9 +17,10 @@ import { MessagesView } from './MessagesView';
 import { PricingView } from './PricingView';
 import { PropertiesView } from './PropertiesView';
 import { ReportsView } from './ReportsView';
+import { ReviewsView } from './ReviewsView';
 import { SettingsView } from './SettingsView';
 
-type TabKey = 'messages' | 'properties' | 'pricing' | 'reports' | 'settings';
+type TabKey = 'messages' | 'properties' | 'pricing' | 'reviews' | 'reports' | 'settings';
 type SettingsSection = 'health' | 'operations' | 'ai' | 'team' | 'tax';
 
 export function AppShell({
@@ -87,6 +89,7 @@ export function AppShell({
   }> = [
     { key: 'messages', label: lang === 'ja' ? '受信箱' : 'Inbox', icon: MessageSquare },
     { key: 'pricing', label: lang === 'ja' ? '料金' : 'Price', icon: TrendingUp },
+    { key: 'reviews', label: lang === 'ja' ? 'レビュー' : 'Reviews', icon: Star },
     { key: 'reports', label: lang === 'ja' ? '集計' : 'Reports', icon: BarChart3 },
     { key: 'properties', label: lang === 'ja' ? '物件' : 'Units', icon: Building2 },
     {
@@ -120,6 +123,8 @@ export function AppShell({
             sseTick={sseTick}
             onOpenSettings={() => openSettingsAt('operations')}
           />
+        ) : activeTab === 'reviews' ? (
+          <ReviewsView user={initialUser} lang={lang} sseTick={sseTick} />
         ) : activeTab === 'reports' ? (
           <ReportsView
             user={initialUser}

@@ -650,12 +650,12 @@ export function getReviewsWorkspace(db: DatabaseSync, user: UserSessionInfo) {
 
   const reviews = db
     .prepare(
-      `SELECT r.*, p.name_en AS unit, p.region
+      `SELECT r.*, p.name_en AS unit, p.code AS unit_code, p.region
        FROM reviews r
        JOIN properties p ON p.id = r.property_id
        WHERE r.property_id IN (${ph})
        ORDER BY CASE WHEN r.reply_status != 'replied' THEN 0 ELSE 1 END, r.review_date DESC
-       LIMIT 250`
+       LIMIT 1000`
     )
     .all(...propIds) as Array<Record<string, unknown>>;
 
@@ -671,6 +671,7 @@ export function getReviewsWorkspace(db: DatabaseSync, user: UserSessionInfo) {
     const bkgAvg = avg(bkg);
     return {
       propertyId: p.id,
+      code: p.code,
       unit: p.name_en,
       region: p.region,
       totalReviews: unitRevs.length,
@@ -682,6 +683,7 @@ export function getReviewsWorkspace(db: DatabaseSync, user: UserSessionInfo) {
       cleanliness: avg(unitRevs, 'cleanliness'),
       location: avg(unitRevs, 'location'),
       valueScore: avg(unitRevs, 'value_score'),
+      accuracy: avg(unitRevs, 'accuracy'),
       alert: (abbAvg !== null && abbAvg < 4.7) || (bkgAvg !== null && bkgAvg < 8.5),
     };
   });

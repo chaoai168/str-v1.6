@@ -62,7 +62,7 @@ export function SettingsView({
   initialSection?: SettingsSection;
   onLangChange: (next: UiLang) => void;
   onSendModeChange: (next: SendMode) => void;
-  onNavigateTab?: (tab: 'messages' | 'properties' | 'pricing' | 'reports' | 'settings') => void;
+  onNavigateTab?: (tab: 'messages' | 'properties' | 'pricing' | 'reviews' | 'reports' | 'settings') => void;
   onSignOut?: () => void;
 }) {
   const [section, setSection] = useState<SettingsSection>(initialSection);

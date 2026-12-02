@@ -14,7 +14,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { FinancialUnitRow, ReportPeriodKey } from '@/lib/services/reports';
 import type { UiLang, UserSessionInfo } from '@/lib/types';
 
-type ReportsSubTab = 'financial' | 'tax' | 'reviews';
+type ReportsSubTab = 'financial' | 'tax';
 type DotColor = 'green' | 'amber' | 'red';
 
 interface TrendPoint {
@@ -713,19 +713,6 @@ export function ReportsView({
                 }`}
               >
                 Tax
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={subTab === 'reviews'}
-                aria-label="Reviews"
-                title="Reviews"
-                onClick={() => setSubTab('reviews')}
-                className={`px-2 sm:px-2.5 py-1 rounded-[10px] text-[12px] font-semibold transition-all inline-flex items-center justify-center cursor-pointer ${
-                  subTab === 'reviews' ? 'bg-[var(--surface)] text-[var(--text)] shadow-sm' : 'text-[var(--text-secondary)]'
-                }`}
-              >
-                <Dot color="amber" />
               </button>
             </div>
             {subTab === 'financial' && financial && financial.issues.length > 0 && (
