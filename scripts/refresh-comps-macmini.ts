@@ -351,7 +351,13 @@ async function scrapeAirbnbWithPlaywright(
   try {
     const baseUrl = `https://www.airbnb.com/rooms/${roomId}?adults=${baseGuests}&currency=JPY`;
     await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 35_000 });
-    await page.waitForTimeout(4500);
+
+    // Scroll down to trigger Airbnb's lazy-loaded PdpAvailabilityCalendar and wait up to 12s
+    for (let attempt = 0; attempt < 6; attempt++) {
+      if (availMap.size > 0) break;
+      await page.evaluate((y: number) => window.scrollTo(0, y), attempt * 500).catch(() => {});
+      await page.waitForTimeout(2000);
+    }
 
     const html: string = await page.content();
     const visibleText: string = await page.evaluate(() => document.body?.innerText || '').catch(() => '');
@@ -366,6 +372,24 @@ async function scrapeAirbnbWithPlaywright(
         availability: [],
         quotes: [],
       };
+    }
+
+    // Fallback: parse Airbnb SSR deferred-state JSON embedded in HTML if calendar wasn't captured via XHR
+    if (availMap.size === 0) {
+      const ssrScripts: string[] = await page
+        .evaluate(() =>
+          Array.from(document.querySelectorAll('script[id^="data-deferred-state"], script[type="application/json"]'))
+            .map((s) => s.textContent || '')
+            .filter((t) => t.includes('calendarDate'))
+        )
+        .catch(() => []);
+      for (const txt of ssrScripts) {
+        try {
+          extractCalendarDaysFromJson(JSON.parse(txt), availMap);
+        } catch {
+          // ignore
+        }
+      }
     }
 
     // Advance calendar next-month arrow a few times to pull full 12 months of PdpAvailabilityCalendar
@@ -449,9 +473,14 @@ async function scrapeAirbnbWithPlaywright(
       cleaningFee,
     }));
 
+    const samplePreview = quotes
+      .slice(0, 2)
+      .map((q) => `${q.date}: ${q.nightRate?.toLocaleString()}`)
+      .join(', ');
+
     return {
       status: 'ok',
-      note: `${availability.length}d calendar, ${quotes.length} base quotes${cleaningFee ? `, C:${cleaningFee.toLocaleString()}` : ''}`,
+      note: `${availability.length}d calendar, ${quotes.length} base quotes${samplePreview ? ` (${samplePreview})` : ''}${cleaningFee ? `, C:${cleaningFee.toLocaleString()}` : ''}`,
       cleaningFee,
       availability,
       quotes,
