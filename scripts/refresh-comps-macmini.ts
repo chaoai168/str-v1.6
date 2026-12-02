@@ -335,14 +335,14 @@ async function scrapeAirbnbWithPlaywright(
   let cleaningFee: number | null = knownCleaningFee;
   const quoteMap = new Map<string, number>();
 
-  page.on('response', async (response: { url: () => string; status: () => number; json: () => Promise<unknown> }) => {
+  page.on('response', async (response: { url: () => string; status: () => number; text: () => Promise<string> }) => {
     const u = response.url();
     if (response.status() !== 200) return;
-    if (!u.includes('PdpAvailabilityCalendar') && !u.includes('StaysPdpSections') && !u.includes('PdpPlatformSections')) {
-      return;
-    }
+    if (!u.includes('/api/v3/') && !u.includes('graphql')) return;
     try {
-      const json = await response.json();
+      const txt = await response.text();
+      if (!txt || (!txt.includes('calendarDate') && !txt.includes('Cleaning') && !txt.includes('cleaning'))) return;
+      const json = JSON.parse(txt);
       extractCalendarDaysFromJson(json, availMap);
       const pb = extractPriceBreakdownFromJson(json);
       if (pb.cleaningFee && !cleaningFee) cleaningFee = pb.cleaningFee;
@@ -351,17 +351,50 @@ async function scrapeAirbnbWithPlaywright(
     }
   });
 
+  const extractDomCalendarDays = async () => {
+    const domDays: Array<{ date: string; available: boolean }> = await page
+      .evaluate(() => {
+        const out: Array<{ date: string; available: boolean }> = [];
+        const nodes = document.querySelectorAll('[data-testid^="calendar-day-"]');
+        for (const el of Array.from(nodes)) {
+          const tid = el.getAttribute('data-testid') || '';
+          const mIso = tid.match(/(\d{4})-(\d{2})-(\d{2})/);
+          const mUs = tid.match(/(\d{2})\/(\d{2})\/(\d{4})/);
+          let iso = '';
+          if (mIso) {
+            iso = `${mIso[1]}-${mIso[2]}-${mIso[3]}`;
+          } else if (mUs) {
+            iso = `${mUs[3]}-${mUs[1]}-${mUs[2]}`;
+          }
+          if (!iso) continue;
+          const blocked =
+            el.getAttribute('data-is-day-blocked') === 'true' ||
+            el.getAttribute('aria-disabled') === 'true' ||
+            (el as HTMLButtonElement).disabled === true;
+          out.push({ date: iso, available: !blocked });
+        }
+        return out;
+      })
+      .catch(() => []);
+    for (const d of domDays) {
+      if (!availMap.has(d.date)) {
+        availMap.set(d.date, { available: d.available, minNights: null });
+      }
+    }
+  };
+
   try {
     const baseUrl = `https://www.airbnb.com/rooms/${roomId}?adults=${baseGuests}&currency=JPY`;
     await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 35_000 });
 
-    // Scroll down to trigger Airbnb's lazy-loaded PdpAvailabilityCalendar and wait up to 12s
-    for (let attempt = 0; attempt < 6; attempt++) {
+    // Scroll down to trigger Airbnb's lazy-loaded calendar and wait up to 14s
+    for (let attempt = 0; attempt < 7; attempt++) {
       if (availMap.size > 0) break;
-      await page.evaluate((y: number) => window.scrollTo(0, y), attempt * 500).catch(() => {});
+      await page.evaluate((y: number) => window.scrollTo(0, y), attempt * 600).catch(() => {});
       await page.waitForTimeout(2000);
     }
 
+    const finalUrl: string = page.url();
     const html: string = await page.content();
     const visibleText: string = await page.evaluate(() => document.body?.innerText || '').catch(() => '');
     const pageTitle: string = await page.title().catch(() => '');
@@ -377,7 +410,16 @@ async function scrapeAirbnbWithPlaywright(
       };
     }
 
-    // Fallback: parse Airbnb SSR deferred-state JSON embedded in HTML if calendar wasn't captured via XHR
+    if (!finalUrl.includes(`/rooms/${roomId}`)) {
+      return {
+        status: 'error',
+        note: `Listing redirected/delisted (${finalUrl.slice(0, 80)})`,
+        availability: [],
+        quotes: [],
+      };
+    }
+
+    // Fallback 1: parse Airbnb SSR deferred-state JSON embedded in HTML if calendar wasn't captured via XHR
     if (availMap.size === 0) {
       const ssrScripts: string[] = await page
         .evaluate(() =>
@@ -395,12 +437,16 @@ async function scrapeAirbnbWithPlaywright(
       }
     }
 
-    // Advance calendar next-month arrow a few times to pull full 12 months of PdpAvailabilityCalendar
+    // Fallback 2: read rendered DOM calendar cells directly
+    await extractDomCalendarDays();
+
+    // Advance calendar next-month arrow a few times to pull full 12 months
     for (let step = 0; step < 5; step++) {
       const nextBtn = page.locator('button[aria-label*="next month" i], button[aria-label*="Move forward" i]').first();
       if ((await nextBtn.count()) === 0) break;
       await nextBtn.click({ timeout: 3000 }).catch(() => {});
       await page.waitForTimeout(900);
+      await extractDomCalendarDays();
     }
 
     // Sample up to 6 open check-in dates across the next 180 days to capture guest-adjusted base nightly rate (cleaning fee stripped)
@@ -468,7 +514,7 @@ async function scrapeAirbnbWithPlaywright(
     if (availMap.size === 0 && quoteMap.size === 0) {
       return {
         status: 'error',
-        note: `Loaded page (${html.length} bytes) but no calendar/price GraphQL data captured`,
+        note: `No calendar data (${html.length}b, title="${pageTitle.slice(0, 50)}", url=${finalUrl.slice(0, 65)})`,
         availability: [],
         quotes: [],
       };
@@ -569,9 +615,11 @@ async function main() {
     userAgent:
       'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
   });
-  await context.addInitScript(() => {
-    Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
-  });
+  if (!visible) {
+    await context.addInitScript(() => {
+      Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+    });
+  }
   await context.addCookies([
     { name: 'currency', value: 'JPY', domain: '.airbnb.com', path: '/' },
   ]);
