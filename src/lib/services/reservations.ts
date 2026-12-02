@@ -375,6 +375,12 @@ export function renderReservationTemplate(
   };
 }
 
+function normalizeDraftOrigin(origin: string | null | undefined): DraftOrigin {
+  if (origin === 'template') return 'template';
+  if (origin === 'ai' || origin === 'ai_draft') return 'ai';
+  return 'manual';
+}
+
 /**
  * Synchronous <50ms SQLite save — keeps origin & template_hash cleanly separate from body.
  */
@@ -403,7 +409,7 @@ export function saveReservationDraft(
 
   // Determine true origin cleanly: never conflate edited text with raw template text
   const normalizedBodyHash = computeTemplateHash(input.body);
-  let effectiveOrigin: DraftOrigin = input.origin || 'manual';
+  let effectiveOrigin: DraftOrigin = normalizeDraftOrigin(input.origin);
   if (effectiveOrigin === 'template' && input.templateHash && input.templateHash !== normalizedBodyHash) {
     effectiveOrigin = 'manual';
   }
@@ -738,7 +744,7 @@ export async function executeSendMessage(
       .run(
         res.id,
         input.templateKey ?? null,
-        input.origin || 'manual',
+        normalizeDraftOrigin(input.origin),
         input.language,
         body,
         input.bodyJa ?? null,

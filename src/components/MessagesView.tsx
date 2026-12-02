@@ -590,7 +590,7 @@ export function MessagesView({
           language: (detail?.reservation.guest_lang || 'en') as MessageLang,
           templateKey:
             selectedTemplate && !['Saved', 'AI_Draft', 'AI_Instr'].includes(selectedTemplate) ? selectedTemplate : null,
-          origin: selectedTemplate === 'AI_Draft' ? 'ai_draft' : selectedTemplate ? 'template' : 'manual',
+          origin: selectedTemplate === 'AI_Draft' ? 'ai' : selectedTemplate ? 'template' : 'manual',
           idempotencyKey: key,
         }),
       });
