@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { recordAudit } from '../db';
 import type { UserSessionInfo } from '../types';
 import { assertPropertyAccess } from './auth';
-import { runGeminiCli } from './ai';
+import { isAgyCliInstalled, isAgyModel, runGeminiCli } from './ai';
 import { emitAppEvent } from './events';
 import { refreshAllPipelineHealth } from './health';
 import { createKbEntry } from './kb';
@@ -1042,7 +1042,8 @@ export async function analyzePropertyGroupReviews(
     .filter((x): x is string => Boolean(x));
 
   const settings = readSettings(db);
-  const model = settings.ai_model_fast || 'gemini-2.5-flash';
+  const configuredModel = settings.ai_model_fast || 'gemini-2.5-flash';
+  const model = isAgyModel(configuredModel) && !isAgyCliInstalled() ? 'gemini-2.5-flash' : configuredModel;
 
   if (textLines.length === 0) {
     return {
