@@ -13,6 +13,7 @@
  *   npx tsx scripts/refresh-comps-macmini.ts [--dry-run] [--reset]
  */
 
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -20,6 +21,60 @@ import { DatabaseSync } from 'node:sqlite';
 const CHECKPOINT_PATH = path.resolve(process.cwd(), 'data/comp-refresh-checkpoint.json');
 const DB_PATH = path.resolve(process.cwd(), 'data/str-unified.sqlite');
 const CYCLE_HOURS = 72;
+const NOTIFY_WEBHOOK_URL = process.env.COMP_NOTIFY_WEBHOOK_URL || '';
+
+function reportProgressToDb(
+  db: DatabaseSync | null,
+  dryRun: boolean,
+  status: {
+    state: 'idle' | 'running' | 'paused_captcha' | 'done';
+    source: 'mac_mini' | 'cloud_vm';
+    cycleStartedAt: string;
+    completedCount: number;
+    totalCount: number;
+    currentComp: string | null;
+    pausedItems: string[];
+  }
+) {
+  if (!db || dryRun) return;
+  const now = new Date().toISOString();
+  const payload = {
+    ...status,
+    updatedAt: now,
+    lastCompletedAt: status.state === 'done' ? now : undefined,
+  };
+  try {
+    db.prepare(
+      `INSERT INTO settings (key, value_json, updated_at)
+       VALUES ('comp_refresh_status', ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`
+    ).run(JSON.stringify(payload), now);
+  } catch {
+    // non-fatal
+  }
+}
+
+async function sendQuietCompletionSummary(title: string, message: string) {
+  // 1. Optional mobile push webhook (e.g., free ntfy.sh/your-private-topic or Telegram/LINE bridge)
+  if (NOTIFY_WEBHOOK_URL) {
+    try {
+      await fetch(NOTIFY_WEBHOOK_URL, {
+        method: 'POST',
+        headers: { 'Title': title, 'Priority': 'default' },
+        body: message,
+        signal: AbortSignal.timeout(10_000),
+      });
+    } catch {
+      // non-fatal
+    }
+  }
+  // 2. Native quiet macOS notification on Mac Mini (no sound spam)
+  if (process.platform === 'darwin') {
+    const safeTitle = title.replace(/"/g, '\\"');
+    const safeMsg = message.replace(/"/g, '\\"');
+    execFile('osascript', ['-e', `display notification "${safeMsg}" with title "${safeTitle}"`], () => {});
+  }
+}
 
 interface CompTarget {
   propertyId: number;
@@ -122,6 +177,7 @@ async function main() {
   let skipped = 0;
   let completed = 0;
   let paused = 0;
+  const pausedItems: string[] = [];
 
   for (const t of targets) {
     const key = `${t.propertyCode}#${t.slot}`;
@@ -142,9 +198,20 @@ async function main() {
       continue;
     }
 
+    reportProgressToDb(db, dryRun, {
+      state: 'running',
+      source: 'mac_mini',
+      cycleStartedAt: state.cycleStartedAt,
+      completedCount: skipped + completed,
+      totalCount: targets.length,
+      currentComp: `${t.propertyCode} · ${t.name}`,
+      pausedItems,
+    });
+
     const result = await fetchPublicAirbnbListingCheck(roomId, t.baseGuests);
     if (result.status === 'captcha') {
       paused++;
+      pausedItems.push(`${t.propertyCode} · ${t.name}`);
       state.items[key] = { status: 'paused_captcha', updatedAt: new Date().toISOString(), note: result.note };
       saveCheckpoint(state);
       console.warn(`[PAUSED CAPTCHA] ${key}: ${result.note}`);
@@ -167,9 +234,23 @@ async function main() {
     await new Promise((r) => setTimeout(r, 4000 + Math.floor(Math.random() * 3000)));
   }
 
-  console.log(
-    `Comp refresh cycle summary — total: ${targets.length}, skipped(done): ${skipped}, ok: ${completed}, paused_captcha: ${paused}`
-  );
+  const doneTotal = skipped + completed;
+  const finalState = paused > 0 ? 'paused_captcha' : 'done';
+  reportProgressToDb(db, dryRun, {
+    state: finalState,
+    source: 'mac_mini',
+    cycleStartedAt: state.cycleStartedAt,
+    completedCount: doneTotal,
+    totalCount: targets.length,
+    currentComp: null,
+    pausedItems,
+  });
+
+  const summary = `Comps refreshed: ${doneTotal}/${targets.length}${paused > 0 ? ` (${paused} paused on CAPTCHA)` : ''}`;
+  console.log(summary);
+  if (!dryRun) {
+    await sendQuietCompletionSummary('STR V1.5 Comps Update', summary);
+  }
 }
 
 main().catch((err) => {

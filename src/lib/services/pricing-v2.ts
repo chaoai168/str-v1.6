@@ -68,6 +68,18 @@ export interface CompetitorDataV2 {
   periodOcc: Array<number | null>; // matches periods array order
 }
 
+export interface CompRefreshStatusV2 {
+  state: 'idle' | 'running' | 'paused_captcha' | 'done';
+  source: 'mac_mini' | 'cloud_vm';
+  cycleStartedAt: string | null;
+  updatedAt: string | null;
+  lastCompletedAt: string | null;
+  completedCount: number;
+  totalCount: number;
+  currentComp: string | null;
+  pausedItems: string[];
+}
+
 export interface PricingWorkspaceV2 {
   pricingWriteOn: boolean;
   tomorrowIso: string;
@@ -78,6 +90,7 @@ export interface PricingWorkspaceV2 {
   units: UnitCalendarDataV2[];
   competitors: CompetitorDataV2[];
   groupOldestCompHours: number | null;
+  compRefreshStatus: CompRefreshStatusV2;
 }
 
 function jstTomorrowIso(): string {
@@ -499,7 +512,64 @@ export function getPricingWorkspaceV2(
     units,
     competitors,
     groupOldestCompHours,
+    compRefreshStatus: readCompRefreshStatus(db),
   };
+}
+
+export function readCompRefreshStatus(db: DatabaseSync): CompRefreshStatusV2 {
+  const fallback: CompRefreshStatusV2 = {
+    state: 'idle',
+    source: 'mac_mini',
+    cycleStartedAt: null,
+    updatedAt: null,
+    lastCompletedAt: null,
+    completedCount: 0,
+    totalCount: 0,
+    currentComp: null,
+    pausedItems: [],
+  };
+  try {
+    const row = db
+      .prepare(`SELECT value_json FROM settings WHERE key = 'comp_refresh_status'`)
+      .get() as { value_json: string } | undefined;
+    if (!row?.value_json) return fallback;
+    const parsed = JSON.parse(row.value_json) as Partial<CompRefreshStatusV2>;
+    return {
+      ...fallback,
+      ...parsed,
+      pausedItems: Array.isArray(parsed.pausedItems) ? parsed.pausedItems : [],
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+export function updateCompRefreshStatus(
+  db: DatabaseSync,
+  user: UserSessionInfo,
+  patch: Partial<CompRefreshStatusV2>
+): CompRefreshStatusV2 {
+  const prev = readCompRefreshStatus(db);
+  const now = new Date().toISOString();
+  const next: CompRefreshStatusV2 = {
+    ...prev,
+    ...patch,
+    updatedAt: now,
+    lastCompletedAt: patch.state === 'done' ? now : (patch.lastCompletedAt ?? prev.lastCompletedAt),
+    pausedItems: Array.isArray(patch.pausedItems) ? patch.pausedItems : prev.pausedItems,
+  };
+  db.prepare(
+    `INSERT INTO settings (key, value_json, updated_at)
+     VALUES ('comp_refresh_status', ?, ?)
+     ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`
+  ).run(JSON.stringify(next), now);
+  recordAudit(db, user.email, 'comp_refresh_progress', 'settings', 'comp_refresh_status', null, {
+    state: next.state,
+    completedCount: next.completedCount,
+    totalCount: next.totalCount,
+  });
+  emitAppEvent({ type: 'pricing_updated' });
+  return next;
 }
 
 /**

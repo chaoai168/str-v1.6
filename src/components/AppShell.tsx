@@ -86,7 +86,7 @@ export function AppShell({
     dot?: string;
   }> = [
     { key: 'messages', label: lang === 'ja' ? '受信箱' : 'Inbox', icon: MessageSquare },
-    { key: 'pricing', label: lang === 'ja' ? '料金' : 'Pricing', icon: TrendingUp },
+    { key: 'pricing', label: lang === 'ja' ? '料金' : 'Price', icon: TrendingUp },
     { key: 'reports', label: lang === 'ja' ? '集計' : 'Reports', icon: BarChart3 },
     { key: 'properties', label: lang === 'ja' ? '物件' : 'Units', icon: Building2 },
     {

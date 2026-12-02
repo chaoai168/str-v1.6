@@ -13,6 +13,9 @@ import {
   getPricingWorkspaceV2,
   ingestCompetitorRefresh,
   pushCalendarEditsV2,
+  readCompRefreshStatus,
+  updateCompRefreshStatus,
+  type CompRefreshStatusV2,
 } from '@/lib/services/pricing-v2';
 
 export async function GET(request: Request) {
@@ -20,6 +23,10 @@ export async function GET(request: Request) {
     const user = await requireRequestUser();
     const db = getDb();
     const { searchParams } = new URL(request.url);
+
+    if (searchParams.get('mode') === 'comp_status') {
+      return NextResponse.json({ status: readCompRefreshStatus(db) });
+    }
 
     if (searchParams.get('mode') === 'v2') {
       const groupId = searchParams.get('group') || undefined;
@@ -60,7 +67,7 @@ export async function POST(request: Request) {
       propertyId?: number;
       startDate?: string;
       endDate?: string;
-      action?: 'post' | 'keep' | 'edit_final' | 'push_v2' | 'ingest_comps';
+      action?: 'post' | 'keep' | 'edit_final' | 'push_v2' | 'ingest_comps' | 'report_comp_progress';
       priceJpy?: number;
       note?: string;
       edits?: Array<{ propertyId: number; date: string; priceJpy: number }>;
@@ -69,7 +76,13 @@ export async function POST(request: Request) {
       cleaningFee?: number | null;
       quotes?: Array<{ date: string; nightRate: number | null; cleaningFee?: number | null; minNights?: number | null }>;
       availability?: Array<{ date: string; available: boolean }>;
+      progress?: Partial<CompRefreshStatusV2>;
     };
+
+    if (body.action === 'report_comp_progress') {
+      const status = updateCompRefreshStatus(getDb(), user, body.progress || {});
+      return NextResponse.json({ status });
+    }
 
     if (body.action === 'push_v2') {
       const result = pushCalendarEditsV2(getDb(), user, body.edits || []);

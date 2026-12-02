@@ -78,6 +78,17 @@ export function PricingView({
   // Draft raw text while typing inside an edit cell
   const [draftInputs, setDraftInputs] = useState<Record<string, string>>({});
 
+  // Excel-style Edit row state: selection range, drag-to-select, drag bottom-right fill handle, Cmd+C / Cmd+V
+  const [selection, setSelection] = useState<{
+    propertyId: number;
+    anchorIdx: number;
+    focusIdx: number;
+  } | null>(null);
+  const [dragMode, setDragMode] = useState<'none' | 'select' | 'fill'>('none');
+  const [fillTargetIdx, setFillTargetIdx] = useState<number | null>(null);
+  const [copiedValues, setCopiedValues] = useState<number[]>([]);
+  const [showCompPopover, setShowCompPopover] = useState<boolean>(false);
+
   // Scroll sync state
   const calScrollRef = useRef<HTMLDivElement | null>(null);
   const hmScrollRef = useRef<HTMLDivElement | null>(null);
@@ -203,6 +214,141 @@ export function PricingView({
 
   const pendingCount = Object.keys(edits).length;
 
+  const getEffectiveCellPrice = useCallback(
+    (propertyId: number, idx: number): number | null => {
+      if (!data) return null;
+      const unit = data.units.find((u) => u.propertyId === propertyId);
+      if (!unit) return null;
+      const iso = data.dates[idx];
+      if (!iso) return null;
+      const key = `${propertyId}|${iso}`;
+      if (edits[key] !== undefined) return edits[key];
+      return unit.editPrices[idx] ?? null;
+    },
+    [data, edits]
+  );
+
+  const applyPriceRange = useCallback(
+    (propertyId: number, startIdx: number, endIdx: number, values: number[]) => {
+      if (!data || values.length === 0) return;
+      const unit = data.units.find((u) => u.propertyId === propertyId);
+      if (!unit) return;
+      const lo = Math.max(0, Math.min(startIdx, endIdx));
+      const hi = Math.min(data.dates.length - 1, Math.max(startIdx, endIdx));
+
+      setEdits((prev) => {
+        const next = { ...prev };
+        for (let i = lo; i <= hi; i++) {
+          const val = values.length === 1 ? values[0] : values[(i - lo) % values.length];
+          if (!Number.isFinite(val) || val < 1000) continue;
+          const iso = data.dates[i];
+          const key = `${propertyId}|${iso}`;
+          const orig = unit.editPrices[i] ?? null;
+          if (orig !== null && val === orig) {
+            delete next[key];
+          } else {
+            next[key] = Math.round(val);
+          }
+        }
+        return next;
+      });
+      setDraftInputs({});
+    },
+    [data]
+  );
+
+  // Finalize mouse drag (select or Excel bottom-right fill handle)
+  useEffect(() => {
+    if (dragMode === 'none') return;
+    const handleMouseUp = () => {
+      if (dragMode === 'fill' && selection && fillTargetIdx !== null) {
+        const srcIdx = Math.max(selection.anchorIdx, selection.focusIdx);
+        const srcVal = getEffectiveCellPrice(selection.propertyId, srcIdx);
+        if (srcVal !== null && srcVal >= 1000) {
+          const lo = Math.min(selection.anchorIdx, selection.focusIdx, fillTargetIdx);
+          const hi = Math.max(selection.anchorIdx, selection.focusIdx, fillTargetIdx);
+          applyPriceRange(selection.propertyId, lo, hi, [srcVal]);
+          setSelection({ propertyId: selection.propertyId, anchorIdx: lo, focusIdx: hi });
+          showToast(`Filled ${fmtNum(srcVal)} across ${hi - lo + 1} day(s)`);
+        }
+      }
+      setDragMode('none');
+      setFillTargetIdx(null);
+    };
+    window.addEventListener('mouseup', handleMouseUp);
+    return () => window.removeEventListener('mouseup', handleMouseUp);
+  }, [dragMode, selection, fillTargetIdx, getEffectiveCellPrice, applyPriceRange, showToast]);
+
+  // Global Cmd+C / Cmd+V / Escape for Excel-style Edit row copy & multi-cell paste
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (!selection || !data) return;
+      if (e.key === 'Escape') {
+        setSelection(null);
+        return;
+      }
+      const isMod = e.metaKey || e.ctrlKey;
+      if (!isMod) return;
+
+      const activeEl = document.activeElement;
+      const isTextEditing =
+        activeEl instanceof HTMLInputElement &&
+        activeEl.selectionStart !== null &&
+        activeEl.selectionEnd !== null &&
+        activeEl.selectionStart !== activeEl.selectionEnd;
+      if (isTextEditing) return;
+
+      const lo = Math.min(selection.anchorIdx, selection.focusIdx);
+      const hi = Math.max(selection.anchorIdx, selection.focusIdx);
+
+      if (e.key.toLowerCase() === 'c') {
+        const vals: number[] = [];
+        for (let i = lo; i <= hi; i++) {
+          const v = getEffectiveCellPrice(selection.propertyId, i);
+          if (v !== null) vals.push(v);
+        }
+        if (vals.length === 0) return;
+        e.preventDefault();
+        setCopiedValues(vals);
+        const clipText = vals.map((v) => String(v)).join('\t');
+        void navigator.clipboard?.writeText(clipText).catch(() => {});
+        showToast(vals.length === 1 ? `Copied ${fmtNum(vals[0])}` : `Copied ${vals.length} cells`);
+      } else if (e.key.toLowerCase() === 'v') {
+        e.preventDefault();
+        const pasteValues = (rawVals: number[]) => {
+          const valid = rawVals.filter((n) => Number.isFinite(n) && n >= 1000);
+          if (valid.length === 0) return;
+          const targetEnd = valid.length > 1 && lo === hi ? Math.min(data.dates.length - 1, lo + valid.length - 1) : hi;
+          applyPriceRange(selection.propertyId, lo, targetEnd, valid);
+          setSelection({ propertyId: selection.propertyId, anchorIdx: lo, focusIdx: targetEnd });
+          showToast(
+            valid.length === 1
+              ? `Pasted ${fmtNum(valid[0])} across ${targetEnd - lo + 1} cell(s)`
+              : `Pasted ${targetEnd - lo + 1} cell(s)`
+          );
+        };
+
+        if (navigator.clipboard?.readText) {
+          navigator.clipboard
+            .readText()
+            .then((text) => {
+              const parsed = text
+                .trim()
+                .split(/[\t\n]+/)
+                .map((tok) => parseInt(tok.replace(/[^0-9]/g, ''), 10))
+                .filter((n) => Number.isFinite(n) && n >= 1000);
+              pasteValues(parsed.length > 0 ? parsed : copiedValues);
+            })
+            .catch(() => pasteValues(copiedValues));
+        } else {
+          pasteValues(copiedValues);
+        }
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [selection, data, copiedValues, getEffectiveCellPrice, applyPriceRange, showToast]);
+
   const handlePushB24 = async () => {
     if (pendingCount === 0 || pushing) return;
     setPushing(true);
@@ -289,15 +435,117 @@ export function PricingView({
             ))}
           </select>
 
-          <div
-            title={ageDotState(overallCompH)}
-            className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-xl bg-[var(--surface-2)] border border-[var(--border)] text-xs font-semibold tabular-nums shrink-0"
-          >
-            <span
-              className="w-2 h-2 rounded-full shrink-0"
-              style={{ backgroundColor: ageDotColor(overallCompH) }}
-            />
-            <span>Comps {overallCompH !== null ? `${overallCompH}h` : '—'}</span>
+          <div className="relative shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowCompPopover((v) => !v)}
+              title={`${ageDotState(overallCompH)} · Click for live refresh progress`}
+              className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-xl bg-[var(--surface-2)] border border-[var(--border)] hover:border-[var(--accent)] text-xs font-semibold tabular-nums cursor-pointer transition"
+            >
+              <span
+                className={`w-2 h-2 rounded-full shrink-0 ${
+                  data.compRefreshStatus.state === 'running' ? 'animate-pulse' : ''
+                }`}
+                style={{
+                  backgroundColor:
+                    data.compRefreshStatus.state === 'running'
+                      ? '#38bdf8'
+                      : ageDotColor(overallCompH),
+                }}
+              />
+              <span>
+                {data.compRefreshStatus.state === 'running'
+                  ? `Comps ${data.compRefreshStatus.completedCount}/${data.compRefreshStatus.totalCount}`
+                  : `Comps ${overallCompH !== null ? `${overallCompH}h` : '—'}`}
+              </span>
+            </button>
+
+            {showCompPopover && (
+              <div className="absolute left-0 top-10 z-50 w-72 rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-xl p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold">Comp Refresh</span>
+                  <span
+                    className={`text-[10.5px] font-bold px-2 py-0.5 rounded-full ${
+                      data.compRefreshStatus.state === 'running'
+                        ? 'bg-[#38bdf8]/20 text-[#38bdf8]'
+                        : data.compRefreshStatus.state === 'paused_captcha'
+                          ? 'bg-[#f59e0b]/20 text-[#f59e0b]'
+                          : data.compRefreshStatus.state === 'done'
+                            ? 'bg-[#22c55e]/20 text-[#22c55e]'
+                            : 'bg-[var(--surface-2)] text-[var(--text-secondary)]'
+                    }`}
+                  >
+                    {data.compRefreshStatus.state === 'running'
+                      ? 'Running'
+                      : data.compRefreshStatus.state === 'paused_captcha'
+                        ? 'Paused (CAPTCHA)'
+                        : data.compRefreshStatus.state === 'done'
+                          ? 'Completed'
+                          : 'Idle'}
+                  </span>
+                </div>
+
+                {data.compRefreshStatus.totalCount > 0 && (
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-[11px] text-[var(--text-secondary)] tabular-nums">
+                      <span>Progress</span>
+                      <span>
+                        {data.compRefreshStatus.completedCount} / {data.compRefreshStatus.totalCount}
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full rounded-full bg-[var(--surface-2)] overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-[var(--accent)] transition-all"
+                        style={{
+                          width: `${Math.min(
+                            100,
+                            Math.round(
+                              (data.compRefreshStatus.completedCount /
+                                Math.max(1, data.compRefreshStatus.totalCount)) *
+                                100
+                            )
+                          )}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {data.compRefreshStatus.currentComp && (
+                  <div className="text-[11px] text-[var(--text-secondary)] truncate">
+                    Current: <span className="text-[var(--text)] font-medium">{data.compRefreshStatus.currentComp}</span>
+                  </div>
+                )}
+
+                {data.compRefreshStatus.lastCompletedAt && (
+                  <div className="text-[11px] text-[var(--text-secondary)] tabular-nums">
+                    Last done: {new Date(data.compRefreshStatus.lastCompletedAt).toLocaleString()}
+                  </div>
+                )}
+
+                {data.compRefreshStatus.pausedItems.length > 0 && (
+                  <div className="text-[11px] text-[#f59e0b] space-y-0.5">
+                    <div className="font-semibold">Paused on CAPTCHA:</div>
+                    {data.compRefreshStatus.pausedItems.slice(0, 4).map((item) => (
+                      <div key={item} className="truncate">• {item}</div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between pt-1 border-t border-[var(--border)]">
+                  <span className="text-[10.5px] text-[var(--text-secondary)]">
+                    Runner: {data.compRefreshStatus.source === 'cloud_vm' ? 'Cloud VM' : 'Mac Mini'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowCompPopover(false)}
+                    className="text-[11px] font-semibold text-[var(--accent)] hover:underline cursor-pointer"
+                  >
+                    Close
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           <button
@@ -520,11 +768,12 @@ export function PricingView({
                   </div>
                 </div>
 
-                {/* 3c. Edit Row (ALL dates editable — booked dates NEVER blocked) */}
-                <div className="flex border-b border-[var(--border)] h-8 items-center">
+                {/* 3c. Edit Row (ALL dates editable — Excel drag-fill handle + multi-cell Cmd+C / Cmd+V) */}
+                <div className="flex border-b border-[var(--border)] h-8 items-center select-none">
                   <div
                     style={{ width: LABEL_W }}
                     className="sticky left-0 z-20 h-full bg-[var(--surface)] border-r border-[var(--border)] flex items-center justify-between px-3 pl-5 text-xs font-semibold shrink-0"
+                    title="Click-drag or Shift+Click to highlight · Cmd+C / Cmd+V to copy/paste · Drag bottom-right corner handle to fill across"
                   >
                     <span>Edit</span>
                     <span className="text-[11px] text-[var(--text-secondary)] tabular-nums">
@@ -546,11 +795,50 @@ export function PricingView({
                             ? fmtNum(effectiveVal)
                             : '';
 
+                      const isSameProp = selection?.propertyId === u.propertyId;
+                      const selLo = isSameProp ? Math.min(selection.anchorIdx, selection.focusIdx) : -1;
+                      const selHi = isSameProp ? Math.max(selection.anchorIdx, selection.focusIdx) : -1;
+                      const isSelected = isSameProp && idx >= selLo && idx <= selHi;
+                      const isFillHandleCell = isSameProp && idx === selHi && dragMode !== 'fill';
+
+                      const fillLo =
+                        dragMode === 'fill' && isSameProp && fillTargetIdx !== null
+                          ? Math.min(selLo, fillTargetIdx)
+                          : -1;
+                      const fillHi =
+                        dragMode === 'fill' && isSameProp && fillTargetIdx !== null
+                          ? Math.max(selHi, fillTargetIdx)
+                          : -1;
+                      const isFillPreview =
+                        dragMode === 'fill' && isSameProp && fillTargetIdx !== null && idx >= fillLo && idx <= fillHi;
+
                       return (
                         <div
                           key={iso}
                           style={{ width: DAY_W }}
-                          className="h-full flex items-center justify-center border-r border-[var(--border)] px-0.5 shrink-0"
+                          onMouseDown={(e) => {
+                            if (e.shiftKey && selection?.propertyId === u.propertyId) {
+                              e.preventDefault();
+                              setSelection({ ...selection, focusIdx: idx });
+                            } else {
+                              setSelection({ propertyId: u.propertyId, anchorIdx: idx, focusIdx: idx });
+                              setDragMode('select');
+                            }
+                          }}
+                          onMouseEnter={() => {
+                            if (dragMode === 'select' && selection?.propertyId === u.propertyId) {
+                              setSelection((prev) => (prev ? { ...prev, focusIdx: idx } : prev));
+                            } else if (dragMode === 'fill' && selection?.propertyId === u.propertyId) {
+                              setFillTargetIdx(idx);
+                            }
+                          }}
+                          className={`relative h-full flex items-center justify-center border-r border-[var(--border)] px-0.5 shrink-0 ${
+                            isFillPreview
+                              ? 'bg-[var(--accent)]/15 outline-1 outline-dashed outline-[var(--accent)]'
+                              : isSelected
+                                ? 'bg-[var(--accent)]/12'
+                                : ''
+                          }`}
                         >
                           <input
                             type="text"
@@ -558,6 +846,11 @@ export function PricingView({
                             aria-label={`${u.name} ${iso} price`}
                             value={displayStr}
                             placeholder="—"
+                            onFocus={() => {
+                              if (!selection || selection.propertyId !== u.propertyId || idx < selLo || idx > selHi) {
+                                setSelection({ propertyId: u.propertyId, anchorIdx: idx, focusIdx: idx });
+                              }
+                            }}
                             onChange={(e) =>
                               setDraftInputs((prev) => ({ ...prev, [key]: e.target.value }))
                             }
@@ -570,11 +863,27 @@ export function PricingView({
                             className={`w-full !min-h-[24px] h-6 text-center !text-[11.5px] tabular-nums rounded-md border px-0.5 bg-transparent outline-none transition ${
                               belowFloor
                                 ? 'border-[#ef4444] text-[#ef4444] font-bold bg-[#ef4444]/10'
-                                : editedVal !== undefined
-                                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] font-bold text-[var(--text)]'
-                                  : 'border-transparent hover:border-[var(--border)] focus:border-[var(--accent)] text-[var(--text)]'
+                                : isSelected
+                                  ? 'border-[var(--accent)] font-semibold text-[var(--text)]'
+                                  : editedVal !== undefined
+                                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] font-bold text-[var(--text)]'
+                                    : 'border-transparent hover:border-[var(--border)] focus:border-[var(--accent)] text-[var(--text)]'
                             }`}
                           />
+
+                          {/* Excel bottom-right drag-to-fill handle */}
+                          {isFillHandleCell && (
+                            <div
+                              title="Drag horizontally to copy price across cells"
+                              onMouseDown={(e) => {
+                                e.stopPropagation();
+                                e.preventDefault();
+                                setDragMode('fill');
+                                setFillTargetIdx(idx);
+                              }}
+                              className="absolute right-[1px] bottom-[2px] w-2 h-2 rounded-[2px] bg-[var(--accent)] border border-white cursor-crosshair z-20 shadow-xs"
+                            />
+                          )}
                         </div>
                       );
                     })}
