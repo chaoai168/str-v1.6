@@ -368,8 +368,8 @@ export function PricingView({
       setDraftInputs({});
       showToast(
         json.mode === 'live'
-          ? `Pushed ${json.updated} rate(s) to Beds24`
-          : `Saved ${json.updated} rate(s) in Safe Preview`,
+          ? `Pushed ${json.updated} rate(s) LIVE to Beds24`
+          : `Saved ${json.updated} rate(s) in Safe Preview (enable Live Price Write in Settings to upload to Beds24)`,
         'ok'
       );
       await loadWorkspace(groupId);

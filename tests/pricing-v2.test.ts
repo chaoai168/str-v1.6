@@ -79,7 +79,7 @@ describe('Price Tab V2 — Price Engine V1.2 Calendar & Heatmap', () => {
     assert.equal(calcAirbnbCleaningFee(29000), 34320);
   });
 
-  it('computes cancellation-aware 72h pickup %, allows editing booked dates, and ingests comp refresh', () => {
+  it('computes cancellation-aware 72h pickup %, allows editing booked dates, and ingests comp refresh', async () => {
     const db = createTestDb();
     const ws0 = getPricingWorkspaceV2(db, OWNER_USER, 'tokinoma');
     const day0 = ws0.dates[0];
@@ -106,7 +106,7 @@ describe('Price Tab V2 — Price Engine V1.2 Calendar & Heatmap', () => {
     ).run(day6, day8, oldBookingTs, nowIso);
 
     // Push edited price on a BOOKED date (day0) — must succeed without blocking!
-    const pushed = pushCalendarEditsV2(db, OWNER_USER, [{ propertyId: 13, date: day0, priceJpy: 62000 }]);
+    const pushed = await pushCalendarEditsV2(db, OWNER_USER, [{ propertyId: 13, date: day0, priceJpy: 62000 }]);
     assert.equal(pushed.updated, 1);
 
     // Ingest comp refresh for Eclat (slot 1)

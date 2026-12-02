@@ -786,6 +786,75 @@ export async function syncBeds24DailyPrices(db: DatabaseSync): Promise<number> {
 }
 
 /**
+ * Pushes edited daily room prices to Beds24 v2 `POST /inventory/rooms/calendar`.
+ * Only called when `settings.pricing_write_on` is enabled.
+ */
+export async function pushBeds24DailyPrices(
+  db: DatabaseSync,
+  edits: Array<{ propertyId: number; date: string; priceJpy: number }>
+): Promise<{ roomsPushed: number; datesPushed: number }> {
+  if (!isBeds24Configured()) {
+    throw new Error('Beds24 API token (BEDS24_REFRESH_TOKEN) is not configured on this server.');
+  }
+
+  const byRoom = new Map<number, Array<{ from: string; to: string; price1: number }>>();
+  const getRoom = db.prepare(`SELECT beds24_room_id, name_en FROM properties WHERE id = ?`);
+
+  for (const e of edits) {
+    const row = getRoom.get(e.propertyId) as { beds24_room_id: string | null; name_en: string } | undefined;
+    const roomId = row?.beds24_room_id ? Number(row.beds24_room_id) : NaN;
+    if (!Number.isFinite(roomId) || roomId <= 0) {
+      throw new Error(`Property ${row?.name_en || e.propertyId} is missing beds24_room_id.`);
+    }
+    if (!byRoom.has(roomId)) byRoom.set(roomId, []);
+    byRoom.get(roomId)!.push({ from: e.date, to: e.date, price1: Math.round(e.priceJpy) });
+  }
+
+  const payload = Array.from(byRoom.entries()).map(([roomId, calendar]) => ({ roomId, calendar }));
+
+  let token = await getBeds24AccessToken(false);
+  let res = await fetch(`${BEDS24_BASE_URL}/inventory/rooms/calendar`, {
+    method: 'POST',
+    headers: {
+      token,
+      'content-type': 'application/json',
+      accept: 'application/json',
+    },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(25_000),
+  });
+
+  if (res.status === 401) {
+    token = await getBeds24AccessToken(true);
+    res = await fetch(`${BEDS24_BASE_URL}/inventory/rooms/calendar`, {
+      method: 'POST',
+      headers: {
+        token,
+        'content-type': 'application/json',
+        accept: 'application/json',
+      },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(25_000),
+    });
+  }
+
+  if (!res.ok) {
+    const detail = await res.text().catch(() => '');
+    throw new Error(`Beds24 rate push failed (HTTP ${res.status}): ${detail.slice(0, 180)}`);
+  }
+
+  const json = (await res.json().catch(() => null)) as Array<{ success?: boolean; errors?: unknown[] }> | null;
+  if (Array.isArray(json)) {
+    const failed = json.find((item) => item && item.success === false);
+    if (failed) {
+      throw new Error(`Beds24 rejected rate update: ${JSON.stringify(failed.errors || failed).slice(0, 180)}`);
+    }
+  }
+
+  return { roomsPushed: byRoom.size, datesPushed: edits.length };
+}
+
+/**
  * Lightweight message-only read-only poll for fast background polling (default every 3 min).
  */
 export async function syncMessagesOnly(db: DatabaseSync): Promise<{ messagesChecked: number; inserted: number }> {

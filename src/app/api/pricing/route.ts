@@ -85,7 +85,7 @@ export async function POST(request: Request) {
     }
 
     if (body.action === 'push_v2') {
-      const result = pushCalendarEditsV2(getDb(), user, body.edits || []);
+      const result = await pushCalendarEditsV2(getDb(), user, body.edits || []);
       return NextResponse.json(result);
     }
 

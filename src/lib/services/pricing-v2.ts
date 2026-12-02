@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { recordAudit } from '../db';
 import type { UserSessionInfo } from '../types';
 import { assertPropertyAccess } from './auth';
+import { pushBeds24DailyPrices } from './beds24';
 import { emitAppEvent } from './events';
 import { refreshAllPipelineHealth } from './health';
 import { scheduleInstantMirrorUpdate } from './mirror';
@@ -576,11 +577,11 @@ export function updateCompRefreshStatus(
  * Push edited calendar prices from Price Tab V2.
  * Allows editing ALL dates including booked dates (never blocks booked dates per owner rule).
  */
-export function pushCalendarEditsV2(
+export async function pushCalendarEditsV2(
   db: DatabaseSync,
   user: UserSessionInfo,
   edits: Array<{ propertyId: number; date: string; priceJpy: number }>
-): { updated: number; mode: 'live' | 'safe_preview' } {
+): Promise<{ updated: number; mode: 'live' | 'safe_preview' }> {
   if (!Array.isArray(edits) || edits.length === 0) {
     throw new Error('No price edits supplied');
   }
@@ -598,6 +599,11 @@ export function pushCalendarEditsV2(
     if (!Number.isFinite(price) || price < 1000) {
       throw new Error(`Invalid price for ${item.date}: must be >= 1,000`);
     }
+  }
+
+  // When Live Price Write is enabled, push directly to Beds24 v2 API BEFORE committing local b24_price
+  if (mode === 'live') {
+    await pushBeds24DailyPrices(db, edits);
   }
 
   db.exec('BEGIN');
