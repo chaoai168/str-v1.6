@@ -76,6 +76,28 @@ interface FinancialResponse {
 
 interface TaxResponse {
   month: string;
+  monthNumber?: number;
+  monthTabs?: Array<{ key: 'last' | 'this' | 'next'; ym: string; monthNumber: number; shortLabel: string }>;
+  ledger?: {
+    title: string;
+    monthNumber: number;
+    summary: {
+      tokinoma: { guestNights: number; cityRate: number; prefRate: number; totalTax: number };
+      shirakaba: { guestNights: number; cityRate: number; prefRate: number; totalTax: number };
+      pier6: { guestNights: number; cityRate: number; prefRate: number; totalTax: number };
+    };
+    days: Array<{
+      day: number;
+      dateIso: string;
+      tokinoma: number;
+      shirakaba: number;
+      pier6: number;
+      p101: number;
+      p103: number;
+      p202: number;
+      p203: number;
+    }>;
+  };
   totalTaxDue: number;
   totalGuestNights: number;
   byJurisdiction: Array<{ jurisdiction: string; guestNights: number; taxDue: number; stays: number }>;
@@ -753,19 +775,50 @@ export function ReportsView({
 
             {subTab === 'tax' && (
               <>
-                <select
-                  aria-label="Tax month"
-                  title={taxMonthOptions.find((o) => o.value === taxMonth)?.fullLabel ?? taxMonth}
-                  value={taxMonth}
-                  onChange={(e) => setTaxMonth(e.target.value)}
-                  className="apple-input !min-h-[28px] h-7 sm:h-8 !text-[12px] leading-none py-0 px-2.5 w-auto whitespace-nowrap cursor-pointer"
+                {tax?.monthTabs && (
+                  <div className="inline-flex p-0.5 rounded-lg bg-[var(--surface-2)] border border-[var(--border)]">
+                    {tax.monthTabs.map((mt) => (
+                      <button
+                        key={mt.key}
+                        type="button"
+                        onClick={() => setTaxMonth(mt.ym)}
+                        className={`px-2.5 py-1 rounded-md text-[11.5px] font-semibold cursor-pointer whitespace-nowrap ${
+                          taxMonth === mt.ym
+                            ? 'bg-[var(--surface)] text-[var(--text)] shadow-sm'
+                            : 'text-[var(--text-secondary)]'
+                        }`}
+                      >
+                        {mt.shortLabel}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={async () => {
+                    setBusy(true);
+                    try {
+                      const res = await fetch('/api/reports', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ action: 'upload_tax_sheet', month: taxMonth }),
+                      });
+                      const json = (await res.json()) as { ok?: boolean; tabTitle?: string; detail?: string; error?: string };
+                      if (res.ok && json.ok) {
+                        showToast(`${json.tabTitle || 'Tax'}: ${json.detail || 'Uploaded'}`);
+                      } else {
+                        showToast(json.error || 'Upload failed');
+                      }
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                  title="Upload this month's 宿泊税 tab to STR V1.5 Mirror sheet"
+                  className="apple-btn !min-h-[28px] h-7 sm:h-8 px-2.5 text-[11.5px] shrink-0"
                 >
-                  {taxMonthOptions.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
+                  <span>Upload</span>
+                </button>
                 <button type="button" onClick={exportTaxCsv} aria-label="Export CSV" className="apple-btn apple-btn-primary !min-h-[28px] h-7 w-7 sm:h-8 sm:w-8 !px-0 shrink-0">
                   <Download className="w-3.5 h-3.5" />
                 </button>
@@ -889,48 +942,125 @@ export function ReportsView({
                 </div>
               </div>
             </div>
-          ) : subTab === 'tax' && tax ? (
-            <div className="flex-1 min-h-0 flex flex-col gap-4 lg:overflow-hidden">
-              <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 shrink-0">
-                <div className="col-span-2 lg:col-span-1 rounded-3xl bg-[var(--surface)] border border-[var(--border)] p-4 flex flex-col justify-between">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[12px] font-semibold text-[var(--text-secondary)]">Tax Due</span>
-                    <Dot color="green" />
-                  </div>
-                  <div className="text-[24px] font-bold tabular-nums mt-1">{fmtYen(tax.totalTaxDue)}</div>
-                  <div className="flex items-center justify-between mt-1">
-                    <span className="text-[11.5px] text-[var(--text-secondary)]">{tax.totalGuestNights} gn</span>
+          ) : subTab === 'tax' && tax?.ledger ? (
+            <div className="flex-1 min-h-0 overflow-y-auto pb-6">
+              <div className="flex flex-col items-start gap-5">
+                {/* TOP SUMMARY BLOCK — EXACT 宿泊税 FORMAT */}
+                <div className="inline-block space-y-2">
+                  <div className="flex items-center justify-between gap-4">
+                    <h2 className="text-[15px] font-bold">{tax.ledger.title}</h2>
                     {onOpenTaxSettings && (
-                      <button type="button" onClick={onOpenTaxSettings} className="text-[11.5px] font-semibold text-[var(--accent)] cursor-pointer">
+                      <button
+                        type="button"
+                        onClick={onOpenTaxSettings}
+                        className="text-[11.5px] font-semibold text-[var(--accent)] cursor-pointer"
+                      >
                         Rules ›
                       </button>
                     )}
                   </div>
-                </div>
-                {tax.byJurisdiction.map((j) => (
-                  <div key={j.jurisdiction} className="rounded-3xl bg-[var(--surface)] border border-[var(--border)] p-4 flex flex-col justify-between">
-                    <span className="text-[12px] font-semibold text-[var(--text-secondary)] truncate">{j.jurisdiction.replace(' Prefecture', '')}</span>
-                    <div className="text-[20px] font-bold tabular-nums mt-1">{fmtYen(j.taxDue)}</div>
-                    <span className="text-[11.5px] text-[var(--text-secondary)] tabular-nums">{j.guestNights} gn</span>
-                  </div>
-                ))}
-              </div>
 
-              <div className="flex-1 min-h-0 rounded-3xl bg-[var(--surface)] border border-[var(--border)] overflow-y-auto divide-y divide-[var(--border)]">
-                {tax.byUnit.map((u) => (
-                  <button
-                    key={u.propertyId}
-                    type="button"
-                    onClick={() => setSelectedTaxUnit(u)}
-                    className="w-full px-4 py-3 flex items-center justify-between hover:bg-[var(--surface-hover)]/45 cursor-pointer text-[14px]"
-                  >
-                    <span className="font-semibold">{u.unit}</span>
-                    <span className="flex items-center gap-2 font-bold tabular-nums">
-                      {fmtYen(u.totalTax)}
-                      <ChevronRight className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
-                    </span>
-                  </button>
-                ))}
+                  <div className="rounded-lg overflow-hidden border border-[var(--border)] bg-[var(--surface)]">
+                    <table className="w-auto border-collapse text-[13.5px] tabular-nums">
+                      <thead>
+                        <tr className="border-b border-[var(--border)] bg-[var(--surface-2)]/60">
+                          <th className="py-1.5 px-3 text-left font-medium whitespace-nowrap" />
+                          <th className="py-1.5 px-3 text-right font-semibold whitespace-nowrap">Tokinoma</th>
+                          <th className="py-1.5 px-3 text-right font-semibold whitespace-nowrap">Shirakaba</th>
+                          <th className="py-1.5 px-3 text-right font-semibold whitespace-nowrap">Pier6</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--border)]/70">
+                        <tr>
+                          <td className="py-1.5 px-3 text-left whitespace-nowrap">人数 x 日</td>
+                          <td className="py-1.5 px-3 text-right whitespace-nowrap">{tax.ledger.summary.tokinoma.guestNights}</td>
+                          <td className="py-1.5 px-3 text-right whitespace-nowrap">{tax.ledger.summary.shirakaba.guestNights}</td>
+                          <td className="py-1.5 px-3 text-right whitespace-nowrap">{tax.ledger.summary.pier6.guestNights}</td>
+                        </tr>
+                        <tr>
+                          <td className="py-1.5 px-3 text-left whitespace-nowrap">市税</td>
+                          <td className="py-1.5 px-3 text-right whitespace-nowrap">{tax.ledger.summary.tokinoma.cityRate}</td>
+                          <td className="py-1.5 px-3 text-right whitespace-nowrap">{tax.ledger.summary.shirakaba.cityRate}</td>
+                          <td className="py-1.5 px-3 text-right whitespace-nowrap">{tax.ledger.summary.pier6.cityRate}</td>
+                        </tr>
+                        <tr>
+                          <td className="py-1.5 px-3 text-left whitespace-nowrap">道税</td>
+                          <td className="py-1.5 px-3 text-right whitespace-nowrap">{tax.ledger.summary.tokinoma.prefRate}</td>
+                          <td className="py-1.5 px-3 text-right whitespace-nowrap">{tax.ledger.summary.shirakaba.prefRate}</td>
+                          <td className="py-1.5 px-3 text-right whitespace-nowrap">{tax.ledger.summary.pier6.prefRate}</td>
+                        </tr>
+                        <tr className="border-t-2 border-[var(--text)]/40 font-bold bg-[var(--surface-2)]/40">
+                          <td className="py-2 px-3 text-left whitespace-nowrap" />
+                          <td className="py-2 px-3 text-right whitespace-nowrap underline decoration-double underline-offset-4">
+                            {tax.ledger.summary.tokinoma.totalTax.toLocaleString()}
+                          </td>
+                          <td className="py-2 px-3 text-right whitespace-nowrap underline decoration-double underline-offset-4">
+                            {tax.ledger.summary.shirakaba.totalTax.toLocaleString()}
+                          </td>
+                          <td className="py-2 px-3 text-right whitespace-nowrap underline decoration-double underline-offset-4">
+                            {tax.ledger.summary.pier6.totalTax.toLocaleString()}
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                {/* DAILY BREAKDOWN TABLE — EXACT 1..N DAY MATRIX */}
+                <div className="max-w-full overflow-x-auto">
+                  <div className="inline-block rounded-lg overflow-hidden border border-[var(--border)] bg-[var(--surface)]">
+                    <table className="w-auto border-collapse text-[13px] tabular-nums">
+                      <thead>
+                        <tr className="border-b border-[var(--border)]/70 bg-[var(--surface-2)]/40 text-[12px] text-[var(--text-secondary)]">
+                          <th colSpan={4} className="py-1 px-2.5" />
+                          <th colSpan={4} className="py-1 px-2.5 text-left font-semibold border-l border-[var(--border)]">
+                            Pier6
+                          </th>
+                        </tr>
+                        <tr className="border-b border-[var(--border)] bg-[var(--surface-2)]/70 font-semibold">
+                          <th className="py-1.5 px-2.5 text-right whitespace-nowrap border-r border-[var(--border)]">Day</th>
+                          <th className="py-1.5 px-2.5 text-right whitespace-nowrap border-r border-[var(--border)]">Tokinoma</th>
+                          <th className="py-1.5 px-2.5 text-right whitespace-nowrap border-r border-[var(--border)]">Shirakaba</th>
+                          <th className="py-1.5 px-2.5 text-right whitespace-nowrap border-r border-[var(--border)]">Pier6</th>
+                          <th className="py-1.5 px-2.5 text-right whitespace-nowrap border-r border-[var(--border)]">101</th>
+                          <th className="py-1.5 px-2.5 text-right whitespace-nowrap border-r border-[var(--border)]">103</th>
+                          <th className="py-1.5 px-2.5 text-right whitespace-nowrap border-r border-[var(--border)]">202</th>
+                          <th className="py-1.5 px-2.5 text-right whitespace-nowrap">203</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--border)]/70">
+                        {tax.ledger.days.map((d) => (
+                          <tr key={d.day} title={d.dateIso} className="hover:bg-[var(--surface-hover)]/35">
+                            <td className="py-1 px-2.5 text-right whitespace-nowrap border-r border-[var(--border)] text-[var(--text-secondary)]">
+                              {d.day}
+                            </td>
+                            <td className="py-1 px-2.5 text-right whitespace-nowrap border-r border-[var(--border)]">
+                              {d.tokinoma}
+                            </td>
+                            <td className="py-1 px-2.5 text-right whitespace-nowrap border-r border-[var(--border)]">
+                              {d.shirakaba}
+                            </td>
+                            <td className="py-1 px-2.5 text-right whitespace-nowrap border-r border-[var(--border)] font-semibold">
+                              {d.pier6}
+                            </td>
+                            <td className="py-1 px-2.5 text-right whitespace-nowrap border-r border-[var(--border)] text-[var(--text-secondary)]">
+                              {d.p101}
+                            </td>
+                            <td className="py-1 px-2.5 text-right whitespace-nowrap border-r border-[var(--border)] text-[var(--text-secondary)]">
+                              {d.p103}
+                            </td>
+                            <td className="py-1 px-2.5 text-right whitespace-nowrap border-r border-[var(--border)] text-[var(--text-secondary)]">
+                              {d.p202}
+                            </td>
+                            <td className="py-1 px-2.5 text-right whitespace-nowrap text-[var(--text-secondary)]">
+                              {d.p203}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
               </div>
             </div>
           ) : reviewsData ? (

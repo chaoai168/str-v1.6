@@ -749,6 +749,17 @@ export const MIGRATIONS: Migration[] = [
       CREATE INDEX IF NOT EXISTS idx_home_feed_status_at ON home_feed_items(status, event_at DESC, id DESC);
     `,
   },
+  {
+    version: 14,
+    name: 'update_mirror_spreadsheet_id_v15',
+    sql: `
+      INSERT INTO settings (key, value_json, updated_at)
+      VALUES ('sheet_mirror_spreadsheet_id', '"1D64F9-JiSecPqgdzoZ21ZVsb5YS9RxXUorQ7uAdUDjQ"', datetime('now'))
+      ON CONFLICT(key) DO UPDATE SET
+        value_json = '"1D64F9-JiSecPqgdzoZ21ZVsb5YS9RxXUorQ7uAdUDjQ"',
+        updated_at = datetime('now');
+    `,
+  },
 ];
 
 export function runMigrations(db: DatabaseSync): void {

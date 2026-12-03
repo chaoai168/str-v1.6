@@ -14,6 +14,7 @@ import {
   type IncomingReviewRecord,
   markReviewReplied,
   type ReportPeriodKey,
+  uploadMonthlyTaxTabToMirror,
   upsertReviewAction,
 } from '@/lib/services/reports';
 
@@ -54,12 +55,14 @@ export async function POST(request: Request) {
         | 'delete_action'
         | 'analyze_group'
         | 'batch_analyze'
-        | 'ingest_reviews';
+        | 'ingest_reviews'
+        | 'upload_tax_sheet';
       reviewId?: number;
       replyText?: string;
       actionId?: number;
       propertyId?: number;
       groupId?: string;
+      month?: string;
       reviews?: IncomingReviewRecord[];
       category?: string;
       title?: string;
@@ -112,6 +115,11 @@ export async function POST(request: Request) {
 
     if (body.action === 'ingest_reviews' && Array.isArray(body.reviews)) {
       const result = ingestDownloadedReviews(db, user, body.reviews);
+      return NextResponse.json({ ok: true, ...result });
+    }
+
+    if (body.action === 'upload_tax_sheet' && body.month) {
+      const result = await uploadMonthlyTaxTabToMirror(db, user, body.month);
       return NextResponse.json({ ok: true, ...result });
     }
 

@@ -4,7 +4,9 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import type { DatabaseSync } from 'node:sqlite';
 import { resolveDbPath } from '../db';
+import { maybeAutoUploadFirstOfMonthTax } from './reports';
 import { readSettings } from './settings';
+import { buildMirrorTabPayloads, DEFAULT_MIRROR_SHEET_ID, uploadSheetsTabs } from './sheets-client';
 
 export interface DiskStatus {
   freeGb: number;
@@ -242,20 +244,17 @@ export function scheduleInstantMirrorUpdate(db: DatabaseSync): void {
     globalForMirror.__strMirrorRunning = true;
     try {
       runReadOnlyMirrorAndBackup(db);
-      // Optionally push to live Google Sheet if `gsheets` CLI is available on PATH
-      if (settings.sheet_mirror_spreadsheet_id) {
-        const scriptPath = path.join(process.cwd(), 'scripts', 'build-mirror-batch.ts');
-        if (fs.existsSync(scriptPath)) {
-          const child = spawn(
-            'sh',
-            [
-              '-c',
-              `npx tsx scripts/build-mirror-batch.ts && command -v gsheets >/dev/null 2>&1 && gsheets mutate batch ${settings.sheet_mirror_spreadsheet_id} -f data/exports/mirror-batch.json`,
-            ],
-            { cwd: process.cwd(), stdio: 'ignore' }
-          );
-          child.unref();
-        }
+      // Only push to live Google Sheet from Linux cloud VM (or when STR_ALLOW_LOCAL_MIRROR=1)
+      // so local MacBook preview never overwrites live production mirror data.
+      const allowPush = process.platform === 'linux' || process.env.STR_ALLOW_LOCAL_MIRROR === '1';
+      if (allowPush) {
+        const sheetId = settings.sheet_mirror_spreadsheet_id || DEFAULT_MIRROR_SHEET_ID;
+        const tabs = buildMirrorTabPayloads(db);
+        void uploadSheetsTabs(sheetId, tabs)
+          .then(() => maybeAutoUploadFirstOfMonthTax(db))
+          .catch(() => {
+            // non-fatal
+          });
       }
     } catch {
       // mirror failure must never interrupt operator work

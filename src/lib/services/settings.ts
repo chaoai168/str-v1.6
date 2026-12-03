@@ -58,7 +58,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   kb_auto_learn: true,
   sheet_mirror_enabled: true,
   sheet_mirror_instant: true,
-  sheet_mirror_spreadsheet_id: '10zg5LzK6zVPuggOq9AeNBlaLnrOkHkNOWNyNlYgWUd4',
+  sheet_mirror_spreadsheet_id: '1D64F9-JiSecPqgdzoZ21ZVsb5YS9RxXUorQ7uAdUDjQ',
   ssd_limit_mb: 500,
   disk_alert_gb: 5,
 };

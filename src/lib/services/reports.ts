@@ -8,6 +8,7 @@ import { refreshAllPipelineHealth } from './health';
 import { createKbEntry } from './kb';
 import { scheduleInstantMirrorUpdate } from './mirror';
 import { readSettings } from './settings';
+import { DEFAULT_MIRROR_SHEET_ID, uploadSheetsTabs } from './sheets-client';
 
 export type ReportPeriodKey = 'last_month' | 'this_month' | 'next_month' | 'future' | 'rolling_12m' | 'custom';
 
@@ -631,14 +632,181 @@ export function getTaxReport(db: DatabaseSync, user: UserSessionInfo, month?: st
   const totalTaxDue = byUnit.reduce((s, u) => s + u.totalTax, 0);
   const totalGuestNights = byUnit.reduce((s, u) => s + u.guestNights, 0);
 
+  // Exact 宿泊税 monthly ledger (Tokinoma, Shirakaba, Pier6 + daily 101/103/202/203 breakdown)
+  const jstNow = new Date(Date.now() + 9 * 3600_000);
+  const curY = jstNow.getUTCFullYear();
+  const curM = jstNow.getUTCMonth() + 1;
+  const SHORT_M = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const mkMonthTab = (key: 'last' | 'this' | 'next', delta: number) => {
+    const dt = new Date(Date.UTC(curY, curM - 1 + delta, 1));
+    const yy = dt.getUTCFullYear();
+    const mm = dt.getUTCMonth() + 1;
+    return {
+      key,
+      ym: `${yy}-${String(mm).padStart(2, '0')}`,
+      monthNumber: mm,
+      shortLabel: SHORT_M[mm - 1],
+    };
+  };
+  const monthTabs = [mkMonthTab('last', -1), mkMonthTab('this', 0), mkMonthTab('next', 1)];
+
+  const daysInMonth = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const propCodeById = new Map(props.map((p) => [p.id, p.code]));
+  const days: Array<{
+    day: number;
+    dateIso: string;
+    tokinoma: number;
+    shirakaba: number;
+    pier6: number;
+    p101: number;
+    p103: number;
+    p202: number;
+    p203: number;
+  }> = [];
+
+  for (let d = 1; d <= daysInMonth; d++) {
+    const dateIso = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    let tokinoma = 0;
+    let shirakaba = 0;
+    let p101 = 0;
+    let p103 = 0;
+    let p202 = 0;
+    let p203 = 0;
+
+    for (const b of bookings) {
+      if (!(b.checkin <= dateIso && b.checkout > dateIso)) continue;
+      const g = Math.max(0, Number(b.guests || 0));
+      const code = propCodeById.get(b.property_id);
+      if (code === 'TOKINOMA') tokinoma += g;
+      else if (code === 'SHIRAKABA') shirakaba += g;
+      else if (code === 'PIER6-101') p101 += g;
+      else if (code === 'PIER6-103') p103 += g;
+      else if (code === 'PIER6-202') p202 += g;
+      else if (code === 'PIER6-203') p203 += g;
+    }
+
+    days.push({
+      day: d,
+      dateIso,
+      tokinoma,
+      shirakaba,
+      pier6: p101 + p103 + p202 + p203,
+      p101,
+      p103,
+      p202,
+      p203,
+    });
+  }
+
+  const tokGN = days.reduce((s, r) => s + r.tokinoma, 0);
+  const shirGN = days.reduce((s, r) => s + r.shirakaba, 0);
+  const pier6GN = days.reduce((s, r) => s + r.pier6, 0);
+  const cityRate = 200;
+  const prefRate = 100;
+
+  const ledger = {
+    title: `宿泊税 ${m}月`,
+    monthNumber: m,
+    summary: {
+      tokinoma: { guestNights: tokGN, cityRate, prefRate, totalTax: tokGN * (cityRate + prefRate) },
+      shirakaba: { guestNights: shirGN, cityRate, prefRate, totalTax: shirGN * (cityRate + prefRate) },
+      pier6: { guestNights: pier6GN, cityRate, prefRate, totalTax: pier6GN * (cityRate + prefRate) },
+    },
+    days,
+  };
+
   return {
     month: targetMonth,
+    monthNumber: m,
+    monthTabs,
+    ledger,
     rules,
     byJurisdiction: [...jurisdictionTotals.values()],
     byUnit,
     totalTaxDue,
     totalGuestNights,
   };
+}
+
+export function buildMonthlyTaxSheetTab(
+  db: DatabaseSync,
+  user: UserSessionInfo,
+  month: string
+): { title: string; values: Array<Array<string | number>> } {
+  const report = getTaxReport(db, user, month);
+  const { ledger } = report;
+  if (!ledger) return { title: `宿泊税 ${parseInt(month.slice(5, 7), 10) || 1}月`, values: [] };
+  const lastRow = 10 + ledger.days.length;
+
+  const values: Array<Array<string | number>> = [
+    [ledger.title],
+    [],
+    ['', 'Tokinoma', 'Shirakaba', 'Pier6'],
+    ['人数 x 日', `=SUM(B11:B${lastRow})`, `=SUM(C11:C${lastRow})`, `=SUM(D11:D${lastRow})`],
+    ['市税', ledger.summary.tokinoma.cityRate, ledger.summary.shirakaba.cityRate, ledger.summary.pier6.cityRate],
+    ['道税', ledger.summary.tokinoma.prefRate, ledger.summary.shirakaba.prefRate, ledger.summary.pier6.prefRate],
+    ['', '=B4*(B5+B6)', '=C4*(C5+C6)', '=D4*(D5+D6)'],
+    [],
+    ['', '', '', '', 'Pier6'],
+    ['Day', 'Tokinoma', 'Shirakaba', 'Pier6', '101', '103', '202', '203'],
+    ...ledger.days.map((d, idx) => {
+      const rowNum = 11 + idx;
+      return [d.day, d.tokinoma, d.shirakaba, `=SUM(E${rowNum}:H${rowNum})`, d.p101, d.p103, d.p202, d.p203];
+    }),
+  ];
+
+  return { title: ledger.title, values };
+}
+
+export async function uploadMonthlyTaxTabToMirror(
+  db: DatabaseSync,
+  user: UserSessionInfo,
+  month: string
+): Promise<{ tabTitle: string; method: string; detail: string }> {
+  const settings = readSettings(db);
+  const sheetId = settings.sheet_mirror_spreadsheet_id || DEFAULT_MIRROR_SHEET_ID;
+  const tab = buildMonthlyTaxSheetTab(db, user, month);
+  const res = await uploadSheetsTabs(sheetId, [tab]);
+  return { tabTitle: tab.title, method: res.method, detail: res.detail };
+}
+
+/**
+ * Automatic 1st-of-month (JST) upload of previous month's 宿泊税 tab to the updated Mirror Sheet.
+ * Idempotent via `settings.last_tax_sheet_uploaded_month`.
+ */
+export async function maybeAutoUploadFirstOfMonthTax(db: DatabaseSync): Promise<void> {
+  if (process.env.NODE_ENV === 'test' || process.env.STR_DB_PATH?.includes('str-unified-test-')) return;
+  if (process.platform !== 'linux' && process.env.STR_ALLOW_LOCAL_MIRROR !== '1') return;
+
+  const jstNow = new Date(Date.now() + 9 * 3600_000);
+  if (jstNow.getUTCDate() !== 1) return;
+
+  const prevDt = new Date(Date.UTC(jstNow.getUTCFullYear(), jstNow.getUTCMonth() - 1, 1));
+  const prevYm = `${prevDt.getUTCFullYear()}-${String(prevDt.getUTCMonth() + 1).padStart(2, '0')}`;
+
+  const row = db
+    .prepare(`SELECT value_json FROM settings WHERE key = 'last_tax_sheet_uploaded_month'`)
+    .get() as { value_json: string } | undefined;
+  if (row?.value_json === JSON.stringify(prevYm)) return;
+
+  const ownerUser: UserSessionInfo = {
+    id: 0,
+    email: 'system@str.local',
+    name: 'System',
+    role: 'owner',
+    uiLang: 'en',
+    canPostPrices: true,
+    allowedPropertyIds: [],
+  };
+
+  const res = await uploadMonthlyTaxTabToMirror(db, ownerUser, prevYm);
+  if (res.method !== 'skipped') {
+    db.prepare(
+      `INSERT INTO settings (key, value_json, updated_at)
+       VALUES ('last_tax_sheet_uploaded_month', ?, datetime('now'))
+       ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`
+    ).run(JSON.stringify(prevYm));
+  }
 }
 
 /**
