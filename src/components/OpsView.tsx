@@ -14,10 +14,9 @@ async function captureTablePng(opts: {
   headers: string[];
   rows: string[][];
   filename: string;
-}): Promise<'copied' | 'downloaded'> {
+}): Promise<'saved_desktop' | 'copied_and_downloaded' | 'copied'> {
   const scale = 2;
   const padX = 14;
-  const padY = 9;
   const outerPad = 16;
   const fontSize = 15;
   const rowH = 34;
@@ -85,22 +84,53 @@ async function captureTablePng(opts: {
     canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('PNG export failed'))), 'image/png');
   });
 
+  // Also copy to clipboard for instant Cmd+V in LINE
   try {
     if (navigator.clipboard && typeof ClipboardItem !== 'undefined') {
       await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
-      return 'copied';
     }
   } catch {
-    // Fallback to direct download if browser blocks clipboard image write
+    // non-fatal
   }
 
+  // Save directly to Desktop via File System Access API (Chrome/Edge)
+  const picker = (
+    window as unknown as {
+      showSaveFilePicker?: (options: {
+        suggestedName: string;
+        startIn?: string;
+        types?: Array<{ description: string; accept: Record<string, string[]> }>;
+      }) => Promise<{
+        createWritable: () => Promise<{ write: (data: Blob) => Promise<void>; close: () => Promise<void> }>;
+      }>;
+    }
+  ).showSaveFilePicker;
+
+  if (typeof picker === 'function') {
+    try {
+      const handle = await picker({
+        suggestedName: opts.filename,
+        startIn: 'desktop',
+        types: [{ description: 'PNG Image', accept: { 'image/png': ['.png'] } }],
+      });
+      const writable = await handle.createWritable();
+      await writable.write(blob);
+      await writable.close();
+      return 'saved_desktop';
+    } catch (err) {
+      // If user cancelled save dialog, clipboard still has the image
+      if ((err as { name?: string })?.name === 'AbortError') return 'copied';
+    }
+  }
+
+  // Fallback for Safari/Firefox: trigger standard browser download
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
   a.download = opts.filename;
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 2000);
-  return 'downloaded';
+  return 'copied_and_downloaded';
 }
 
 export function OpsView({
@@ -167,7 +197,13 @@ export function OpsView({
       rows: rows.map((r) => [r.mmdd]),
       filename: `tokinoma-cleaning-${data.selectedMonth}${suffix}.png`,
     });
-    flash(mode === 'copied' ? 'Screenshot copied — paste in LINE' : 'Screenshot downloaded');
+    flash(
+      mode === 'saved_desktop'
+        ? 'Saved to Desktop & copied to clipboard'
+        : mode === 'copied'
+          ? 'Copied to clipboard — paste in LINE'
+          : 'Downloaded PNG & copied to clipboard'
+    );
   }
 
   async function snapOtaru(rows: CleaningOtaruRow[], suffix: string) {
@@ -177,22 +213,40 @@ export function OpsView({
       rows: rows.map((r) => [r.unitLabel, r.checkinDay, r.checkoutDay]),
       filename: `otaru-cleaning-${data.selectedMonth}${suffix}.png`,
     });
-    flash(mode === 'copied' ? 'Screenshot copied — paste in LINE' : 'Screenshot downloaded');
+    flash(
+      mode === 'saved_desktop'
+        ? 'Saved to Desktop & copied to clipboard'
+        : mode === 'copied'
+          ? 'Copied to clipboard — paste in LINE'
+          : 'Downloaded PNG & copied to clipboard'
+    );
   }
 
-  function renderTokinomaTable(rows: CleaningTokinomaRow[], suffix: string, subtitle?: string) {
+  function renderTokinomaTable(
+    rows: CleaningTokinomaRow[],
+    suffix: string,
+    cutoffControl?: { value: string; onChange: (v: string) => void }
+  ) {
     if (!data) return null;
     return (
       <div className="inline-block align-top space-y-1.5">
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center justify-between gap-2.5">
           <div className="flex items-center gap-2">
             <span className="text-[14px] font-semibold">{data.tokinoma.title}</span>
-            {subtitle && <span className="text-[11.5px] text-[var(--text-secondary)]">{subtitle}</span>}
+            {cutoffControl && (
+              <input
+                type="date"
+                value={cutoffControl.value}
+                onChange={(e) => cutoffControl.onChange(e.target.value)}
+                title="Tokinoma remaining cutoff date"
+                className="apple-input !min-h-[24px] h-6 px-1.5 text-[11px] tabular-nums"
+              />
+            )}
           </div>
           <button
             type="button"
             onClick={() => void snapTokinoma(rows, suffix)}
-            title="Take screenshot of table"
+            title="Save table screenshot to Desktop (and copy to clipboard)"
             className="apple-btn !min-h-[26px] h-6 w-7 p-0 flex items-center justify-center"
           >
             <Camera className="w-3.5 h-3.5" />
@@ -229,19 +283,31 @@ export function OpsView({
     );
   }
 
-  function renderOtaruTable(rows: CleaningOtaruRow[], suffix: string, subtitle?: string) {
+  function renderOtaruTable(
+    rows: CleaningOtaruRow[],
+    suffix: string,
+    cutoffControl?: { value: string; onChange: (v: string) => void }
+  ) {
     if (!data) return null;
     return (
       <div className="inline-block align-top space-y-1.5">
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center justify-between gap-2.5">
           <div className="flex items-center gap-2">
             <span className="text-[14px] font-semibold">{data.otaru.title}</span>
-            {subtitle && <span className="text-[11.5px] text-[var(--text-secondary)]">{subtitle}</span>}
+            {cutoffControl && (
+              <input
+                type="date"
+                value={cutoffControl.value}
+                onChange={(e) => cutoffControl.onChange(e.target.value)}
+                title="Otaru remaining cutoff date"
+                className="apple-input !min-h-[24px] h-6 px-1.5 text-[11px] tabular-nums"
+              />
+            )}
           </div>
           <button
             type="button"
             onClick={() => void snapOtaru(rows, suffix)}
-            title="Take screenshot of table"
+            title="Save table screenshot to Desktop (and copy to clipboard)"
             className="apple-btn !min-h-[26px] h-6 w-7 p-0 flex items-center justify-center"
           >
             <Camera className="w-3.5 h-3.5" />
@@ -349,27 +415,19 @@ export function OpsView({
             {/* VERSION 2: REMAINING / UPDATED SCHEDULE (THIS MONTH ONLY) */}
             {data.isCurrentMonth && (
               <section className="space-y-2.5 pt-4 border-t border-[var(--border)]">
-                <div className="flex flex-wrap items-center gap-3">
-                  <span className="text-[12px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
-                    Updated · Remaining
-                  </span>
-                  <label className="inline-flex items-center gap-1.5 text-[11.5px] text-[var(--text-secondary)]">
-                    <span>From</span>
-                    <input
-                      type="date"
-                      value={tokCutoff}
-                      onChange={(e) => {
-                        setTokCutoff(e.target.value);
-                        setOtaruCutoff(e.target.value);
-                      }}
-                      className="apple-input !min-h-[26px] h-6 px-2 text-[11.5px] tabular-nums"
-                    />
-                  </label>
+                <div className="text-[12px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                  Updated · Remaining
                 </div>
 
                 <div className="flex flex-wrap items-start gap-8">
-                  {renderTokinomaTable(tokCutRows, '-remaining', tokCutoff ? `${tokCutoff.slice(5)}〜` : undefined)}
-                  {renderOtaruTable(otaruCutRows, '-remaining', otaruCutoff ? `${otaruCutoff.slice(5)}〜` : undefined)}
+                  {renderTokinomaTable(tokCutRows, '-remaining', {
+                    value: tokCutoff,
+                    onChange: setTokCutoff,
+                  })}
+                  {renderOtaruTable(otaruCutRows, '-remaining', {
+                    value: otaruCutoff,
+                    onChange: setOtaruCutoff,
+                  })}
                 </div>
               </section>
             )}
