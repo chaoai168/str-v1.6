@@ -554,7 +554,7 @@ export function getTaxReport(db: DatabaseSync, user: UserSessionInfo, month?: st
   const bookings = db
     .prepare(
       `SELECT r.reservation_no, r.property_id, r.checkin, r.checkout, r.nights,
-              r.subtotal, COALESCE(r.act_ttl, r.adults + r.children) AS guests
+              r.subtotal, COALESCE(r.act_ttl, 0) AS guests
        FROM reservations r
        WHERE r.status IN ('confirmed', 'archived')
          AND r.property_id IN (${ph})
