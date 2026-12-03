@@ -553,19 +553,28 @@ export function getTaxReport(db: DatabaseSync, user: UserSessionInfo, month?: st
   const ph = propIds.map(() => '?').join(',');
   const bookings = db
     .prepare(
-      `SELECT r.reservation_no, r.property_id, r.checkin, r.checkout, r.nights,
+      `SELECT r.id, r.reservation_no, r.property_id, r.status, r.checkin, r.checkout, r.nights,
+              r.guest_first, r.guest_last, r.adults, r.children, r.act_ttl,
               r.subtotal, COALESCE(r.act_ttl, 0) AS guests
        FROM reservations r
        WHERE r.status IN ('confirmed', 'archived')
          AND r.property_id IN (${ph})
-         AND r.checkin < ? AND r.checkout > ?`
+         AND r.checkin < ? AND r.checkout > ?
+       ORDER BY r.checkin ASC, r.id ASC`
     )
     .all(...propIds, end, start) as Array<{
+    id: number;
     reservation_no: string;
     property_id: number;
+    status: string;
     checkin: string;
     checkout: string;
     nights: number;
+    guest_first: string | null;
+    guest_last: string | null;
+    adults: number;
+    children: number;
+    act_ttl: number | null;
     subtotal: number | null;
     guests: number;
   }>;
@@ -704,6 +713,22 @@ export function getTaxReport(db: DatabaseSync, user: UserSessionInfo, month?: st
   const cityRate = 200;
   const prefRate = 100;
 
+  const TAX_LEDGER_CODES = new Set(['TOKINOMA', 'SHIRAKABA', 'PIER6-101', 'PIER6-103', 'PIER6-202', 'PIER6-203']);
+  const propNameById = new Map(props.map((p) => [p.id, p.name_en]));
+  const stays = bookings
+    .filter((b) => TAX_LEDGER_CODES.has(propCodeById.get(b.property_id) || ''))
+    .map((b) => ({
+      id: b.id,
+      propertyCode: propCodeById.get(b.property_id) || '',
+      unit: propNameById.get(b.property_id) || '',
+      checkin: b.checkin,
+      checkout: b.checkout,
+      guestName: `${b.guest_first || ''} ${b.guest_last || ''}`.trim() || b.reservation_no,
+      status: b.status,
+      bookedGuests: (b.adults || 0) + (b.children || 0),
+      actTtl: b.act_ttl,
+    }));
+
   const ledger = {
     title: `宿泊税 ${m}月`,
     monthNumber: m,
@@ -713,6 +738,7 @@ export function getTaxReport(db: DatabaseSync, user: UserSessionInfo, month?: st
       pier6: { guestNights: pier6GN, cityRate, prefRate, totalTax: pier6GN * (cityRate + prefRate) },
     },
     days,
+    stays,
   };
 
   return {

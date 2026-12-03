@@ -97,6 +97,17 @@ interface TaxResponse {
       p202: number;
       p203: number;
     }>;
+    stays?: Array<{
+      id: number;
+      propertyCode: string;
+      unit: string;
+      checkin: string;
+      checkout: string;
+      guestName: string;
+      status: string;
+      bookedGuests: number;
+      actTtl: number | null;
+    }>;
   };
   totalTaxDue: number;
   totalGuestNights: number;
@@ -333,6 +344,9 @@ export function ReportsView({
 
   const [selectedUnitSheet, setSelectedUnitSheet] = useState<FinancialUnitRow | null>(null);
   const [selectedTaxUnit, setSelectedTaxUnit] = useState<TaxResponse['byUnit'][number] | null>(null);
+  const [showActTtlModal, setShowActTtlModal] = useState(false);
+  const [actTtlDrafts, setActTtlDrafts] = useState<Record<number, string>>({});
+  const [savingActId, setSavingActId] = useState<number | null>(null);
   const [selectedReview, setSelectedReview] = useState<ReviewItem | null>(null);
   const [showIssuesModal, setShowIssuesModal] = useState(false);
 
@@ -572,6 +586,105 @@ export function ReportsView({
                   <strong className="tabular-nums">{v}</strong>
                 </div>
               ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ARCHIVED / MONTHLY STAYS ACT_TTL EDITOR MODAL */}
+      {showActTtlModal && tax?.ledger?.stays && (
+        <div
+          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setShowActTtlModal(false)}
+        >
+          <div
+            className="w-full sm:max-w-xl rounded-t-3xl sm:rounded-3xl bg-[var(--surface)] border border-[var(--border)] p-5 space-y-3 max-h-[85vh] flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between shrink-0">
+              <h3 className="text-[16px] font-bold">{tax.ledger.title} · Actual Guests (Act_TTL)</h3>
+              <button
+                type="button"
+                onClick={() => setShowActTtlModal(false)}
+                className="w-8 h-8 rounded-full bg-[var(--surface-2)] flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-[var(--border)] text-[13px]">
+              {tax.ledger.stays.length === 0 ? (
+                <div className="py-8 text-center text-[var(--text-secondary)]">No stays in this month</div>
+              ) : (
+                tax.ledger.stays.map((s) => {
+                  const val = actTtlDrafts[s.id] ?? (s.actTtl !== null ? String(s.actTtl) : '');
+                  const dirty = val !== (s.actTtl !== null ? String(s.actTtl) : '');
+                  return (
+                    <div key={s.id} className="py-2.5 flex items-center justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <span className="font-semibold shrink-0">{s.unit}</span>
+                          <span className="text-[var(--text-secondary)] tabular-nums shrink-0">
+                            {s.checkin.slice(5)}~{s.checkout.slice(5)}
+                          </span>
+                          {s.status === 'archived' && (
+                            <span className="text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--surface-2)] text-[var(--text-secondary)]">
+                              Archived
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[12px] text-[var(--text-secondary)] truncate" title={s.guestName}>
+                          {s.guestName} · Booked: {s.bookedGuests}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <input
+                          type="number"
+                          min={0}
+                          max={30}
+                          value={val}
+                          onChange={(e) => setActTtlDrafts((prev) => ({ ...prev, [s.id]: e.target.value }))}
+                          placeholder="0"
+                          className="apple-input !min-h-[30px] h-8 w-16 px-2 text-right tabular-nums text-[13px]"
+                        />
+                        <button
+                          type="button"
+                          disabled={savingActId === s.id || !dirty}
+                          onClick={async () => {
+                            const num = parseInt(val, 10);
+                            if (!Number.isFinite(num) || num < 0) return;
+                            setSavingActId(s.id);
+                            try {
+                              const res = await fetch(`/api/reservations/${s.id}`, {
+                                method: 'PATCH',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({ actTtl: num }),
+                              });
+                              if (res.ok) {
+                                showToast(`Updated ${s.unit} Act_TTL → ${num}`);
+                                setActTtlDrafts((prev) => {
+                                  const next = { ...prev };
+                                  delete next[s.id];
+                                  return next;
+                                });
+                                await loadTax();
+                              } else {
+                                showToast('Failed to update Act_TTL');
+                              }
+                            } finally {
+                              setSavingActId(null);
+                            }
+                          }}
+                          className="apple-btn apple-btn-primary !min-h-[30px] h-8 px-2.5 text-[12px] disabled:opacity-40"
+                        >
+                          Save
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
             </div>
           </div>
         </div>
@@ -949,15 +1062,24 @@ export function ReportsView({
                 <div className="inline-block space-y-2">
                   <div className="flex items-center justify-between gap-4">
                     <h2 className="text-[15px] font-bold">{tax.ledger.title}</h2>
-                    {onOpenTaxSettings && (
+                    <div className="flex items-center gap-3">
                       <button
                         type="button"
-                        onClick={onOpenTaxSettings}
+                        onClick={() => setShowActTtlModal(true)}
                         className="text-[11.5px] font-semibold text-[var(--accent)] cursor-pointer"
                       >
-                        Rules ›
+                        Edit Act_TTL ({tax.ledger.stays?.length ?? 0})
                       </button>
-                    )}
+                      {onOpenTaxSettings && (
+                        <button
+                          type="button"
+                          onClick={onOpenTaxSettings}
+                          className="text-[11.5px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text)] cursor-pointer"
+                        >
+                          Rules ›
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   <div className="rounded-lg overflow-hidden border border-[var(--border)] bg-[var(--surface)]">
