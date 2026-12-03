@@ -212,7 +212,7 @@ export function getCleaningSchedule(
          WHERE p.code = 'TOKINOMA'
            AND r.checkout >= ? AND r.checkout < ?
            ${scopeClause}
-         ORDER BY COALESCE(r.cancelled_at, r.modified_at, r.received_at, r.updated_at) DESC
+         ORDER BY COALESCE(r.cancelled_at, r.modified_at, r.received_at, r.synced_at) DESC
          LIMIT 1`
       )
       .get(todayIso, nextStart, ...scopeArgs) as { checkout: string } | undefined;
@@ -227,7 +227,7 @@ export function getCleaningSchedule(
          WHERE p.code IN (${otaruPh})
            AND r.checkout >= ? AND (r.checkin < ? OR r.checkout < ?)
            ${scopeClause}
-         ORDER BY COALESCE(r.cancelled_at, r.modified_at, r.received_at, r.updated_at) DESC
+         ORDER BY COALESCE(r.cancelled_at, r.modified_at, r.received_at, r.synced_at) DESC
          LIMIT 1`
       )
       .get(...otaruCodes, todayIso, nextStart, nextStart, ...scopeArgs) as { checkin: string; checkout: string } | undefined;
@@ -303,11 +303,11 @@ function seedRecentHomeFeedIfEmpty(db: DatabaseSync): void {
       `SELECT r.id, r.property_id, p.code, p.name_en, r.ota, r.reservation_no, r.beds24_ref,
               r.guest_first, r.guest_last, r.checkin, r.checkout, r.nights,
               COALESCE(r.act_ttl, r.adults + r.children) AS guests,
-              COALESCE(r.received_at, r.created_at) AS ts
+              COALESCE(r.received_at, r.modified_at, r.synced_at) AS ts
        FROM reservations r
        JOIN properties p ON p.id = r.property_id
        WHERE r.status = 'confirmed'
-         AND COALESCE(r.received_at, r.created_at) >= ?
+         AND COALESCE(r.received_at, r.modified_at, r.synced_at) >= ?
        ORDER BY ts DESC
        LIMIT 20`
     )
@@ -355,11 +355,11 @@ function seedRecentHomeFeedIfEmpty(db: DatabaseSync): void {
       `SELECT r.id, r.property_id, p.code, p.name_en, r.ota, r.reservation_no, r.beds24_ref,
               r.guest_first, r.guest_last, r.checkin, r.checkout, r.nights,
               COALESCE(r.act_ttl, r.adults + r.children) AS guests,
-              COALESCE(r.cancelled_at, r.modified_at, r.updated_at) AS ts
+              COALESCE(r.cancelled_at, r.modified_at, r.synced_at) AS ts
        FROM reservations r
        JOIN properties p ON p.id = r.property_id
        WHERE r.status = 'cancelled'
-         AND COALESCE(r.cancelled_at, r.modified_at, r.updated_at) >= ?
+         AND COALESCE(r.cancelled_at, r.modified_at, r.synced_at) >= ?
        ORDER BY ts DESC
        LIMIT 15`
     )
