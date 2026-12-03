@@ -1,0 +1,30 @@
+import { NextResponse } from 'next/server';
+import { apiErrorResponse } from '@/lib/api-helpers';
+import { getDb } from '@/lib/db';
+import { requireRequestUser } from '@/lib/services/auth';
+import { listHomeFeed, markHomeFeedDone } from '@/lib/services/ops';
+
+export async function GET() {
+  try {
+    const user = await requireRequestUser();
+    const db = getDb();
+    return NextResponse.json({ items: listHomeFeed(db, user) });
+  } catch (error) {
+    return apiErrorResponse(error);
+  }
+}
+
+export async function POST(request: Request) {
+  try {
+    const user = await requireRequestUser();
+    const db = getDb();
+    const body = (await request.json()) as { action?: 'done'; id?: number };
+    if (body.action === 'done' && body.id) {
+      markHomeFeedDone(db, user, Number(body.id));
+      return NextResponse.json({ ok: true });
+    }
+    return NextResponse.json({ error: 'Invalid home POST action' }, { status: 400 });
+  } catch (error) {
+    return apiErrorResponse(error);
+  }
+}

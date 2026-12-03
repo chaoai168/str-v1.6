@@ -86,17 +86,26 @@ export function MessagesView({
   lang,
   sseTick,
   readOnly = true,
+  initialReservationId = null,
 }: {
   user: UserSessionInfo;
   lang: UiLang;
   sendMode: SendMode;
   sseTick: number;
   readOnly?: boolean;
+  initialReservationId?: number | null;
 }) {
   const [items, setItems] = useState<ReservationSummary[]>([]);
   const [search, setSearch] = useState('');
-  const [selectedId, setSelectedId] = useState<number | null>(null);
-  const [mobileShowThread, setMobileShowThread] = useState(false);
+  const [selectedId, setSelectedId] = useState<number | null>(initialReservationId);
+  const [mobileShowThread, setMobileShowThread] = useState(Boolean(initialReservationId));
+
+  useEffect(() => {
+    if (initialReservationId) {
+      setSelectedId(initialReservationId);
+      setMobileShowThread(true);
+    }
+  }, [initialReservationId]);
   const [canFitThreePanes, setCanFitThreePanes] = useState(true);
   const [showReservationPane, setShowReservationPane] = useState(false);
   const [composeHeight, setComposeHeight] = useState(215);

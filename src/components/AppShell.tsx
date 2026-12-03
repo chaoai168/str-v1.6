@@ -3,6 +3,8 @@
 import {
   BarChart3,
   Building2,
+  ClipboardCheck,
+  Home,
   LogOut,
   MessageSquare,
   Settings,
@@ -13,14 +15,16 @@ import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useState } from 'react';
 import type { SystemHealthOverview } from '@/lib/services/health';
 import type { SendMode, UiLang, UserSessionInfo } from '@/lib/types';
+import { HomeView } from './HomeView';
 import { MessagesView } from './MessagesView';
+import { OpsView } from './OpsView';
 import { PricingView } from './PricingView';
 import { PropertiesView } from './PropertiesView';
 import { ReportsView } from './ReportsView';
 import { ReviewsView } from './ReviewsView';
 import { SettingsView } from './SettingsView';
 
-type TabKey = 'messages' | 'properties' | 'pricing' | 'reviews' | 'reports' | 'settings';
+type TabKey = 'home' | 'messages' | 'ops' | 'properties' | 'pricing' | 'reviews' | 'reports' | 'settings';
 type SettingsSection = 'health' | 'operations' | 'ai' | 'team' | 'tax';
 
 export function AppShell({
@@ -33,6 +37,8 @@ export function AppShell({
   const router = useRouter();
   const isAdmin = initialUser.role === 'owner';
   const [activeTab, setActiveTab] = useState<TabKey>('messages');
+  const [focusReservationId, setFocusReservationId] = useState<number | null>(null);
+  const [focusOpsMonth, setFocusOpsMonth] = useState<string | null>(null);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('health');
   const [lang, setLang] = useState<UiLang>(initialUser.uiLang);
   const [sendMode, setSendMode] = useState<SendMode>(initialSendMode);
@@ -87,7 +93,9 @@ export function AppShell({
     hidden?: boolean;
     dot?: string;
   }> = [
+    { key: 'home', label: lang === 'ja' ? 'ホーム' : 'Home', icon: Home },
     { key: 'messages', label: lang === 'ja' ? '受信箱' : 'Inbox', icon: MessageSquare },
+    { key: 'ops', label: lang === 'ja' ? '運営' : 'Ops', icon: ClipboardCheck },
     { key: 'pricing', label: lang === 'ja' ? '料金' : 'Price', icon: TrendingUp },
     { key: 'reviews', label: lang === 'ja' ? 'レビュー' : 'Reviews', icon: Star },
     { key: 'reports', label: lang === 'ja' ? '集計' : 'Reports', icon: BarChart3 },
@@ -123,6 +131,22 @@ export function AppShell({
             sseTick={sseTick}
             onOpenSettings={() => openSettingsAt('operations')}
           />
+        ) : activeTab === 'home' ? (
+          <HomeView
+            user={initialUser}
+            lang={lang}
+            sseTick={sseTick}
+            onViewReservation={(resId) => {
+              setFocusReservationId(resId);
+              setActiveTab('messages');
+            }}
+            onViewCleaningSchedule={(targetMonth) => {
+              setFocusOpsMonth(targetMonth || 'this');
+              setActiveTab('ops');
+            }}
+          />
+        ) : activeTab === 'ops' ? (
+          <OpsView user={initialUser} lang={lang} sseTick={sseTick} initialMonth={focusOpsMonth} />
         ) : activeTab === 'reviews' ? (
           <ReviewsView user={initialUser} lang={lang} sseTick={sseTick} />
         ) : activeTab === 'reports' ? (
@@ -139,6 +163,7 @@ export function AppShell({
             sendMode={sendMode}
             sseTick={sseTick}
             readOnly={sendMode === 'SHADOW_SAFE'}
+            initialReservationId={focusReservationId}
           />
         )}
       </main>

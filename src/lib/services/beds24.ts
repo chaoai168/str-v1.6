@@ -4,6 +4,7 @@ import { emitAppEvent } from './events';
 import { refreshAllPipelineHealth } from './health';
 import { consolidateCanonicalProperties } from './import-legacy';
 import { scheduleInstantMirrorUpdate } from './mirror';
+import { isCleaningTrackedProperty, recordHomeFeedEvent } from './ops';
 import { readSettings } from './settings';
 import { parseBeds24Financials, resolveGuestLanguage, retireStaleEnquiries } from './staging';
 
@@ -521,10 +522,19 @@ export async function runIncrementalSync(db: DatabaseSync): Promise<Beds24SyncSu
       });
       const fin = parseBeds24Financials(b);
 
-      const propRegionRow = db.prepare('SELECT region FROM properties WHERE id = ?').get(localPropId) as
-        | { region: string }
+      const propInfo = db.prepare('SELECT code, name_en, region FROM properties WHERE id = ?').get(localPropId) as
+        | { code: string; name_en: string; region: string }
         | undefined;
-      const defaultClean = propRegionRow?.region === 'Sapporo' ? 'Skip' : 'N_Send';
+      const defaultClean = propInfo?.region === 'Sapporo' ? 'Skip' : 'N_Send';
+      const prevBooking = db
+        .prepare('SELECT id, status, checkin, checkout FROM reservations WHERE beds24_ref = ?')
+        .get(b24Ref) as { id: number; status: string; checkin: string; checkout: string } | undefined;
+
+      const otaCode = mapOtaCode(b.channel, b.apiSource);
+      const otaRefNo = String(b.apiReference || b24Ref);
+      const guestFirst = String(b.firstName || 'Guest').trim();
+      const guestLast = String(b.lastName || '').trim();
+      const guestName = `${guestFirst} ${guestLast}`.trim() || 'Guest';
 
       const bookingTimeStr = b.bookingTime ? String(b.bookingTime) : null;
       const cancelTimeStr = b.cancelTime
@@ -534,15 +544,15 @@ export async function runIncrementalSync(db: DatabaseSync): Promise<Beds24SyncSu
           : null;
       upsertBooking.run(
         b24Ref,
-        String(b.apiReference || b24Ref),
+        otaRefNo,
         localPropId,
         status,
-        mapOtaCode(b.channel, b.apiSource),
+        otaCode,
         checkin,
         checkout,
         nights,
-        String(b.firstName || 'Guest').trim(),
-        String(b.lastName || '').trim(),
+        guestFirst,
+        guestLast,
         resolvedLang.lang,
         resolvedLang.source,
         adults,
@@ -564,6 +574,74 @@ export async function runIncrementalSync(db: DatabaseSync): Promise<Beds24SyncSu
 
       const localRow = db.prepare('SELECT id FROM reservations WHERE beds24_ref = ?').get(b24Ref) as { id: number };
       b24BookingToLocalId.set(b24Ref, localRow.id);
+
+      // Emit Home tab feed notifications for new bookings, cancellations, and Tokinoma/Otaru cleaning changes
+      const isNewConfirmed = !prevBooking && status === 'confirmed';
+      const isNewlyCancelled = Boolean(prevBooking && prevBooking.status !== 'cancelled' && status === 'cancelled');
+      const datesChanged = Boolean(
+        prevBooking &&
+          (prevBooking.checkin !== checkin || prevBooking.checkout !== checkout || prevBooking.status !== status)
+      );
+      if (isNewConfirmed) {
+        recordHomeFeedEvent(db, {
+          eventType: 'new_reservation',
+          dedupKey: `new_res:${localRow.id}`,
+          propertyId: localPropId,
+          reservationId: localRow.id,
+          payload: {
+            ota: otaCode,
+            otaNo: otaRefNo,
+            propertyCode: propInfo?.code,
+            propertyName: propInfo?.name_en,
+            guestName,
+            checkin,
+            checkout,
+            nights,
+            guests: Math.max(1, adults + children),
+          },
+          eventAt: bookingTimeStr || now,
+        });
+      }
+      if (isNewlyCancelled) {
+        recordHomeFeedEvent(db, {
+          eventType: 'cancelled_reservation',
+          dedupKey: `cancel_res:${localRow.id}`,
+          propertyId: localPropId,
+          reservationId: localRow.id,
+          payload: {
+            ota: otaCode,
+            otaNo: otaRefNo,
+            propertyCode: propInfo?.code,
+            propertyName: propInfo?.name_en,
+            guestName,
+            checkin,
+            checkout,
+            nights,
+            guests: Math.max(1, adults + children),
+          },
+          eventAt: cancelTimeStr || now,
+        });
+      }
+      const cleanGroup = propInfo ? isCleaningTrackedProperty(propInfo.code) : null;
+      if (cleanGroup && (isNewConfirmed || isNewlyCancelled || (datesChanged && (status === 'confirmed' || prevBooking?.status === 'confirmed')))) {
+        const targetYm = checkout.slice(0, 7);
+        const mNum = parseInt(targetYm.slice(5, 7), 10);
+        recordHomeFeedEvent(db, {
+          eventType: 'cleaning_updated',
+          dedupKey: `clean_upd:${localRow.id}:${status}:${checkin}:${checkout}`,
+          propertyId: localPropId,
+          reservationId: localRow.id,
+          targetMonth: targetYm,
+          payload: {
+            propertyCode: propInfo?.code,
+            propertyName: propInfo?.name_en,
+            cleaningGroup: cleanGroup,
+            cleaningMonthLabel: cleanGroup === 'tokinoma' ? `Tokinoma 清掃 (${mNum}月)` : `小樽 ${mNum}月`,
+            cleaningSummary: `${isNewlyCancelled ? 'Cancelled' : isNewConfirmed ? 'New booking' : 'Dates updated'} · ${propInfo?.name_en} (${checkin.slice(5)}~${checkout.slice(5)})`,
+          },
+          eventAt: now,
+        });
+      }
       if (status === 'cancelled') {
         db.prepare(`UPDATE drafts SET state = 'discarded', updated_at = ? WHERE reservation_id = ? AND state = 'draft'`).run(
           now,

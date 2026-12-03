@@ -729,6 +729,26 @@ export const MIGRATIONS: Migration[] = [
       ALTER TABLE reviews ADD COLUMN staff_score REAL;
     `,
   },
+  {
+    version: 13,
+    name: 'home_feed_items',
+    sql: `
+      CREATE TABLE IF NOT EXISTS home_feed_items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        event_type TEXT NOT NULL CHECK (event_type IN ('new_reservation', 'cancelled_reservation', 'cleaning_updated')),
+        dedup_key TEXT UNIQUE,
+        property_id INTEGER REFERENCES properties(id),
+        reservation_id INTEGER REFERENCES reservations(id),
+        target_month TEXT,
+        payload_json TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'done')),
+        event_at TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        done_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_home_feed_status_at ON home_feed_items(status, event_at DESC, id DESC);
+    `,
+  },
 ];
 
 export function runMigrations(db: DatabaseSync): void {
