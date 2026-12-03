@@ -1,9 +1,107 @@
 'use client';
 
-import { Copy } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
-import type { CleaningScheduleResponse } from '@/lib/services/ops';
+import { Camera } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import type { CleaningOtaruRow, CleaningScheduleResponse, CleaningTokinomaRow } from '@/lib/services/ops';
 import type { UiLang, UserSessionInfo } from '@/lib/types';
+
+/**
+ * Renders a crisp 2x Retina spreadsheet-style PNG (white background, black gridlines, clear typography)
+ * matching the exact cleaner LINE format, copies PNG to clipboard, and falls back to PNG download.
+ */
+async function captureTablePng(opts: {
+  topTitle?: string;
+  headers: string[];
+  rows: string[][];
+  filename: string;
+}): Promise<'copied' | 'downloaded'> {
+  const scale = 2;
+  const padX = 14;
+  const padY = 9;
+  const outerPad = 16;
+  const fontSize = 15;
+  const rowH = 34;
+  const titleH = opts.topTitle ? 28 : 0;
+
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Canvas unavailable');
+
+  ctx.font = `600 ${fontSize}px -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Yu Gothic", sans-serif`;
+
+  const colWidths = opts.headers.map((h, ci) => {
+    let maxW = ctx.measureText(h).width;
+    for (const r of opts.rows) {
+      const w = ctx.measureText(r[ci] || '').width;
+      if (w > maxW) maxW = w;
+    }
+    return Math.ceil(maxW + padX * 2);
+  });
+
+  const tableW = colWidths.reduce((a, b) => a + b, 0);
+  const titleW = opts.topTitle ? Math.ceil(ctx.measureText(opts.topTitle).width) : 0;
+  const totalW = Math.max(tableW, titleW) + outerPad * 2;
+  const totalRows = 1 + Math.max(1, opts.rows.length);
+  const totalH = outerPad * 2 + titleH + totalRows * rowH;
+
+  canvas.width = totalW * scale;
+  canvas.height = totalH * scale;
+  ctx.scale(scale, scale);
+
+  // Crisp white sheet background
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, totalW, totalH);
+
+  let y = outerPad;
+  if (opts.topTitle) {
+    ctx.fillStyle = '#111111';
+    ctx.font = `500 ${fontSize}px -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Yu Gothic", sans-serif`;
+    ctx.textBaseline = 'middle';
+    ctx.fillText(opts.topTitle, outerPad + 2, y + titleH / 2 - 2);
+    y += titleH;
+  }
+
+  const allRows = [opts.headers, ...(opts.rows.length ? opts.rows : [opts.headers.map(() => '—')])];
+
+  ctx.strokeStyle = '#111111';
+  ctx.lineWidth = 1;
+
+  for (let ri = 0; ri < allRows.length; ri++) {
+    const row = allRows[ri];
+    const ry = y + ri * rowH;
+    let x = outerPad;
+    for (let ci = 0; ci < colWidths.length; ci++) {
+      const cw = colWidths[ci];
+      ctx.strokeRect(x + 0.5, ry + 0.5, cw, rowH);
+      ctx.fillStyle = '#111111';
+      ctx.font = `${ri === 0 ? 700 : 400} ${fontSize}px -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Yu Gothic", sans-serif`;
+      ctx.textBaseline = 'middle';
+      ctx.fillText(row[ci] || '', x + padX, ry + rowH / 2 + 1);
+      x += cw;
+    }
+  }
+
+  const blob = await new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('PNG export failed'))), 'image/png');
+  });
+
+  try {
+    if (navigator.clipboard && typeof ClipboardItem !== 'undefined') {
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      return 'copied';
+    }
+  } catch {
+    // Fallback to direct download if browser blocks clipboard image write
+  }
+
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = opts.filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+  return 'downloaded';
+}
 
 export function OpsView({
   user: _user,
@@ -18,6 +116,8 @@ export function OpsView({
 }) {
   const [monthParam, setMonthParam] = useState<string>(initialMonth || 'this');
   const [data, setData] = useState<CleaningScheduleResponse | null>(null);
+  const [tokCutoff, setTokCutoff] = useState<string>('');
+  const [otaruCutoff, setOtaruCutoff] = useState<string>('');
   const [toast, setToast] = useState<string | null>(null);
 
   useEffect(() => {
@@ -26,7 +126,7 @@ export function OpsView({
 
   const flash = useCallback((msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 2000);
+    setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 2200);
   }, []);
 
   const loadSchedule = useCallback(async (target: string) => {
@@ -35,6 +135,8 @@ export function OpsView({
       if (res.ok) {
         const json = (await res.json()) as CleaningScheduleResponse;
         setData(json);
+        setTokCutoff(json.tokinoma.remainingFromIso || json.todayIso);
+        setOtaruCutoff(json.otaru.remainingFromIso || json.todayIso);
       }
     } catch {
       // ignore transient error
@@ -45,23 +147,145 @@ export function OpsView({
     void loadSchedule(monthParam);
   }, [monthParam, sseTick, loadSchedule]);
 
-  function copyTokinoma() {
+  const tokCutRows = useMemo(() => {
+    if (!data) return [];
+    const cut = tokCutoff || data.tokinoma.remainingFromIso || data.todayIso;
+    return data.tokinoma.rows.filter((r) => r.checkoutIso >= cut);
+  }, [data, tokCutoff]);
+
+  const otaruCutRows = useMemo(() => {
+    if (!data) return [];
+    const cut = otaruCutoff || data.otaru.remainingFromIso || data.todayIso;
+    return data.otaru.rows.filter((r) => r.checkoutIso >= cut);
+  }, [data, otaruCutoff]);
+
+  async function snapTokinoma(rows: CleaningTokinomaRow[], suffix: string) {
     if (!data) return;
-    const lines = [
-      data.tokinoma.title,
-      data.tokinoma.header,
-      ...data.tokinoma.rows.map((r) => r.mmdd),
-    ];
-    void navigator.clipboard.writeText(lines.join('\n')).then(() => flash('Copied Tokinoma 清掃'));
+    const mode = await captureTablePng({
+      topTitle: data.tokinoma.title,
+      headers: [data.tokinoma.header],
+      rows: rows.map((r) => [r.mmdd]),
+      filename: `tokinoma-cleaning-${data.selectedMonth}${suffix}.png`,
+    });
+    flash(mode === 'copied' ? 'Screenshot copied — paste in LINE' : 'Screenshot downloaded');
   }
 
-  function copyOtaru() {
+  async function snapOtaru(rows: CleaningOtaruRow[], suffix: string) {
     if (!data) return;
-    const lines = [
-      `${data.otaru.title}\tイン\tアウト`,
-      ...data.otaru.rows.map((r) => `${r.unitLabel}\t${r.checkinDay}\t${r.checkoutDay}`),
-    ];
-    void navigator.clipboard.writeText(lines.join('\n')).then(() => flash(`Copied ${data.otaru.title}`));
+    const mode = await captureTablePng({
+      headers: [data.otaru.title, 'イン', 'アウト'],
+      rows: rows.map((r) => [r.unitLabel, r.checkinDay, r.checkoutDay]),
+      filename: `otaru-cleaning-${data.selectedMonth}${suffix}.png`,
+    });
+    flash(mode === 'copied' ? 'Screenshot copied — paste in LINE' : 'Screenshot downloaded');
+  }
+
+  function renderTokinomaTable(rows: CleaningTokinomaRow[], suffix: string, subtitle?: string) {
+    if (!data) return null;
+    return (
+      <div className="inline-block align-top space-y-1.5">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <span className="text-[14px] font-semibold">{data.tokinoma.title}</span>
+            {subtitle && <span className="text-[11.5px] text-[var(--text-secondary)]">{subtitle}</span>}
+          </div>
+          <button
+            type="button"
+            onClick={() => void snapTokinoma(rows, suffix)}
+            title="Take screenshot of table"
+            className="apple-btn !min-h-[26px] h-6 w-7 p-0 flex items-center justify-center"
+          >
+            <Camera className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        <div className="rounded-lg overflow-hidden border border-[var(--border)] bg-[var(--surface)]">
+          <table className="w-auto border-collapse text-left text-[13.5px] tabular-nums">
+            <thead>
+              <tr className="border-b border-[var(--border)] bg-[var(--surface-2)]/70">
+                <th className="py-1.5 px-3 font-bold whitespace-nowrap">{data.tokinoma.header}</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[var(--border)]">
+              {rows.length === 0 ? (
+                <tr>
+                  <td className="py-2 px-3 text-[var(--text-secondary)] whitespace-nowrap">—</td>
+                </tr>
+              ) : (
+                rows.map((r) => (
+                  <tr
+                    key={r.reservationId}
+                    title={`${r.checkoutIso} · ${r.guestName} (${r.nights}n, ${r.guests}g)`}
+                    className="hover:bg-[var(--surface-hover)]/40"
+                  >
+                    <td className="py-1.5 px-3 font-medium whitespace-nowrap">{r.mmdd}</td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    );
+  }
+
+  function renderOtaruTable(rows: CleaningOtaruRow[], suffix: string, subtitle?: string) {
+    if (!data) return null;
+    return (
+      <div className="inline-block align-top space-y-1.5">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <span className="text-[14px] font-semibold">{data.otaru.title}</span>
+            {subtitle && <span className="text-[11.5px] text-[var(--text-secondary)]">{subtitle}</span>}
+          </div>
+          <button
+            type="button"
+            onClick={() => void snapOtaru(rows, suffix)}
+            title="Take screenshot of table"
+            className="apple-btn !min-h-[26px] h-6 w-7 p-0 flex items-center justify-center"
+          >
+            <Camera className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        <div className="rounded-lg overflow-hidden border border-[var(--border)] bg-[var(--surface)]">
+          <table className="w-auto border-collapse text-left text-[13.5px] tabular-nums">
+            <thead>
+              <tr className="border-b border-[var(--border)] bg-[var(--surface-2)]/70">
+                <th className="py-1.5 px-3 font-bold whitespace-nowrap border-r border-[var(--border)]">
+                  {data.otaru.title}
+                </th>
+                <th className="py-1.5 px-3 font-bold whitespace-nowrap border-r border-[var(--border)]">イン</th>
+                <th className="py-1.5 px-3 font-bold whitespace-nowrap">アウト</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[var(--border)]">
+              {rows.length === 0 ? (
+                <tr>
+                  <td colSpan={3} className="py-2 px-3 text-[var(--text-secondary)] whitespace-nowrap">
+                    —
+                  </td>
+                </tr>
+              ) : (
+                rows.map((r) => (
+                  <tr
+                    key={r.reservationId}
+                    title={`${r.unitLabel} · ${r.checkinIso} ~ ${r.checkoutIso} · ${r.guestName}`}
+                    className="hover:bg-[var(--surface-hover)]/40"
+                  >
+                    <td className="py-1.5 px-3 font-medium whitespace-nowrap border-r border-[var(--border)]">
+                      {r.unitLabel}
+                    </td>
+                    <td className="py-1.5 px-3 whitespace-nowrap border-r border-[var(--border)]">{r.checkinDay}</td>
+                    <td className="py-1.5 px-3 whitespace-nowrap">{r.checkoutDay}</td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    );
   }
 
   return (
@@ -72,11 +296,11 @@ export function OpsView({
         </div>
       )}
 
-      {/* 1-ROW HEADER: CLEAN + LAST / THIS / NEXT MONTH */}
+      {/* 1-ROW HEADER: CLEANING SCHEDULE + NOV / DEC / JAN */}
       <div className="shrink-0 px-3 sm:px-6 pt-3.5 pb-2.5 border-b border-[var(--border)] bg-[var(--surface)]">
         <div className="flex flex-wrap items-center gap-3">
           <span className="text-[14px] font-bold tracking-tight">
-            {lang === 'ja' ? '清掃スケジュール' : 'Clean'}
+            {lang === 'ja' ? '清掃スケジュール' : 'Cleaning Schedule'}
           </span>
 
           {data && (
@@ -94,7 +318,7 @@ export function OpsView({
                         : 'text-[var(--text-secondary)]'
                     }`}
                   >
-                    {mt.label}
+                    {mt.shortLabel}
                   </button>
                 );
               })}
@@ -103,112 +327,53 @@ export function OpsView({
         </div>
       </div>
 
-      {/* CLEANING SCHEDULES — EXACT TOKINOMA & OTARU FORMAT */}
-      <div className="flex-1 min-h-0 overflow-y-auto px-3 sm:px-6 py-4">
+      {/* CLEANING SCHEDULES */}
+      <div className="flex-1 min-h-0 overflow-y-auto px-3 sm:px-6 py-4 space-y-6">
         {!data ? (
           <div className="py-12 text-[13.5px] text-[var(--text-secondary)]">Loading...</div>
         ) : (
-          <div className="flex flex-wrap items-start gap-8">
-            {/* GROUP 1: TOKINOMA 清掃 */}
-            <div className="inline-block align-top space-y-2">
-              <div className="flex items-center justify-between gap-3">
-                <span className="text-[14px] font-semibold">{data.tokinoma.title}</span>
-                <button
-                  type="button"
-                  onClick={copyTokinoma}
-                  title="Copy Tokinoma cleaning schedule"
-                  className="apple-btn !min-h-[26px] h-6 px-2 text-[11px]"
-                >
-                  <Copy className="w-3 h-3" />
-                  <span>Copy</span>
-                </button>
+          <>
+            {/* VERSION 1: FULL MONTH SCHEDULE */}
+            <section className="space-y-2.5">
+              {data.isCurrentMonth && (
+                <div className="text-[12px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                  Full Month
+                </div>
+              )}
+              <div className="flex flex-wrap items-start gap-8">
+                {renderTokinomaTable(data.tokinoma.rows, '')}
+                {renderOtaruTable(data.otaru.rows, '')}
               </div>
+            </section>
 
-              <div className="rounded-lg overflow-hidden border border-[var(--border)] bg-[var(--surface)]">
-                <table className="w-auto border-collapse text-left text-[13.5px] tabular-nums">
-                  <thead>
-                    <tr className="border-b border-[var(--border)] bg-[var(--surface-2)]/70">
-                      <th className="py-1.5 px-3 font-bold whitespace-nowrap">{data.tokinoma.header}</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[var(--border)]">
-                    {data.tokinoma.rows.length === 0 ? (
-                      <tr>
-                        <td className="py-2 px-3 text-[var(--text-secondary)] whitespace-nowrap">—</td>
-                      </tr>
-                    ) : (
-                      data.tokinoma.rows.map((r) => (
-                        <tr
-                          key={r.reservationId}
-                          title={`${r.checkoutIso} · ${r.guestName} (${r.nights}n, ${r.guests}g)`}
-                          className="hover:bg-[var(--surface-hover)]/40"
-                        >
-                          <td className="py-1.5 px-3 font-medium whitespace-nowrap">{r.mmdd}</td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+            {/* VERSION 2: REMAINING / UPDATED SCHEDULE (THIS MONTH ONLY) */}
+            {data.isCurrentMonth && (
+              <section className="space-y-2.5 pt-4 border-t border-[var(--border)]">
+                <div className="flex flex-wrap items-center gap-3">
+                  <span className="text-[12px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                    Updated · Remaining
+                  </span>
+                  <label className="inline-flex items-center gap-1.5 text-[11.5px] text-[var(--text-secondary)]">
+                    <span>From</span>
+                    <input
+                      type="date"
+                      value={tokCutoff}
+                      onChange={(e) => {
+                        setTokCutoff(e.target.value);
+                        setOtaruCutoff(e.target.value);
+                      }}
+                      className="apple-input !min-h-[26px] h-6 px-2 text-[11.5px] tabular-nums"
+                    />
+                  </label>
+                </div>
 
-            {/* GROUP 2: 小樽 (SHIRAKABA & PIER6) */}
-            <div className="inline-block align-top space-y-2">
-              <div className="flex items-center justify-between gap-3">
-                <span className="text-[14px] font-semibold">{data.otaru.title}</span>
-                <button
-                  type="button"
-                  onClick={copyOtaru}
-                  title="Copy Otaru cleaning schedule"
-                  className="apple-btn !min-h-[26px] h-6 px-2 text-[11px]"
-                >
-                  <Copy className="w-3 h-3" />
-                  <span>Copy</span>
-                </button>
-              </div>
-
-              <div className="rounded-lg overflow-hidden border border-[var(--border)] bg-[var(--surface)]">
-                <table className="w-auto border-collapse text-left text-[13.5px] tabular-nums">
-                  <thead>
-                    <tr className="border-b border-[var(--border)] bg-[var(--surface-2)]/70">
-                      <th className="py-1.5 px-3 font-bold whitespace-nowrap border-r border-[var(--border)]">
-                        {data.otaru.title}
-                      </th>
-                      <th className="py-1.5 px-3 font-bold whitespace-nowrap border-r border-[var(--border)]">
-                        イン
-                      </th>
-                      <th className="py-1.5 px-3 font-bold whitespace-nowrap">アウト</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[var(--border)]">
-                    {data.otaru.rows.length === 0 ? (
-                      <tr>
-                        <td colSpan={3} className="py-2 px-3 text-[var(--text-secondary)] whitespace-nowrap">
-                          —
-                        </td>
-                      </tr>
-                    ) : (
-                      data.otaru.rows.map((r) => (
-                        <tr
-                          key={r.reservationId}
-                          title={`${r.unitLabel} · ${r.checkinIso} ~ ${r.checkoutIso} · ${r.guestName}`}
-                          className="hover:bg-[var(--surface-hover)]/40"
-                        >
-                          <td className="py-1.5 px-3 font-medium whitespace-nowrap border-r border-[var(--border)]">
-                            {r.unitLabel}
-                          </td>
-                          <td className="py-1.5 px-3 whitespace-nowrap border-r border-[var(--border)]">
-                            {r.checkinDay}
-                          </td>
-                          <td className="py-1.5 px-3 whitespace-nowrap">{r.checkoutDay}</td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </div>
+                <div className="flex flex-wrap items-start gap-8">
+                  {renderTokinomaTable(tokCutRows, '-remaining', tokCutoff ? `${tokCutoff.slice(5)}〜` : undefined)}
+                  {renderOtaruTable(otaruCutRows, '-remaining', otaruCutoff ? `${otaruCutoff.slice(5)}〜` : undefined)}
+                </div>
+              </section>
+            )}
+          </>
         )}
       </div>
     </div>

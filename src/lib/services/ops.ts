@@ -52,15 +52,21 @@ export interface CleaningOtaruRow {
 export interface CleaningScheduleResponse {
   selectedMonth: string; // YYYY-MM
   monthNumber: number; // 1..12
+  isCurrentMonth: boolean;
+  todayIso: string;
   monthTabs: Array<{ key: 'last' | 'this' | 'next'; ym: string; label: string; shortLabel: string }>;
   tokinoma: {
     title: string;
     header: string;
     rows: CleaningTokinomaRow[];
+    remainingFromIso: string | null;
+    remainingRows: CleaningTokinomaRow[];
   };
   otaru: {
     title: string;
     rows: CleaningOtaruRow[];
+    remainingFromIso: string | null;
+    remainingRows: CleaningOtaruRow[];
   };
 }
 
@@ -103,6 +109,7 @@ export function getCleaningSchedule(
   monthParam?: string | null
 ): CleaningScheduleResponse {
   const { year, month } = jstCurrentYearMonth();
+  const todayIso = new Date(Date.now() + 9 * 3600_000).toISOString().slice(0, 10);
   const lastM = addMonths(year, month, -1);
   const thisM = addMonths(year, month, 0);
   const nextM = addMonths(year, month, 1);
@@ -112,6 +119,7 @@ export function getCleaningSchedule(
   else if (monthParam === 'next') targetYm = nextM.ym;
   else if (monthParam && /^\d{4}-\d{2}$/.test(monthParam)) targetYm = monthParam;
 
+  const isCurrentMonth = targetYm === thisM.ym;
   const [ty, tm] = targetYm.split('-').map(Number);
   const monthStart = `${ty}-${String(tm).padStart(2, '0')}-01`;
   const nextStart = addMonths(ty, tm, 1).ym + '-01';
@@ -189,22 +197,67 @@ export function getCleaningSchedule(
     guestName: `${r.guest_first || ''} ${r.guest_last || ''}`.trim() || 'Guest',
   }));
 
+  // Compute remaining / cut-down schedule cutoff for Current Month from the latest updated/modified booking date (>= today)
+  let tokRemainingFrom: string | null = null;
+  let tokRemainingRows: CleaningTokinomaRow[] = [];
+  let otaruRemainingFrom: string | null = null;
+  let otaruRemainingRows: CleaningOtaruRow[] = [];
+
+  if (isCurrentMonth) {
+    const tokLatestMod = db
+      .prepare(
+        `SELECT r.checkout
+         FROM reservations r
+         JOIN properties p ON p.id = r.property_id
+         WHERE p.code = 'TOKINOMA'
+           AND r.checkout >= ? AND r.checkout < ?
+           ${scopeClause}
+         ORDER BY COALESCE(r.cancelled_at, r.modified_at, r.received_at, r.updated_at) DESC
+         LIMIT 1`
+      )
+      .get(todayIso, nextStart, ...scopeArgs) as { checkout: string } | undefined;
+    tokRemainingFrom = tokLatestMod?.checkout && tokLatestMod.checkout >= todayIso ? tokLatestMod.checkout : todayIso;
+    tokRemainingRows = tokinomaRows.filter((r) => r.checkoutIso >= tokRemainingFrom!);
+
+    const otaruLatestMod = db
+      .prepare(
+        `SELECT r.checkin, r.checkout
+         FROM reservations r
+         JOIN properties p ON p.id = r.property_id
+         WHERE p.code IN (${otaruPh})
+           AND r.checkout >= ? AND (r.checkin < ? OR r.checkout < ?)
+           ${scopeClause}
+         ORDER BY COALESCE(r.cancelled_at, r.modified_at, r.received_at, r.updated_at) DESC
+         LIMIT 1`
+      )
+      .get(...otaruCodes, todayIso, nextStart, nextStart, ...scopeArgs) as { checkin: string; checkout: string } | undefined;
+    otaruRemainingFrom =
+      otaruLatestMod?.checkout && otaruLatestMod.checkout >= todayIso ? otaruLatestMod.checkout : todayIso;
+    otaruRemainingRows = otaruRows.filter((r) => r.checkoutIso >= otaruRemainingFrom!);
+  }
+
   return {
     selectedMonth: targetYm,
     monthNumber: tm,
+    isCurrentMonth,
+    todayIso,
     monthTabs: [
-      { key: 'last', ym: lastM.ym, label: `Last Month (${SHORT_MONTHS[lastM.month - 1]})`, shortLabel: SHORT_MONTHS[lastM.month - 1] },
-      { key: 'this', ym: thisM.ym, label: `This Month (${SHORT_MONTHS[thisM.month - 1]})`, shortLabel: SHORT_MONTHS[thisM.month - 1] },
-      { key: 'next', ym: nextM.ym, label: `Next Month (${SHORT_MONTHS[nextM.month - 1]})`, shortLabel: SHORT_MONTHS[nextM.month - 1] },
+      { key: 'last', ym: lastM.ym, label: SHORT_MONTHS[lastM.month - 1], shortLabel: SHORT_MONTHS[lastM.month - 1] },
+      { key: 'this', ym: thisM.ym, label: SHORT_MONTHS[thisM.month - 1], shortLabel: SHORT_MONTHS[thisM.month - 1] },
+      { key: 'next', ym: nextM.ym, label: SHORT_MONTHS[nextM.month - 1], shortLabel: SHORT_MONTHS[nextM.month - 1] },
     ],
     tokinoma: {
       title: 'Tokinoma 清掃',
       header: `${tm}月 アウト日`,
       rows: tokinomaRows,
+      remainingFromIso: tokRemainingFrom,
+      remainingRows: tokRemainingRows,
     },
     otaru: {
       title: `小樽  ${tm}月`,
       rows: otaruRows,
+      remainingFromIso: otaruRemainingFrom,
+      remainingRows: otaruRemainingRows,
     },
   };
 }
