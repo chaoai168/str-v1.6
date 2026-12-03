@@ -591,6 +591,7 @@ export function updateReservationEditableFields(
     guestFirst?: string;
     guestLast?: string;
     actTtl?: number;
+    actNote?: string;
     guestLang?: MessageLang;
     phone?: string;
     email?: string;
@@ -614,10 +615,14 @@ export function updateReservationEditableFields(
     params.push(patch.guestLast.trim());
     shouldReRender = true;
   }
-  if (patch.actTtl !== undefined && Number.isFinite(patch.actTtl) && patch.actTtl > 0) {
+  if (patch.actTtl !== undefined && Number.isFinite(patch.actTtl) && patch.actTtl >= 0) {
     updates.push('act_ttl = ?');
     params.push(Math.round(patch.actTtl));
     shouldReRender = true;
+  }
+  if (patch.actNote !== undefined) {
+    updates.push('act_note = ?');
+    params.push(patch.actNote.trim() || null);
   }
   if (patch.guestLang !== undefined) {
     updates.push('guest_lang = ?', `lang_source = 'manual'`);

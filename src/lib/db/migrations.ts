@@ -760,6 +760,13 @@ export const MIGRATIONS: Migration[] = [
         updated_at = datetime('now');
     `,
   },
+  {
+    version: 15,
+    name: 'reservations_act_note',
+    sql: `
+      ALTER TABLE reservations ADD COLUMN act_note TEXT;
+    `,
+  },
 ];
 
 export function runMigrations(db: DatabaseSync): void {

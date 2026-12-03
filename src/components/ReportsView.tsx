@@ -107,6 +107,7 @@ interface TaxResponse {
       status: string;
       bookedGuests: number;
       actTtl: number | null;
+      actNote?: string | null;
     }>;
   };
   totalTaxDue: number;
@@ -346,6 +347,7 @@ export function ReportsView({
   const [selectedTaxUnit, setSelectedTaxUnit] = useState<TaxResponse['byUnit'][number] | null>(null);
   const [showActTtlModal, setShowActTtlModal] = useState(false);
   const [actTtlDrafts, setActTtlDrafts] = useState<Record<number, string>>({});
+  const [actNoteDrafts, setActNoteDrafts] = useState<Record<number, string>>({});
   const [savingActId, setSavingActId] = useState<number | null>(null);
   const [selectedReview, setSelectedReview] = useState<ReviewItem | null>(null);
   const [showIssuesModal, setShowIssuesModal] = useState(false);
@@ -598,7 +600,7 @@ export function ReportsView({
           onClick={() => setShowActTtlModal(false)}
         >
           <div
-            className="w-full sm:max-w-xl rounded-t-3xl sm:rounded-3xl bg-[var(--surface)] border border-[var(--border)] p-5 space-y-3 max-h-[85vh] flex flex-col"
+            className="w-full sm:max-w-2xl rounded-t-3xl sm:rounded-3xl bg-[var(--surface)] border border-[var(--border)] p-5 space-y-3 max-h-[85vh] flex flex-col"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between shrink-0">
@@ -617,18 +619,21 @@ export function ReportsView({
                 <div className="py-8 text-center text-[var(--text-secondary)]">No stays in this month</div>
               ) : (
                 tax.ledger.stays.map((s) => {
-                  const val = actTtlDrafts[s.id] ?? (s.actTtl !== null ? String(s.actTtl) : '');
-                  const dirty = val !== (s.actTtl !== null ? String(s.actTtl) : '');
+                  const origTtl = s.actTtl !== null ? String(s.actTtl) : '';
+                  const origNote = s.actNote ?? '';
+                  const val = actTtlDrafts[s.id] ?? origTtl;
+                  const noteVal = actNoteDrafts[s.id] ?? origNote;
+                  const dirty = val !== origTtl || noteVal !== origNote;
                   return (
-                    <div key={s.id} className="py-2.5 flex items-center justify-between gap-2">
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2">
+                    <div key={s.id} className="py-2.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2">
+                      <div className="min-w-0 sm:w-48 shrink-0">
+                        <div className="flex items-center gap-1.5">
                           <span className="font-semibold shrink-0">{s.unit}</span>
-                          <span className="text-[var(--text-secondary)] tabular-nums shrink-0">
+                          <span className="text-[var(--text-secondary)] tabular-nums shrink-0 text-[12px]">
                             {s.checkin.slice(5)}~{s.checkout.slice(5)}
                           </span>
                           {s.status === 'archived' && (
-                            <span className="text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--surface-2)] text-[var(--text-secondary)]">
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--surface-2)] text-[var(--text-secondary)]">
                               Archived
                             </span>
                           )}
@@ -637,6 +642,15 @@ export function ReportsView({
                           {s.guestName} · Booked: {s.bookedGuests}
                         </div>
                       </div>
+
+                      <input
+                        type="text"
+                        value={noteVal}
+                        onChange={(e) => setActNoteDrafts((prev) => ({ ...prev, [s.id]: e.target.value }))}
+                        placeholder="Act_Note"
+                        title={noteVal || 'Act_Note'}
+                        className="apple-input !min-h-[30px] h-8 flex-1 min-w-[120px] px-2.5 text-[12.5px]"
+                      />
 
                       <div className="flex items-center gap-1.5 shrink-0">
                         <input
@@ -652,25 +666,33 @@ export function ReportsView({
                           type="button"
                           disabled={savingActId === s.id || !dirty}
                           onClick={async () => {
-                            const num = parseInt(val, 10);
-                            if (!Number.isFinite(num) || num < 0) return;
+                            const num = val.trim() === '' ? undefined : parseInt(val, 10);
+                            if (num !== undefined && (!Number.isFinite(num) || num < 0)) return;
                             setSavingActId(s.id);
                             try {
                               const res = await fetch(`/api/reservations/${s.id}`, {
                                 method: 'PATCH',
                                 headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ actTtl: num }),
+                                body: JSON.stringify({
+                                  ...(num !== undefined ? { actTtl: num } : {}),
+                                  actNote: noteVal,
+                                }),
                               });
                               if (res.ok) {
-                                showToast(`Updated ${s.unit} Act_TTL → ${num}`);
+                                showToast(`Saved ${s.unit}`);
                                 setActTtlDrafts((prev) => {
+                                  const next = { ...prev };
+                                  delete next[s.id];
+                                  return next;
+                                });
+                                setActNoteDrafts((prev) => {
                                   const next = { ...prev };
                                   delete next[s.id];
                                   return next;
                                 });
                                 await loadTax();
                               } else {
-                                showToast('Failed to update Act_TTL');
+                                showToast('Failed to update');
                               }
                             } finally {
                               setSavingActId(null);
@@ -1066,9 +1088,9 @@ export function ReportsView({
                       <button
                         type="button"
                         onClick={() => setShowActTtlModal(true)}
-                        className="text-[11.5px] font-semibold text-[var(--accent)] cursor-pointer"
+                        className="apple-btn !min-h-[26px] h-7 px-2.5 text-[11.5px]"
                       >
-                        Edit Act_TTL ({tax.ledger.stays?.length ?? 0})
+                        Edit
                       </button>
                       {onOpenTaxSettings && (
                         <button

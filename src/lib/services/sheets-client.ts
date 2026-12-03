@@ -46,7 +46,7 @@ function queryReservationMirrorRows(db: DatabaseSync, status: 'confirmed' | 'arc
       `SELECT p.region, p.name_en AS room_name, p.code AS prop_code,
               r.checkin, r.checkout, r.reservation_no, r.beds24_ref, r.nights,
               r.guest_first, r.guest_last, r.ota,
-              r.adults, r.children, r.infants, r.act_ttl, r.manual_notes,
+              r.adults, r.children, r.infants, r.act_ttl, r.act_note, r.manual_notes,
               r.phone, r.email, r.guest_lang,
               r.subtotal, r.cleaning_fee, r.commission, r.payout,
               r.act_clean, r.mgmt_fee, r.margin
@@ -71,6 +71,7 @@ function queryReservationMirrorRows(db: DatabaseSync, status: 'confirmed' | 'arc
     children: number;
     infants: number;
     act_ttl: number | null;
+    act_note: string | null;
     manual_notes: string | null;
     phone: string | null;
     email: string | null;
@@ -109,7 +110,7 @@ function queryReservationMirrorRows(db: DatabaseSync, status: 'confirmed' | 'arc
       r.infants ?? 0, // L: I
       ttl, // M: TTL
       actTtl, // N: Act_TTL
-      '', // O: Act_Note
+      r.act_note || '', // O: Act_Note
       r.manual_notes || '', // P: Manual Notes
       r.phone || '', // Q: Phone
       r.email || '', // R: Email

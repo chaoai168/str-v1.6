@@ -49,6 +49,7 @@ export async function PATCH(request: Request, ctx: { params: Promise<{ id: strin
       guestFirst?: string;
       guestLast?: string;
       actTtl?: number;
+      actNote?: string;
       guestLang?: MessageLang;
       phone?: string;
       email?: string;
@@ -60,6 +61,7 @@ export async function PATCH(request: Request, ctx: { params: Promise<{ id: strin
       body.guestFirst !== undefined ||
       body.guestLast !== undefined ||
       body.actTtl !== undefined ||
+      body.actNote !== undefined ||
       body.guestLang !== undefined ||
       body.phone !== undefined ||
       body.email !== undefined
@@ -68,6 +70,7 @@ export async function PATCH(request: Request, ctx: { params: Promise<{ id: strin
         guestFirst: body.guestFirst,
         guestLast: body.guestLast,
         actTtl: body.actTtl,
+        actNote: body.actNote,
         guestLang: body.guestLang,
         phone: body.phone,
         email: body.email,
