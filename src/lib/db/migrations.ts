@@ -767,6 +767,27 @@ export const MIGRATIONS: Migration[] = [
       ALTER TABLE reservations ADD COLUMN act_note TEXT;
     `,
   },
+  {
+    version: 16,
+    name: 'sync_odori_comp_names_from_price_engine_v12',
+    sql: `
+      UPDATE competitors
+      SET name = 'Museum [2BR / 6g]'
+      WHERE airbnb_url LIKE '%/1748447650036105341%';
+
+      UPDATE competitors
+      SET name = 'V201 [6g]'
+      WHERE airbnb_url LIKE '%/1272676921945218725%';
+
+      UPDATE competitors
+      SET name = 'V301 [6g]'
+      WHERE airbnb_url LIKE '%/1382461147484335396%';
+
+      UPDATE competitors
+      SET name = 'V401 [7g]'
+      WHERE airbnb_url LIKE '%/1356962836347855612%';
+    `,
+  },
 ];
 
 export function runMigrations(db: DatabaseSync): void {
