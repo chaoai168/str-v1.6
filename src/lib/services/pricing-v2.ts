@@ -71,11 +71,12 @@ export interface CompetitorDataV2 {
 }
 
 export interface CompRefreshStatusV2 {
-  state: 'idle' | 'running' | 'paused_captcha' | 'done';
+  state: 'idle' | 'queued' | 'running' | 'paused_captcha' | 'done';
   source: 'mac_mini' | 'cloud_vm';
   cycleStartedAt: string | null;
   updatedAt: string | null;
   lastCompletedAt: string | null;
+  manualRequestedAt?: string | null;
   completedCount: number;
   totalCount: number;
   currentComp: string | null;

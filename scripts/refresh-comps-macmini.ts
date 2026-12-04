@@ -567,8 +567,17 @@ function readRemoteScheduleSettings(): {
   time: string;
   tz: string;
   lastCompletedAt: string | null;
+  manualRequestedAt: string | null;
+  state: string | null;
 } {
-  const fallback = { hours: 24, time: '01:00', tz: 'JST', lastCompletedAt: null };
+  const fallback = {
+    hours: 24,
+    time: '01:00',
+    tz: 'JST',
+    lastCompletedAt: null,
+    manualRequestedAt: null,
+    state: null,
+  };
   try {
     const res = spawnSync(
       'gcloud',
@@ -595,8 +604,10 @@ function readRemoteScheduleSettings(): {
         if (k === 'pricing_collect_hours' && Number.isFinite(Number(val))) out.hours = Number(val);
         if (k === 'pricing_collect_time' && typeof val === 'string') out.time = val;
         if (k === 'pricing_collect_tz' && typeof val === 'string') out.tz = val;
-        if (k === 'comp_refresh_status' && val && typeof val.lastCompletedAt === 'string') {
-          out.lastCompletedAt = val.lastCompletedAt;
+        if (k === 'comp_refresh_status' && val && typeof val === 'object') {
+          if (typeof val.lastCompletedAt === 'string') out.lastCompletedAt = val.lastCompletedAt;
+          if (typeof val.manualRequestedAt === 'string') out.manualRequestedAt = val.manualRequestedAt;
+          if (typeof val.state === 'string') out.state = val.state;
         }
       } catch {
         // ignore malformed json
@@ -619,23 +630,32 @@ async function main() {
 
   if (scheduled) {
     const sched = readRemoteScheduleSettings();
-    const offsetH = TZ_OFFSETS_HOURS[sched.tz] ?? 9;
-    const localNow = new Date(Date.now() + offsetH * 3_600_000);
-    const currentHour = localNow.getUTCHours();
-    const targetHour = Number(sched.time.split(':')[0] || 1);
-    const hoursSinceLast = sched.lastCompletedAt
-      ? (Date.now() - Date.parse(sched.lastCompletedAt)) / 3_600_000
-      : Infinity;
-    if (currentHour !== targetHour) {
-      console.log(`[scheduled] Skipping: current hour ${currentHour}:00 ${sched.tz} != target ${sched.time} ${sched.tz}`);
-      process.exit(0);
+    const isManualQueued =
+      sched.state === 'queued' ||
+      (Boolean(sched.manualRequestedAt) &&
+        (!sched.lastCompletedAt || Date.parse(sched.manualRequestedAt!) > Date.parse(sched.lastCompletedAt)));
+    if (isManualQueued) {
+      console.log(`[scheduled] Manual Comp Refresh requested at ${sched.manualRequestedAt} — starting immediately!`);
+      reset = true;
+    } else {
+      const offsetH = TZ_OFFSETS_HOURS[sched.tz] ?? 9;
+      const localNow = new Date(Date.now() + offsetH * 3_600_000);
+      const currentHour = localNow.getUTCHours();
+      const targetHour = Number(sched.time.split(':')[0] || 1);
+      const hoursSinceLast = sched.lastCompletedAt
+        ? (Date.now() - Date.parse(sched.lastCompletedAt)) / 3_600_000
+        : Infinity;
+      if (currentHour !== targetHour) {
+        console.log(`[scheduled] Skipping: current hour ${currentHour}:00 ${sched.tz} != target ${sched.time} ${sched.tz}`);
+        process.exit(0);
+      }
+      if (hoursSinceLast < Math.max(1, sched.hours - 0.5)) {
+        console.log(`[scheduled] Skipping: last completed ${Math.round(hoursSinceLast)}h ago < ${sched.hours}h interval`);
+        process.exit(0);
+      }
+      console.log(`[scheduled] Starting automatic comp refresh (${sched.hours}h, ${sched.time} ${sched.tz})`);
+      reset = true;
     }
-    if (hoursSinceLast < Math.max(1, sched.hours - 0.5)) {
-      console.log(`[scheduled] Skipping: last completed ${Math.round(hoursSinceLast)}h ago < ${sched.hours}h interval`);
-      process.exit(0);
-    }
-    console.log(`[scheduled] Starting automatic comp refresh (${sched.hours}h, ${sched.time} ${sched.tz})`);
-    reset = true;
   }
 
   if (!fs.existsSync(DB_PATH)) {

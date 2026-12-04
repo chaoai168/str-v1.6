@@ -67,7 +67,7 @@ export async function POST(request: Request) {
       propertyId?: number;
       startDate?: string;
       endDate?: string;
-      action?: 'post' | 'keep' | 'edit_final' | 'push_v2' | 'ingest_comps' | 'report_comp_progress';
+      action?: 'post' | 'keep' | 'edit_final' | 'push_v2' | 'ingest_comps' | 'report_comp_progress' | 'request_comp_refresh';
       priceJpy?: number;
       note?: string;
       edits?: Array<{ propertyId: number; date: string; priceJpy: number }>;
@@ -81,6 +81,18 @@ export async function POST(request: Request) {
 
     if (body.action === 'report_comp_progress') {
       const status = updateCompRefreshStatus(getDb(), user, body.progress || {});
+      return NextResponse.json({ status });
+    }
+
+    if (body.action === 'request_comp_refresh') {
+      const db = getDb();
+      const cur = readCompRefreshStatus(db);
+      const nowIso = new Date().toISOString();
+      const status = updateCompRefreshStatus(db, user, {
+        state: cur.state === 'running' ? 'running' : 'queued',
+        manualRequestedAt: nowIso,
+        updatedAt: nowIso,
+      });
       return NextResponse.json({ status });
     }
 
