@@ -190,11 +190,23 @@ export function runReadOnlyMirrorAndBackup(db: DatabaseSync): {
   if (dbPath !== ':memory:' && fs.existsSync(dbPath)) {
     const backupDir = path.join(process.cwd(), 'data', 'backups');
     fs.mkdirSync(backupDir, { recursive: true, mode: 0o700 });
-    db.exec('PRAGMA wal_checkpoint(PASSIVE);');
-    const raw = fs.readFileSync(dbPath);
-    const gz = zlib.gzipSync(raw, { level: 6 });
-    backupFile = path.join(backupDir, `str-unified-${stamp}.sqlite.gz`);
-    fs.writeFileSync(backupFile, gz, { mode: 0o600 });
+    const tmpSnap = path.join(backupDir, `.snap-${stamp}-${process.pid}.sqlite`);
+    try {
+      // Atomic, crash-safe standalone snapshot (never copies truncated uncheckpointed WAL pages)
+      db.exec(`VACUUM INTO '${tmpSnap.replace(/'/g, "''")}';`);
+      const raw = fs.readFileSync(tmpSnap);
+      const gz = zlib.gzipSync(raw, { level: 6 });
+      backupFile = path.join(backupDir, `str-unified-${stamp}.sqlite.gz`);
+      fs.writeFileSync(backupFile, gz, { mode: 0o600 });
+    } finally {
+      if (fs.existsSync(tmpSnap)) {
+        try {
+          fs.unlinkSync(tmpSnap);
+        } catch {
+          // ignore cleanup failure
+        }
+      }
+    }
 
     const files = fs
       .readdirSync(backupDir)

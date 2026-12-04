@@ -1,7 +1,9 @@
+import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { apiErrorResponse } from '@/lib/api-helpers';
 import { getDb } from '@/lib/db';
 import { requireRequestUser } from '@/lib/services/auth';
+import type { UserSessionInfo } from '@/lib/types';
 import {
   getDatePricingDetail,
   getPricingWorkspace,
@@ -60,9 +62,28 @@ export async function GET(request: Request) {
   }
 }
 
+function verifyInternalCompToken(request: Request): UserSessionInfo | null {
+  const token = request.headers.get('x-internal-comp-token') || '';
+  const expected = process.env.STR_SESSION_SECRET || process.env.BEDS24_REFRESH_TOKEN || '';
+  if (!token || !expected) return null;
+  const host = (request.headers.get('host') || '').toLowerCase();
+  if (!host.startsWith('127.0.0.1:') && !host.startsWith('localhost:')) return null;
+  const a = Buffer.from(token);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  return {
+    id: 1,
+    email: 'comp-runner@str.local',
+    name: 'Comp Runner',
+    role: 'owner',
+    uiLang: 'en',
+    canPostPrices: true,
+    allowedPropertyIds: [],
+  };
+}
+
 export async function POST(request: Request) {
   try {
-    const user = await requireRequestUser();
     const body = (await request.json()) as {
       propertyId?: number;
       startDate?: string;
@@ -78,6 +99,12 @@ export async function POST(request: Request) {
       availability?: Array<{ date: string; available: boolean }>;
       progress?: Partial<CompRefreshStatusV2>;
     };
+
+    const internalUser =
+      body.action === 'report_comp_progress' || body.action === 'ingest_comps'
+        ? verifyInternalCompToken(request)
+        : null;
+    const user = internalUser ?? (await requireRequestUser());
 
     if (body.action === 'report_comp_progress') {
       const status = updateCompRefreshStatus(getDb(), user, body.progress || {});
