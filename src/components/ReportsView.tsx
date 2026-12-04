@@ -928,32 +928,39 @@ export function ReportsView({
                     ))}
                   </div>
                 )}
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={async () => {
-                    setBusy(true);
-                    try {
-                      const res = await fetch('/api/reports', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ action: 'upload_tax_sheet', month: taxMonth }),
-                      });
-                      const json = (await res.json()) as { ok?: boolean; tabTitle?: string; detail?: string; error?: string };
-                      if (res.ok && json.ok) {
-                        showToast(`${json.tabTitle || 'Tax'}: ${json.detail || 'Uploaded'}`);
-                      } else {
-                        showToast(json.error || 'Upload failed');
-                      }
-                    } finally {
-                      setBusy(false);
-                    }
-                  }}
-                  title="Upload this month's 宿泊税 tab to STR V1.5 Mirror sheet"
-                  className="apple-btn !min-h-[28px] h-7 sm:h-8 px-2.5 text-[11.5px] shrink-0"
-                >
-                  <span>Upload</span>
-                </button>
+                {(() => {
+                  const lastTab = tax?.monthTabs?.find((m) => m.key === 'last');
+                  const targetYm = lastTab?.ym || taxMonth;
+                  const targetLabel = lastTab ? `Sync ${lastTab.shortLabel}` : 'Sync';
+                  return (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={async () => {
+                        setBusy(true);
+                        try {
+                          const res = await fetch('/api/reports', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ action: 'upload_tax_sheet', month: targetYm }),
+                          });
+                          const json = (await res.json()) as { ok?: boolean; tabTitle?: string; detail?: string; error?: string };
+                          if (res.ok && json.ok) {
+                            showToast(`${json.tabTitle || targetLabel}: Synced to Mirror Sheet`);
+                          } else {
+                            showToast(json.error || 'Sync failed');
+                          }
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                      title={`Sync last month (${targetYm}) 宿泊税 to STR V1.5 Mirror sheet`}
+                      className="apple-btn !min-h-[28px] h-7 sm:h-8 px-2.5 text-[11.5px] shrink-0"
+                    >
+                      <span>{busy ? 'Syncing...' : targetLabel}</span>
+                    </button>
+                  );
+                })()}
                 <button type="button" onClick={exportTaxCsv} aria-label="Export CSV" className="apple-btn apple-btn-primary !min-h-[28px] h-7 w-7 sm:h-8 sm:w-8 !px-0 shrink-0">
                   <Download className="w-3.5 h-3.5" />
                 </button>
@@ -964,8 +971,16 @@ export function ReportsView({
       </header>
 
       {/* BODY */}
-      <div className="flex-1 min-h-0 overflow-y-auto lg:overflow-hidden px-4 md:px-6 py-4">
-        <div className="max-w-[1320px] mx-auto lg:h-full flex flex-col gap-4 pb-6 lg:pb-0">
+      <div
+        className={`flex-1 min-h-0 px-4 md:px-6 py-4 ${
+          subTab === 'tax' ? 'overflow-hidden flex flex-col' : 'overflow-y-auto lg:overflow-hidden'
+        }`}
+      >
+        <div
+          className={`max-w-[1320px] w-full mx-auto flex flex-col gap-4 ${
+            subTab === 'tax' ? 'flex-1 min-h-0 overflow-hidden' : 'lg:h-full pb-6 lg:pb-0'
+          }`}
+        >
           {subTab === 'financial' && financial?.kpis ? (
             <div className="lg:flex-1 lg:min-h-0 grid grid-cols-1 lg:grid-cols-[1.25fr_1fr] gap-4 lg:overflow-hidden">
               {/* LEFT: 4 KPI TILES + 12M CHART + COST BAR */}
@@ -1078,10 +1093,9 @@ export function ReportsView({
               </div>
             </div>
           ) : subTab === 'tax' && tax?.ledger ? (
-            <div className="flex-1 min-h-0 overflow-y-auto pb-6">
-              <div className="flex flex-col items-start gap-5">
-                {/* TOP SUMMARY BLOCK — EXACT 宿泊税 FORMAT */}
-                <div className="inline-block space-y-2">
+            <div className="flex-1 min-h-0 flex flex-col items-start gap-4 overflow-hidden">
+              {/* TOP SUMMARY BLOCK — FROZEN AT TOP */}
+              <div className="shrink-0 inline-block space-y-2">
                   <div className="flex items-center justify-between gap-4">
                     <h2 className="text-[15px] font-bold">{tax.ledger.title}</h2>
                     <div className="flex items-center gap-3">
@@ -1150,62 +1164,59 @@ export function ReportsView({
                   </div>
                 </div>
 
-                {/* DAILY BREAKDOWN TABLE — EXACT 1..N DAY MATRIX */}
-                <div className="max-w-full overflow-x-auto">
-                  <div className="inline-block rounded-lg overflow-hidden border border-[var(--border)] bg-[var(--surface)]">
-                    <table className="w-auto border-collapse text-[13px] tabular-nums">
-                      <thead>
-                        <tr className="border-b border-[var(--border)]/70 bg-[var(--surface-2)]/40 text-[12px] text-[var(--text-secondary)]">
-                          <th colSpan={4} className="py-1 px-2.5" />
-                          <th colSpan={4} className="py-1 px-2.5 text-left font-semibold border-l border-[var(--border)]">
-                            Pier6
-                          </th>
+                {/* DAILY BREAKDOWN TABLE — SCROLLABLE BELOW FROZEN SUMMARY */}
+                <div className="flex-1 min-h-0 max-w-full overflow-auto rounded-lg border border-[var(--border)] bg-[var(--surface)]">
+                  <table className="w-auto border-collapse text-[13px] tabular-nums">
+                    <thead className="sticky top-0 z-10 bg-[var(--surface)]">
+                      <tr className="border-b border-[var(--border)]/70 bg-[var(--surface-2)] text-[12px] text-[var(--text-secondary)]">
+                        <th colSpan={4} className="py-1 px-2.5" />
+                        <th colSpan={4} className="py-1 px-2.5 text-left font-semibold border-l border-[var(--border)]">
+                          Pier6
+                        </th>
+                      </tr>
+                      <tr className="border-b border-[var(--border)] bg-[var(--surface-2)] font-semibold">
+                        <th className="py-1.5 px-2.5 text-right whitespace-nowrap border-r border-[var(--border)]">Day</th>
+                        <th className="py-1.5 px-2.5 text-right whitespace-nowrap border-r border-[var(--border)]">Tokinoma</th>
+                        <th className="py-1.5 px-2.5 text-right whitespace-nowrap border-r border-[var(--border)]">Shirakaba</th>
+                        <th className="py-1.5 px-2.5 text-right whitespace-nowrap border-r border-[var(--border)]">Pier6</th>
+                        <th className="py-1.5 px-2.5 text-right whitespace-nowrap border-r border-[var(--border)]">101</th>
+                        <th className="py-1.5 px-2.5 text-right whitespace-nowrap border-r border-[var(--border)]">103</th>
+                        <th className="py-1.5 px-2.5 text-right whitespace-nowrap border-r border-[var(--border)]">202</th>
+                        <th className="py-1.5 px-2.5 text-right whitespace-nowrap">203</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--border)]/70">
+                      {tax.ledger.days.map((d) => (
+                        <tr key={d.day} title={d.dateIso} className="hover:bg-[var(--surface-hover)]/35">
+                          <td className="py-1 px-2.5 text-right whitespace-nowrap border-r border-[var(--border)] text-[var(--text-secondary)]">
+                            {d.day}
+                          </td>
+                          <td className="py-1 px-2.5 text-right whitespace-nowrap border-r border-[var(--border)]">
+                            {d.tokinoma}
+                          </td>
+                          <td className="py-1 px-2.5 text-right whitespace-nowrap border-r border-[var(--border)]">
+                            {d.shirakaba}
+                          </td>
+                          <td className="py-1 px-2.5 text-right whitespace-nowrap border-r border-[var(--border)] font-semibold">
+                            {d.pier6}
+                          </td>
+                          <td className="py-1 px-2.5 text-right whitespace-nowrap border-r border-[var(--border)] text-[var(--text-secondary)]">
+                            {d.p101}
+                          </td>
+                          <td className="py-1 px-2.5 text-right whitespace-nowrap border-r border-[var(--border)] text-[var(--text-secondary)]">
+                            {d.p103}
+                          </td>
+                          <td className="py-1 px-2.5 text-right whitespace-nowrap border-r border-[var(--border)] text-[var(--text-secondary)]">
+                            {d.p202}
+                          </td>
+                          <td className="py-1 px-2.5 text-right whitespace-nowrap text-[var(--text-secondary)]">
+                            {d.p203}
+                          </td>
                         </tr>
-                        <tr className="border-b border-[var(--border)] bg-[var(--surface-2)]/70 font-semibold">
-                          <th className="py-1.5 px-2.5 text-right whitespace-nowrap border-r border-[var(--border)]">Day</th>
-                          <th className="py-1.5 px-2.5 text-right whitespace-nowrap border-r border-[var(--border)]">Tokinoma</th>
-                          <th className="py-1.5 px-2.5 text-right whitespace-nowrap border-r border-[var(--border)]">Shirakaba</th>
-                          <th className="py-1.5 px-2.5 text-right whitespace-nowrap border-r border-[var(--border)]">Pier6</th>
-                          <th className="py-1.5 px-2.5 text-right whitespace-nowrap border-r border-[var(--border)]">101</th>
-                          <th className="py-1.5 px-2.5 text-right whitespace-nowrap border-r border-[var(--border)]">103</th>
-                          <th className="py-1.5 px-2.5 text-right whitespace-nowrap border-r border-[var(--border)]">202</th>
-                          <th className="py-1.5 px-2.5 text-right whitespace-nowrap">203</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-[var(--border)]/70">
-                        {tax.ledger.days.map((d) => (
-                          <tr key={d.day} title={d.dateIso} className="hover:bg-[var(--surface-hover)]/35">
-                            <td className="py-1 px-2.5 text-right whitespace-nowrap border-r border-[var(--border)] text-[var(--text-secondary)]">
-                              {d.day}
-                            </td>
-                            <td className="py-1 px-2.5 text-right whitespace-nowrap border-r border-[var(--border)]">
-                              {d.tokinoma}
-                            </td>
-                            <td className="py-1 px-2.5 text-right whitespace-nowrap border-r border-[var(--border)]">
-                              {d.shirakaba}
-                            </td>
-                            <td className="py-1 px-2.5 text-right whitespace-nowrap border-r border-[var(--border)] font-semibold">
-                              {d.pier6}
-                            </td>
-                            <td className="py-1 px-2.5 text-right whitespace-nowrap border-r border-[var(--border)] text-[var(--text-secondary)]">
-                              {d.p101}
-                            </td>
-                            <td className="py-1 px-2.5 text-right whitespace-nowrap border-r border-[var(--border)] text-[var(--text-secondary)]">
-                              {d.p103}
-                            </td>
-                            <td className="py-1 px-2.5 text-right whitespace-nowrap border-r border-[var(--border)] text-[var(--text-secondary)]">
-                              {d.p202}
-                            </td>
-                            <td className="py-1 px-2.5 text-right whitespace-nowrap text-[var(--text-secondary)]">
-                              {d.p203}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
-              </div>
             </div>
           ) : reviewsData ? (
             <div className="flex-1 min-h-0 flex flex-col gap-3 lg:overflow-hidden">
