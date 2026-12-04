@@ -118,11 +118,18 @@ export function HomeView({
                     ? 'bg-[#ef4444]/15 text-[#ef4444]'
                     : 'bg-[#0ea5e9]/15 text-[#0ea5e9]';
 
+                const fmtYmdShort = (iso?: string) => {
+                  if (!iso || iso.length < 10) return '';
+                  return `${iso.slice(2, 4)}/${iso.slice(5, 7)}/${iso.slice(8, 10)}`;
+                };
+                const stayRange =
+                  p.checkin && p.checkout ? `${fmtYmdShort(p.checkin)} - ${fmtYmdShort(p.checkout)}` : '';
+
                 const summaryTitle = isClean
                   ? `${p.cleaningMonthLabel || 'Cleaning'} · ${p.cleaningSummary || ''}`
                   : isComp
                     ? `Comp Refresh · ${p.compRefreshSummary || ''}`
-                    : `${p.ota || ''} ${p.otaNo || ''} · ${p.propertyName || ''} · ${p.guestName || ''} · ${p.nights ?? 1}n · ${p.guests ?? 1}g`;
+                    : `${p.ota || ''} ${p.otaNo || ''} · ${p.propertyName || ''} · ${stayRange ? `${stayRange} · ` : ''}${p.guestName || ''} · ${p.nights ?? 1}n · ${p.guests ?? 1}g`;
 
                 return (
                   <div
@@ -163,6 +170,11 @@ export function HomeView({
                           )}
                           {p.propertyName && (
                             <span className="font-semibold shrink-0">{p.propertyName}</span>
+                          )}
+                          {stayRange && (
+                            <span className="font-mono text-[12px] text-[var(--text-secondary)] tabular-nums shrink-0">
+                              {stayRange}
+                            </span>
                           )}
                           {p.guestName && (
                             <span className="font-medium truncate max-w-[180px]" title={p.guestName}>
