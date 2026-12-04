@@ -71,11 +71,12 @@ export interface CompetitorDataV2 {
 }
 
 export interface CompRefreshStatusV2 {
-  state: 'idle' | 'running' | 'paused_captcha' | 'done';
+  state: 'idle' | 'queued' | 'running' | 'paused_captcha' | 'done';
   source: 'mac_mini' | 'cloud_vm';
   cycleStartedAt: string | null;
   updatedAt: string | null;
   lastCompletedAt: string | null;
+  manualRequestedAt?: string | null;
   completedCount: number;
   totalCount: number;
   currentComp: string | null;
@@ -511,6 +512,35 @@ export function getPricingWorkspaceV2(
     };
   });
 
+  // Compute global oldest Comp data life across ALL accessible properties (not only the selected group)
+  const accessiblePropIds = allProps
+    .filter((p) => accessibleGroups.some((g) => g.propertyCodes.includes(p.code)))
+    .map((p) => p.id);
+  let globalOldestCompHours: number | null = null;
+  if (accessiblePropIds.length > 0) {
+    const ph = accessiblePropIds.map(() => '?').join(',');
+    const allCompLatest = db
+      .prepare(
+        `SELECT c.property_id, c.slot, MAX(t.ts) AS last_ts
+         FROM competitors c
+         LEFT JOIN (
+           SELECT property_id, slot, MAX(checked_at) AS ts FROM comp_quotes GROUP BY property_id, slot
+           UNION ALL
+           SELECT property_id, slot, MAX(checked_at) AS ts FROM comp_availability GROUP BY property_id, slot
+         ) t ON t.property_id = c.property_id AND t.slot = c.slot
+         WHERE c.active = 1 AND c.property_id IN (${ph})
+         GROUP BY c.property_id, c.slot`
+      )
+      .all(...accessiblePropIds) as Array<{ property_id: number; slot: number; last_ts: string | null }>;
+
+    for (const row of allCompLatest) {
+      const ageH = hoursSince(row.last_ts, nowMs);
+      if (ageH !== null && (globalOldestCompHours === null || ageH > globalOldestCompHours)) {
+        globalOldestCompHours = ageH;
+      }
+    }
+  }
+
   return {
     pricingWriteOn: Boolean(settings.pricing_write_on),
     tomorrowIso,
@@ -520,7 +550,7 @@ export function getPricingWorkspaceV2(
     periods,
     units,
     competitors,
-    groupOldestCompHours,
+    groupOldestCompHours: globalOldestCompHours ?? groupOldestCompHours,
     compRefreshStatus: readCompRefreshStatus(db),
   };
 }

@@ -15,6 +15,8 @@ export interface AppSettings {
   sync_min: number;
   poll_min: number;
   pricing_collect_hours: number;
+  pricing_collect_time: string;
+  pricing_collect_tz: 'JST' | 'AEST' | 'AEDT' | 'UTC';
   due_warning_hours: number;
   enq_retire_hours: number;
   auto_translate_ja: boolean;
@@ -40,6 +42,7 @@ export const ALLOWED_AI_MODELS = [
   'gemini-2.5-flash',
 ] as const;
 export const ALLOWED_AI_EFFORTS: AiEffort[] = ['low', 'medium', 'high'];
+export const ALLOWED_COMP_TIMEZONES = ['JST', 'AEST', 'AEDT', 'UTC'] as const;
 
 export const DEFAULT_SETTINGS: AppSettings = {
   write_on: false,
@@ -52,6 +55,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   sync_min: 10,
   poll_min: 3,
   pricing_collect_hours: 24,
+  pricing_collect_time: '01:00',
+  pricing_collect_tz: 'JST',
   due_warning_hours: 12,
   enq_retire_hours: 168,
   auto_translate_ja: true,
@@ -74,6 +79,8 @@ const DESCRIPTIONS: Record<keyof AppSettings, string> = {
   sync_min: 'Reservation download interval in minutes (5–120).',
   poll_min: 'Guest message fetch interval in minutes (2–60).',
   pricing_collect_hours: 'Target competitor quote refresh cadence in hours (6–168).',
+  pricing_collect_time: 'Scheduled start time (HH:mm) for automatic competitor refresh.',
+  pricing_collect_tz: 'Timezone for scheduled competitor refresh (JST, AEST, AEDT, UTC).',
   due_warning_hours: 'Hours before a stage is due to show Amber warning (1–72).',
   enq_retire_hours: 'Hours without guest message/action before retiring an enquiry from console (12–720; default 168 = 7d).',
   auto_translate_ja: 'Translate incoming non-Japanese guest messages for JA managers.',
@@ -100,6 +107,17 @@ export function validateSettingsPatch(patch: Partial<AppSettings>): void {
     if (!Number.isInteger(n) || n < 6 || n > 168) {
       throw new Error('Competitor Refresh Interval must be between 6 and 168 hours.');
     }
+  }
+  if (patch.pricing_collect_time !== undefined) {
+    if (typeof patch.pricing_collect_time !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(patch.pricing_collect_time)) {
+      throw new Error('Comp Update Time must be in HH:mm format (e.g. 01:00).');
+    }
+  }
+  if (
+    patch.pricing_collect_tz !== undefined &&
+    !(ALLOWED_COMP_TIMEZONES as readonly string[]).includes(patch.pricing_collect_tz)
+  ) {
+    throw new Error(`Comp Timezone must be one of: ${ALLOWED_COMP_TIMEZONES.join(', ')}`);
   }
   if (
     patch.ai_model_fast !== undefined &&

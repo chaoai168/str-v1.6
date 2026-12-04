@@ -1,7 +1,8 @@
 'use client';
 
+import { RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { PricingWorkspaceV2, ReservationBarV2 } from '@/lib/services/pricing-v2';
+import type { CompRefreshStatusV2, PricingWorkspaceV2, ReservationBarV2 } from '@/lib/services/pricing-v2';
 import type { SeasonTier } from '@/lib/services/pricing-v2-config';
 import type { UiLang, UserSessionInfo } from '@/lib/types';
 
@@ -71,6 +72,7 @@ export function PricingView({
   const [data, setData] = useState<PricingWorkspaceV2 | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [pushing, setPushing] = useState<boolean>(false);
+  const [requestingCompRefresh, setRequestingCompRefresh] = useState<boolean>(false);
   const [toast, setToast] = useState<{ text: string; tone: 'ok' | 'err' } | null>(null);
 
   // Pending inline price edits: key = `${propertyId}|${isoDate}` -> integer JPY
@@ -135,9 +137,11 @@ export function PricingView({
     void loadWorkspace(groupId);
   }, [groupId, sseTick, loadWorkspace]);
 
-  // Silently poll every 5s while Comp Refresh popover is open so live progress updates automatically
+  // Silently poll every 5s while Comp Refresh popover is open or a refresh is queued/running
+  const isCompActive =
+    data?.compRefreshStatus.state === 'running' || data?.compRefreshStatus.state === 'queued';
   useEffect(() => {
-    if (!showCompPopover) return;
+    if (!showCompPopover && !isCompActive) return;
     let cancelled = false;
     const poll = async () => {
       try {
@@ -156,7 +160,7 @@ export function PricingView({
       cancelled = true;
       clearInterval(timer);
     };
-  }, [showCompPopover, groupId]);
+  }, [showCompPopover, isCompActive, groupId]);
 
   // Compute Next Month & Month After jump buttons from tomorrowIso
   const monthJumps = useMemo(() => {
@@ -454,7 +458,7 @@ export function PricingView({
               setDraftInputs({});
               setGroupId(e.target.value);
             }}
-            className="apple-input !min-h-[30px] h-8 !text-[12px] leading-none py-0 px-2.5 pr-7 font-semibold cursor-pointer"
+            className="apple-input !min-h-[30px] !w-[126px] shrink-0 h-8 !text-[12px] leading-none py-0 px-2.5 pr-7 font-semibold cursor-pointer"
           >
             {data.groups.map((g) => (
               <option key={g.id} value={g.id}>
@@ -467,16 +471,18 @@ export function PricingView({
             <button
               type="button"
               onClick={() => setShowCompPopover((v) => !v)}
-              title={`${ageDotState(overallCompH)} · Click for live refresh progress`}
+              title={`${ageDotState(overallCompH)} (oldest across all properties) · Click for live refresh progress`}
               className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-xl bg-[var(--surface-2)] border border-[var(--border)] hover:border-[var(--accent)] text-xs font-semibold tabular-nums cursor-pointer transition"
             >
               <span
                 className={`w-2 h-2 rounded-full shrink-0 ${
-                  data.compRefreshStatus.state === 'running' ? 'animate-pulse' : ''
+                  data.compRefreshStatus.state === 'running' || data.compRefreshStatus.state === 'queued'
+                    ? 'animate-pulse'
+                    : ''
                 }`}
                 style={{
                   backgroundColor:
-                    data.compRefreshStatus.state === 'running'
+                    data.compRefreshStatus.state === 'running' || data.compRefreshStatus.state === 'queued'
                       ? '#38bdf8'
                       : ageDotColor(overallCompH),
                 }}
@@ -484,8 +490,44 @@ export function PricingView({
               <span>
                 {data.compRefreshStatus.state === 'running'
                   ? `Comps ${data.compRefreshStatus.completedCount}/${data.compRefreshStatus.totalCount}`
-                  : `Comps ${overallCompH !== null ? `${overallCompH}h` : '—'}`}
+                  : data.compRefreshStatus.state === 'queued'
+                    ? 'Comps Queued'
+                    : `Comps ${overallCompH !== null ? `${overallCompH}h` : '—'}`}
               </span>
+            </button>
+
+            <button
+              type="button"
+              disabled={requestingCompRefresh || data.compRefreshStatus.state === 'running'}
+              onClick={async () => {
+                setRequestingCompRefresh(true);
+                try {
+                  const res = await fetch('/api/pricing', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ action: 'request_comp_refresh' }),
+                  });
+                  if (!res.ok) throw new Error('Could not queue comp refresh');
+                  const json = (await res.json()) as { status?: CompRefreshStatusV2 };
+                  if (json.status) {
+                    setData((prev) => (prev ? { ...prev, compRefreshStatus: json.status! } : prev));
+                  }
+                  showToast('Comp price & occupancy refresh queued (Mac Mini)');
+                } catch (e) {
+                  showToast(e instanceof Error ? e.message : 'Refresh failed', 'err');
+                } finally {
+                  setRequestingCompRefresh(false);
+                }
+              }}
+              title="Trigger manual competitor price & occupancy refresh"
+              className="ml-1.5 inline-flex items-center gap-1 h-8 px-2.5 rounded-xl bg-[var(--surface-2)] border border-[var(--border)] hover:border-[var(--accent)] text-xs font-semibold cursor-pointer transition disabled:opacity-50"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${
+                  requestingCompRefresh || data.compRefreshStatus.state === 'running' ? 'animate-spin' : ''
+                }`}
+              />
+              <span>Comp Refresh</span>
             </button>
 
             {showCompPopover && (
