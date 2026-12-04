@@ -449,9 +449,10 @@ async function scrapeAirbnbWithPlaywright(
       await extractDomCalendarDays();
     }
 
-    // Sample up to 6 open check-in dates across the next 180 days to capture guest-adjusted base nightly rate (cleaning fee stripped)
+    // Sample up to 6 open future check-in dates (>= tomorrow JST) to capture guest-adjusted base nightly rate
+    const tomorrowIso = new Date(Date.now() + 9 * 3_600_000 + 86_400_000).toISOString().slice(0, 10);
     const openDates = Array.from(availMap.entries())
-      .filter(([, v]) => v.available)
+      .filter(([d, v]) => v.available && /^\d{4}-\d{2}-\d{2}$/.test(d) && d >= tomorrowIso && Number.isFinite(Date.parse(`${d}T00:00:00Z`)))
       .map(([d]) => d)
       .sort();
 
@@ -462,8 +463,10 @@ async function scrapeAirbnbWithPlaywright(
     }
 
     for (const checkIn of sampleDates) {
+      const checkInMs = Date.parse(`${checkIn}T00:00:00Z`);
+      if (!Number.isFinite(checkInMs)) continue;
       const minN = Math.max(1, Math.min(3, availMap.get(checkIn)?.minNights || 1));
-      const checkOut = new Date(Date.parse(`${checkIn}T00:00:00Z`) + minN * 86_400_000).toISOString().slice(0, 10);
+      const checkOut = new Date(checkInMs + minN * 86_400_000).toISOString().slice(0, 10);
       let sampledBase: number | null = null;
 
       const onQuoteRes = async (response: { url: () => string; status: () => number; json: () => Promise<unknown> }) => {
