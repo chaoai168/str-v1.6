@@ -198,18 +198,6 @@ export function AppShell({
         </div>
 
         <div className="hidden sm:flex items-center gap-3">
-          {isAdmin && health && (
-            <button
-              type="button"
-              onClick={() => openSettingsAt('health')}
-              className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-[12px] font-semibold bg-[var(--surface-2)] border border-[var(--border)] cursor-pointer"
-              title="System Health"
-            >
-              <span className={`w-2 h-2 rounded-full ${healthDotColor}`} />
-              <span>{health.errorCount > 0 ? `${health.errorCount} err` : 'OK'}</span>
-            </button>
-          )}
-
           <button
             type="button"
             onClick={handleSignOut}

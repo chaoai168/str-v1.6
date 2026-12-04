@@ -755,6 +755,7 @@ async function main() {
   }
 
   const db = new DatabaseSync(DB_PATH);
+  db.exec('PRAGMA busy_timeout = 15000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;');
   let targets = db
     .prepare(
       `SELECT c.property_id AS propertyId, p.code AS propertyCode,
