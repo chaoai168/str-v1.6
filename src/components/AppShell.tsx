@@ -144,6 +144,7 @@ export function AppShell({
               setFocusOpsMonth(targetMonth || 'this');
               setActiveTab('ops');
             }}
+            onViewPricing={() => setActiveTab('pricing')}
           />
         ) : activeTab === 'ops' ? (
           <OpsView user={initialUser} lang={lang} sseTick={sseTick} initialMonth={focusOpsMonth} />

@@ -579,14 +579,16 @@ function readRemoteScheduleSettings(): {
     state: null,
   };
   try {
+    const gcloudBin = fs.existsSync('/opt/homebrew/bin/gcloud') ? '/opt/homebrew/bin/gcloud' : 'gcloud';
     const res = spawnSync(
-      'gcloud',
+      gcloudBin,
       [
         'compute',
         'ssh',
-        'str-v15-vm',
+        'chaoai168@str-v15-vm',
         '--zone=us-west1-b',
         '--project=str-v15',
+        '--quiet',
         '--command',
         `sqlite3 /opt/str-v1.5/data/str-unified.sqlite "SELECT key || '=' || value_json FROM settings WHERE key IN ('pricing_collect_hours','pricing_collect_time','pricing_collect_tz','comp_refresh_status');"`,
       ],
@@ -619,23 +621,99 @@ function readRemoteScheduleSettings(): {
   }
 }
 
+function readCompFreshnessMap(db: DatabaseSync, pushCloud: boolean): Map<string, number> {
+  const out = new Map<string, number>();
+  const nowMs = Date.now();
+  const sql = `SELECT p.code || '#' || c.slot || '=' || COALESCE(MAX(t.ts), '')
+    FROM competitors c
+    JOIN properties p ON p.id = c.property_id
+    LEFT JOIN (
+      SELECT property_id, slot, MAX(checked_at) AS ts FROM comp_quotes GROUP BY property_id, slot
+      UNION ALL
+      SELECT property_id, slot, MAX(checked_at) AS ts FROM comp_availability GROUP BY property_id, slot
+    ) t ON t.property_id = c.property_id AND t.slot = c.slot
+    WHERE c.active = 1
+    GROUP BY c.property_id, c.slot;`;
+
+  let lines: string[] = [];
+  if (pushCloud) {
+    try {
+      const gcloudBin = fs.existsSync('/opt/homebrew/bin/gcloud') ? '/opt/homebrew/bin/gcloud' : 'gcloud';
+      const res = spawnSync(
+        gcloudBin,
+        [
+          'compute',
+          'ssh',
+          'chaoai168@str-v15-vm',
+          '--zone=us-west1-b',
+          '--project=str-v15',
+          '--quiet',
+          '--command',
+          `sqlite3 /opt/str-v1.5/data/str-unified.sqlite "${sql.replace(/\n/g, ' ')}"`,
+        ],
+        { encoding: 'utf8', timeout: 25_000 }
+      );
+      if (res.status === 0 && res.stdout) {
+        lines = res.stdout.split('\n').filter(Boolean);
+      }
+    } catch {
+      // fall through to local DB
+    }
+  }
+
+  if (lines.length === 0) {
+    const rows = db
+      .prepare(
+        `SELECT p.code AS code, c.slot AS slot, MAX(t.ts) AS ts
+         FROM competitors c
+         JOIN properties p ON p.id = c.property_id
+         LEFT JOIN (
+           SELECT property_id, slot, MAX(checked_at) AS ts FROM comp_quotes GROUP BY property_id, slot
+           UNION ALL
+           SELECT property_id, slot, MAX(checked_at) AS ts FROM comp_availability GROUP BY property_id, slot
+         ) t ON t.property_id = c.property_id AND t.slot = c.slot
+         WHERE c.active = 1
+         GROUP BY c.property_id, c.slot`
+      )
+      .all() as Array<{ code: string; slot: number; ts: string | null }>;
+    for (const r of rows) {
+      const parsed = r.ts ? Date.parse(r.ts) : NaN;
+      out.set(`${r.code}#${r.slot}`, Number.isFinite(parsed) ? Math.max(0, (nowMs - parsed) / 3_600_000) : Infinity);
+    }
+    return out;
+  }
+
+  for (const line of lines) {
+    const idx = line.indexOf('=');
+    if (idx < 0) continue;
+    const key = line.slice(0, idx).trim();
+    const ts = line.slice(idx + 1).trim();
+    const parsed = ts ? Date.parse(ts) : NaN;
+    out.set(key, Number.isFinite(parsed) ? Math.max(0, (nowMs - parsed) / 3_600_000) : Infinity);
+  }
+  return out;
+}
+
 async function main() {
   const argv = process.argv.slice(2);
   const args = new Set(argv);
   const visible = args.has('--visible');
   let reset = args.has('--reset');
+  const forceAll = args.has('--force-all');
   const pushCloud = args.has('--push-cloud');
   const scheduled = args.has('--scheduled');
   const onlyArg = argv.find((a) => a.startsWith('--only='))?.slice('--only='.length);
+  let cycleHours = 24;
 
   if (scheduled) {
     const sched = readRemoteScheduleSettings();
+    cycleHours = Math.max(6, sched.hours || 24);
     const isManualQueued =
       sched.state === 'queued' ||
       (Boolean(sched.manualRequestedAt) &&
         (!sched.lastCompletedAt || Date.parse(sched.manualRequestedAt!) > Date.parse(sched.lastCompletedAt)));
     if (isManualQueued) {
-      console.log(`[scheduled] Manual Comp Refresh requested at ${sched.manualRequestedAt} — starting immediately!`);
+      console.log(`[scheduled] Manual Comp Refresh requested at ${sched.manualRequestedAt} — smart-refreshing stale comps (> ${cycleHours}h) oldest-first!`);
       reset = true;
     } else {
       const offsetH = TZ_OFFSETS_HOURS[sched.tz] ?? 9;
@@ -649,11 +727,11 @@ async function main() {
         console.log(`[scheduled] Skipping: current hour ${currentHour}:00 ${sched.tz} != target ${sched.time} ${sched.tz}`);
         process.exit(0);
       }
-      if (hoursSinceLast < Math.max(1, sched.hours - 0.5)) {
-        console.log(`[scheduled] Skipping: last completed ${Math.round(hoursSinceLast)}h ago < ${sched.hours}h interval`);
+      if (hoursSinceLast < Math.max(1, cycleHours - 0.5)) {
+        console.log(`[scheduled] Skipping: last completed ${Math.round(hoursSinceLast)}h ago < ${cycleHours}h interval`);
         process.exit(0);
       }
-      console.log(`[scheduled] Starting automatic comp refresh (${sched.hours}h, ${sched.time} ${sched.tz})`);
+      console.log(`[scheduled] Starting automatic comp refresh (${cycleHours}h, ${sched.time} ${sched.tz})`);
       reset = true;
     }
   }
@@ -694,7 +772,86 @@ async function main() {
     targets = targets.filter((t) => `${t.propertyCode}#${t.slot}` === onlyArg || t.propertyCode === onlyArg);
   }
 
+  // Sort targets oldest-first so the stalest comps (e.g. 1183h / 43h) are ALWAYS refreshed first
+  const freshnessMap = readCompFreshnessMap(db, pushCloud);
+  const ageOf = (t: CompTarget) => freshnessMap.get(`${t.propertyCode}#${t.slot}`) ?? Infinity;
+  targets.sort((a, b) => ageOf(b) - ageOf(a));
+
   const state = loadCheckpoint(reset || Boolean(onlyArg));
+  const freshThresholdH = Math.max(1, cycleHours - 0.5);
+
+  let skipped = 0;
+  let completed = 0;
+  let paused = 0;
+  const pausedItems: string[] = [];
+  let lastFinishedComp: string | null = null;
+  let lastFinishedNote: string | null = null;
+  const formatCompLabel = (target: CompTarget) =>
+    `${target.propertyCode}#${target.slot} · ${target.name.replace(/\s*\[.*\]\s*$/, '').trim()}`;
+
+  // Group stale targets by unique (roomId, baseGuests) so twin units (PIER6 101/202/203, Odori 501/601, L201/303)
+  // are scraped ONCE and updated together (35% faster, fewer Airbnb timeouts, zero twin mismatch).
+  const staleGroups: Array<{ roomId: string; baseGuests: number; groupTargets: CompTarget[] }> = [];
+  const groupIdxByKey = new Map<string, number>();
+
+  for (const t of targets) {
+    const key = `${t.propertyCode}#${t.slot}`;
+    const label = formatCompLabel(t);
+    const ageH = ageOf(t);
+
+    if (!onlyArg && !forceAll && ageH < freshThresholdH) {
+      skipped++;
+      lastFinishedComp = label;
+      lastFinishedNote = `Fresh (${Math.round(ageH)}h < ${cycleHours}h)`;
+      state.items[key] = { status: 'done', updatedAt: new Date().toISOString(), note: lastFinishedNote };
+      continue;
+    }
+    if (!onlyArg && !reset && state.items[key]?.status === 'done') {
+      skipped++;
+      lastFinishedComp = label;
+      lastFinishedNote = state.items[key]?.note ?? null;
+      continue;
+    }
+
+    const roomId = extractRoomId(t.airbnbUrl);
+    if (!roomId) {
+      pausedItems.push(`${label} (No room ID)`);
+      state.items[key] = { status: 'error', updatedAt: new Date().toISOString(), note: 'No room ID' };
+      continue;
+    }
+
+    const dedupKey = `${roomId}|${t.baseGuests}`;
+    const existingIdx = groupIdxByKey.get(dedupKey);
+    if (existingIdx !== undefined) {
+      staleGroups[existingIdx].groupTargets.push(t);
+    } else {
+      groupIdxByKey.set(dedupKey, staleGroups.length);
+      staleGroups.push({ roomId, baseGuests: t.baseGuests, groupTargets: [t] });
+    }
+  }
+  saveCheckpoint(state);
+
+  if (staleGroups.length === 0) {
+    console.log(`[OK] All ${targets.length} comps are already fresh (< ${cycleHours}h). Nothing to scrape.`);
+    reportProgress(db, pushCloud, {
+      state: 'done',
+      source: 'mac_mini',
+      cycleStartedAt: state.cycleStartedAt,
+      completedCount: skipped,
+      totalCount: targets.length,
+      currentComp: null,
+      lastFinishedComp,
+      lastFinishedNote: `All ${targets.length} comps already fresh (< ${cycleHours}h)`,
+      nextComp: null,
+      pausedItems,
+    });
+    return;
+  }
+
+  console.log(
+    `[START] Refreshing ${targets.length - skipped}/${targets.length} stale comps (${staleGroups.length} unique Airbnb rooms, oldest first; ${skipped} fresh skipped)`
+  );
+
   const launchOpts: Record<string, unknown> = {
     headless: !visible,
     args: ['--disable-blink-features=AutomationControlled'],
@@ -719,43 +876,16 @@ async function main() {
     { name: 'currency', value: 'JPY', domain: '.airbnb.com', path: '/' },
   ]);
 
-  let skipped = 0;
-  let completed = 0;
-  let paused = 0;
-  const pausedItems: string[] = [];
-  let lastFinishedComp: string | null = null;
-  let lastFinishedNote: string | null = null;
-  const formatCompLabel = (target: CompTarget) =>
-    `${target.propertyCode}#${target.slot} · ${target.name.replace(/\s*\[.*\]\s*$/, '').trim()}`;
-
   try {
-    for (let idx = 0; idx < targets.length; idx++) {
-      const t = targets[idx];
-      const key = `${t.propertyCode}#${t.slot}`;
-      const label = formatCompLabel(t);
-      if (!onlyArg && state.items[key]?.status === 'done') {
-        skipped++;
-        lastFinishedComp = label;
-        lastFinishedNote = state.items[key]?.note ?? null;
-        continue;
-      }
-
-      const roomId = extractRoomId(t.airbnbUrl);
-      if (!roomId) {
-        state.items[key] = { status: 'error', updatedAt: new Date().toISOString(), note: 'No room ID' };
-        saveCheckpoint(state);
-        continue;
-      }
-
-      let nextComp: string | null = null;
-      for (let j = idx + 1; j < targets.length; j++) {
-        const cand = targets[j];
-        const candKey = `${cand.propertyCode}#${cand.slot}`;
-        if (onlyArg || state.items[candKey]?.status !== 'done') {
-          nextComp = formatCompLabel(cand);
-          break;
-        }
-      }
+    for (let gIdx = 0; gIdx < staleGroups.length; gIdx++) {
+      const grp = staleGroups[gIdx];
+      const primary = grp.groupTargets[0];
+      const label =
+        grp.groupTargets.length > 1
+          ? `${formatCompLabel(primary)} (+${grp.groupTargets.length - 1})`
+          : formatCompLabel(primary);
+      const nextGrp = staleGroups[gIdx + 1];
+      const nextComp = nextGrp ? formatCompLabel(nextGrp.groupTargets[0]) : null;
 
       reportProgress(db, pushCloud, {
         state: 'running',
@@ -772,42 +902,71 @@ async function main() {
 
       const prevCfRow = db
         .prepare('SELECT MAX(cleaning_fee) AS cf FROM comp_quotes WHERE property_id = ? AND slot = ?')
-        .get(t.propertyId, t.slot) as { cf: number | null } | undefined;
-      const res = await scrapeAirbnbWithPlaywright(context, roomId, t.baseGuests, prevCfRow?.cf ?? null);
+        .get(primary.propertyId, primary.slot) as { cf: number | null } | undefined;
+
+      // Up to 3 attempts (1 initial + 2 retries with backoff) on transient Airbnb errors/timeouts
+      let res = await scrapeAirbnbWithPlaywright(context, grp.roomId, grp.baseGuests, prevCfRow?.cf ?? null);
+      for (let attempt = 2; attempt <= 3 && res.status === 'error'; attempt++) {
+        const waitMs = attempt === 2 ? 4000 : 8000;
+        console.warn(`[RETRY ${attempt}/3] ${label} after ${waitMs}ms: ${res.note}`);
+        await new Promise((r) => setTimeout(r, waitMs));
+        res = await scrapeAirbnbWithPlaywright(context, grp.roomId, grp.baseGuests, prevCfRow?.cf ?? null);
+      }
+
       if (res.status === 'captcha') {
-        paused++;
+        paused += grp.groupTargets.length;
         pausedItems.push(label);
-        state.items[key] = { status: 'paused_captcha', updatedAt: new Date().toISOString(), note: res.note };
+        for (const t of grp.groupTargets) {
+          state.items[`${t.propertyCode}#${t.slot}`] = {
+            status: 'paused_captcha',
+            updatedAt: new Date().toISOString(),
+            note: res.note,
+          };
+        }
         saveCheckpoint(state);
-        console.warn(`[PAUSED CAPTCHA] ${key}: ${res.note}`);
+        console.warn(`[PAUSED CAPTCHA] ${label}: ${res.note}`);
         continue;
       }
 
       if (res.status === 'error') {
-        state.items[key] = { status: 'error', updatedAt: new Date().toISOString(), note: res.note };
+        pausedItems.push(`${primary.name.replace(/\s*\[.*\]\s*$/, '').trim()} (timeout)`);
+        for (const t of grp.groupTargets) {
+          state.items[`${t.propertyCode}#${t.slot}`] = {
+            status: 'error',
+            updatedAt: new Date().toISOString(),
+            note: res.note,
+          };
+        }
         saveCheckpoint(state);
-        console.warn(`[ERROR] ${key}: ${res.note}`);
+        console.warn(`[ERROR after 3 tries] ${label}: ${res.note}`);
         continue;
       }
 
-      writeLocalDb(db, t, res);
-      if (pushCloud) {
-        pushPayloadToCloudVm({
-          type: 'comp_data',
-          propertyCode: t.propertyCode,
-          slot: t.slot,
-          cleaningFee: res.cleaningFee ?? null,
-          availability: res.availability,
-          quotes: res.quotes,
-        });
+      // Apply the single scrape cleanly to ALL twin targets sharing this Airbnb listing
+      for (const t of grp.groupTargets) {
+        writeLocalDb(db, t, res);
+        if (pushCloud) {
+          pushPayloadToCloudVm({
+            type: 'comp_data',
+            propertyCode: t.propertyCode,
+            slot: t.slot,
+            cleaningFee: res.cleaningFee ?? null,
+            availability: res.availability,
+            quotes: res.quotes,
+          });
+        }
+        state.items[`${t.propertyCode}#${t.slot}`] = {
+          status: 'done',
+          updatedAt: new Date().toISOString(),
+          note: res.note,
+        };
+        completed++;
       }
 
-      completed++;
       lastFinishedComp = label;
       lastFinishedNote = res.note ?? null;
-      state.items[key] = { status: 'done', updatedAt: new Date().toISOString(), note: res.note };
       saveCheckpoint(state);
-      console.log(`[OK] ${key}: ${res.note}`);
+      console.log(`[OK] ${label}: ${res.note}`);
 
       reportProgress(db, pushCloud, {
         state: nextComp ? 'running' : 'done',

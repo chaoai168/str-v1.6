@@ -2,7 +2,11 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { UserSessionInfo } from '../types';
 import { emitAppEvent } from './events';
 
-export type HomeEventType = 'new_reservation' | 'cancelled_reservation' | 'cleaning_updated';
+export type HomeEventType =
+  | 'new_reservation'
+  | 'cancelled_reservation'
+  | 'cleaning_updated'
+  | 'comp_refresh_summary';
 
 export interface HomeFeedPayload {
   ota?: string;
@@ -17,6 +21,9 @@ export interface HomeFeedPayload {
   cleaningGroup?: 'tokinoma' | 'otaru';
   cleaningMonthLabel?: string;
   cleaningSummary?: string;
+  compRefreshSummary?: string;
+  compRefreshFailed?: string[];
+  compRefreshOk?: boolean;
 }
 
 export interface HomeFeedItem {

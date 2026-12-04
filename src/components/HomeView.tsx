@@ -17,12 +17,14 @@ export function HomeView({
   sseTick,
   onViewReservation,
   onViewCleaningSchedule,
+  onViewPricing,
 }: {
   user: UserSessionInfo;
   lang: UiLang;
   sseTick: number;
   onViewReservation: (reservationId: number) => void;
   onViewCleaningSchedule: (targetMonth?: string | null) => void;
+  onViewPricing?: () => void;
 }) {
   const [items, setItems] = useState<HomeFeedItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -75,12 +77,17 @@ export function HomeView({
                 const isNew = item.eventType === 'new_reservation';
                 const isCancel = item.eventType === 'cancelled_reservation';
                 const isClean = item.eventType === 'cleaning_updated';
+                const isComp = item.eventType === 'comp_refresh_summary';
 
                 const dotColor = isNew
                   ? 'bg-[var(--ok)]'
                   : isCancel
                     ? 'bg-[var(--danger)]'
-                    : 'bg-[#38bdf8]';
+                    : isComp
+                      ? p.compRefreshOk
+                        ? 'bg-[var(--ok)]'
+                        : 'bg-[#f59e0b]'
+                      : 'bg-[#38bdf8]';
 
                 const typeLabel = isNew
                   ? lang === 'ja'
@@ -90,15 +97,21 @@ export function HomeView({
                     ? lang === 'ja'
                       ? 'キャンセル'
                       : 'Cancelled'
-                    : lang === 'ja'
-                      ? '清掃更新'
-                      : 'Cleaning';
+                    : isComp
+                      ? 'Comps'
+                      : lang === 'ja'
+                        ? '清掃更新'
+                        : 'Cleaning';
 
                 const typePillCls = isNew
                   ? 'bg-[var(--ok)]/15 text-[var(--ok)]'
                   : isCancel
                     ? 'bg-[var(--danger)]/15 text-[var(--danger)]'
-                    : 'bg-[#38bdf8]/15 text-[#38bdf8]';
+                    : isComp
+                      ? p.compRefreshOk
+                        ? 'bg-[var(--ok)]/15 text-[var(--ok)]'
+                        : 'bg-[#f59e0b]/15 text-[#f59e0b]'
+                      : 'bg-[#38bdf8]/15 text-[#38bdf8]';
 
                 const otaCls =
                   p.ota === 'ABB'
@@ -107,7 +120,9 @@ export function HomeView({
 
                 const summaryTitle = isClean
                   ? `${p.cleaningMonthLabel || 'Cleaning'} · ${p.cleaningSummary || ''}`
-                  : `${p.ota || ''} ${p.otaNo || ''} · ${p.propertyName || ''} · ${p.guestName || ''} · ${p.nights ?? 1}n · ${p.guests ?? 1}g`;
+                  : isComp
+                    ? `Comp Refresh · ${p.compRefreshSummary || ''}`
+                    : `${p.ota || ''} ${p.otaNo || ''} · ${p.propertyName || ''} · ${p.guestName || ''} · ${p.nights ?? 1}n · ${p.guests ?? 1}g`;
 
                 return (
                   <div
@@ -125,6 +140,13 @@ export function HomeView({
                           <span className="font-bold shrink-0">{p.cleaningMonthLabel || 'Cleaning Schedule'}</span>
                           {p.cleaningSummary && (
                             <span className="text-[var(--text-secondary)] truncate">{p.cleaningSummary}</span>
+                          )}
+                        </div>
+                      ) : isComp ? (
+                        <div className="flex items-center gap-2 min-w-0 truncate">
+                          <span className="font-bold shrink-0">Comp Refresh</span>
+                          {p.compRefreshSummary && (
+                            <span className="text-[var(--text-secondary)] truncate">{p.compRefreshSummary}</span>
                           )}
                         </div>
                       ) : (
@@ -174,6 +196,17 @@ export function HomeView({
                         <button
                           type="button"
                           onClick={() => onViewCleaningSchedule(item.targetMonth)}
+                          className="apple-btn !min-h-[28px] h-7 px-2.5 text-[12px]"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>View</span>
+                        </button>
+                      )}
+
+                      {isComp && onViewPricing && (
+                        <button
+                          type="button"
+                          onClick={onViewPricing}
                           className="apple-btn !min-h-[28px] h-7 px-2.5 text-[12px]"
                         >
                           <Eye className="w-3.5 h-3.5" />
