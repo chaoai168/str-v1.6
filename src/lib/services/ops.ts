@@ -197,43 +197,17 @@ export function getCleaningSchedule(
     guestName: `${r.guest_first || ''} ${r.guest_last || ''}`.trim() || 'Guest',
   }));
 
-  // Compute remaining / cut-down schedule cutoff for Current Month from the latest updated/modified booking date (>= today)
+  // Default remaining / cut-down schedule cutoff for Current Month to today (JST)
   let tokRemainingFrom: string | null = null;
   let tokRemainingRows: CleaningTokinomaRow[] = [];
   let otaruRemainingFrom: string | null = null;
   let otaruRemainingRows: CleaningOtaruRow[] = [];
 
   if (isCurrentMonth) {
-    const tokLatestMod = db
-      .prepare(
-        `SELECT r.checkout
-         FROM reservations r
-         JOIN properties p ON p.id = r.property_id
-         WHERE p.code = 'TOKINOMA'
-           AND r.checkout >= ? AND r.checkout < ?
-           ${scopeClause}
-         ORDER BY COALESCE(r.cancelled_at, r.modified_at, r.received_at, r.synced_at) DESC
-         LIMIT 1`
-      )
-      .get(todayIso, nextStart, ...scopeArgs) as { checkout: string } | undefined;
-    tokRemainingFrom = tokLatestMod?.checkout && tokLatestMod.checkout >= todayIso ? tokLatestMod.checkout : todayIso;
-    tokRemainingRows = tokinomaRows.filter((r) => r.checkoutIso >= tokRemainingFrom!);
-
-    const otaruLatestMod = db
-      .prepare(
-        `SELECT r.checkin, r.checkout
-         FROM reservations r
-         JOIN properties p ON p.id = r.property_id
-         WHERE p.code IN (${otaruPh})
-           AND r.checkout >= ? AND (r.checkin < ? OR r.checkout < ?)
-           ${scopeClause}
-         ORDER BY COALESCE(r.cancelled_at, r.modified_at, r.received_at, r.synced_at) DESC
-         LIMIT 1`
-      )
-      .get(...otaruCodes, todayIso, nextStart, nextStart, ...scopeArgs) as { checkin: string; checkout: string } | undefined;
-    otaruRemainingFrom =
-      otaruLatestMod?.checkout && otaruLatestMod.checkout >= todayIso ? otaruLatestMod.checkout : todayIso;
-    otaruRemainingRows = otaruRows.filter((r) => r.checkoutIso >= otaruRemainingFrom!);
+    tokRemainingFrom = todayIso;
+    tokRemainingRows = tokinomaRows.filter((r) => r.checkoutIso >= todayIso);
+    otaruRemainingFrom = todayIso;
+    otaruRemainingRows = otaruRows.filter((r) => r.checkoutIso >= todayIso);
   }
 
   return {

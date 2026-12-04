@@ -555,13 +555,88 @@ async function scrapeAirbnbWithPlaywright(
   }
 }
 
+const TZ_OFFSETS_HOURS: Record<string, number> = {
+  JST: 9,
+  AEST: 10,
+  AEDT: 11,
+  UTC: 0,
+};
+
+function readRemoteScheduleSettings(): {
+  hours: number;
+  time: string;
+  tz: string;
+  lastCompletedAt: string | null;
+} {
+  const fallback = { hours: 24, time: '01:00', tz: 'JST', lastCompletedAt: null };
+  try {
+    const res = spawnSync(
+      'gcloud',
+      [
+        'compute',
+        'ssh',
+        'str-v15-vm',
+        '--zone=us-west1-b',
+        '--project=str-v15',
+        '--command',
+        `sqlite3 /opt/str-v1.5/data/str-unified.sqlite "SELECT key || '=' || value_json FROM settings WHERE key IN ('pricing_collect_hours','pricing_collect_time','pricing_collect_tz','comp_refresh_status');"`,
+      ],
+      { encoding: 'utf8', timeout: 25_000 }
+    );
+    if (res.status !== 0 || !res.stdout) return fallback;
+    const out = { ...fallback };
+    for (const line of res.stdout.split('\n')) {
+      const idx = line.indexOf('=');
+      if (idx < 0) continue;
+      const k = line.slice(0, idx).trim();
+      const raw = line.slice(idx + 1).trim();
+      try {
+        const val = JSON.parse(raw);
+        if (k === 'pricing_collect_hours' && Number.isFinite(Number(val))) out.hours = Number(val);
+        if (k === 'pricing_collect_time' && typeof val === 'string') out.time = val;
+        if (k === 'pricing_collect_tz' && typeof val === 'string') out.tz = val;
+        if (k === 'comp_refresh_status' && val && typeof val.lastCompletedAt === 'string') {
+          out.lastCompletedAt = val.lastCompletedAt;
+        }
+      } catch {
+        // ignore malformed json
+      }
+    }
+    return out;
+  } catch {
+    return fallback;
+  }
+}
+
 async function main() {
   const argv = process.argv.slice(2);
   const args = new Set(argv);
   const visible = args.has('--visible');
-  const reset = args.has('--reset');
+  let reset = args.has('--reset');
   const pushCloud = args.has('--push-cloud');
+  const scheduled = args.has('--scheduled');
   const onlyArg = argv.find((a) => a.startsWith('--only='))?.slice('--only='.length);
+
+  if (scheduled) {
+    const sched = readRemoteScheduleSettings();
+    const offsetH = TZ_OFFSETS_HOURS[sched.tz] ?? 9;
+    const localNow = new Date(Date.now() + offsetH * 3_600_000);
+    const currentHour = localNow.getUTCHours();
+    const targetHour = Number(sched.time.split(':')[0] || 1);
+    const hoursSinceLast = sched.lastCompletedAt
+      ? (Date.now() - Date.parse(sched.lastCompletedAt)) / 3_600_000
+      : Infinity;
+    if (currentHour !== targetHour) {
+      console.log(`[scheduled] Skipping: current hour ${currentHour}:00 ${sched.tz} != target ${sched.time} ${sched.tz}`);
+      process.exit(0);
+    }
+    if (hoursSinceLast < Math.max(1, sched.hours - 0.5)) {
+      console.log(`[scheduled] Skipping: last completed ${Math.round(hoursSinceLast)}h ago < ${sched.hours}h interval`);
+      process.exit(0);
+    }
+    console.log(`[scheduled] Starting automatic comp refresh (${sched.hours}h, ${sched.time} ${sched.tz})`);
+    reset = true;
+  }
 
   if (!fs.existsSync(DB_PATH)) {
     console.error(`Database not found at ${DB_PATH}`);

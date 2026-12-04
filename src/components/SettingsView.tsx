@@ -814,7 +814,7 @@ export function SettingsView({
                 </div>
 
                 <div className="rounded-3xl bg-[var(--surface)] border border-[var(--border)] p-5 space-y-4">
-                  <div className="grid grid-cols-2 lg:grid-cols-3 gap-4">
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
                     {(
                       [
                         ['sync_min', 'Booking Sync (min)'],
@@ -835,6 +835,33 @@ export function SettingsView({
                         />
                       </label>
                     ))}
+                    <label className="space-y-1">
+                      <span className="text-[12px] font-semibold text-[var(--text-secondary)]">Comp Update Time</span>
+                      <input
+                        type="time"
+                        value={draft.pricing_collect_time || '01:00'}
+                        onChange={(e) => setDraft({ ...draft, pricing_collect_time: e.target.value })}
+                        className="apple-input w-full h-10 px-3 text-[15px] font-bold tabular-nums"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-[12px] font-semibold text-[var(--text-secondary)]">Comp Timezone</span>
+                      <select
+                        value={draft.pricing_collect_tz || 'JST'}
+                        onChange={(e) =>
+                          setDraft({
+                            ...draft,
+                            pricing_collect_tz: e.target.value as AppSettings['pricing_collect_tz'],
+                          })
+                        }
+                        className="apple-input w-full h-10 px-3 text-[14px] font-bold"
+                      >
+                        <option value="JST">JST (UTC+9)</option>
+                        <option value="AEST">AEST (UTC+10)</option>
+                        <option value="AEDT">AEDT (UTC+11)</option>
+                        <option value="UTC">UTC</option>
+                      </select>
+                    </label>
                   </div>
 
                   {disk && (

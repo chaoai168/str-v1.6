@@ -467,7 +467,7 @@ export function PricingView({
             <button
               type="button"
               onClick={() => setShowCompPopover((v) => !v)}
-              title={`${ageDotState(overallCompH)} · Click for live refresh progress`}
+              title={`${ageDotState(overallCompH)} (oldest across all properties) · Click for live refresh progress`}
               className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-xl bg-[var(--surface-2)] border border-[var(--border)] hover:border-[var(--accent)] text-xs font-semibold tabular-nums cursor-pointer transition"
             >
               <span
