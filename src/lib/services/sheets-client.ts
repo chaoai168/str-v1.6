@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
+import { autoArchiveCompletedReservations } from './staging';
 
 export const DEFAULT_MIRROR_SHEET_ID = '1D64F9-JiSecPqgdzoZ21ZVsb5YS9RxXUorQ7uAdUDjQ';
 
@@ -140,6 +141,7 @@ function queryReservationMirrorRows(db: DatabaseSync, status: 'confirmed' | 'arc
 }
 
 export function buildMirrorTabPayloads(db: DatabaseSync): Array<{ title: string; values: Array<Array<string | number>> }> {
+  autoArchiveCompletedReservations(db);
   return [
     { title: 'Res_Cur', values: queryReservationMirrorRows(db, 'confirmed') },
     { title: 'Res_Archive', values: queryReservationMirrorRows(db, 'archived') },
