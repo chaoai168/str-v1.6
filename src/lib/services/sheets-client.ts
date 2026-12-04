@@ -40,7 +40,18 @@ export const MIRROR_RESERVATION_HEADERS = [
   'GM_%',
 ];
 
+function asSheetText(raw: string | null | undefined, alwaysForceText = false): string {
+  const s = (raw || '').trim();
+  if (!s) return '';
+  if (alwaysForceText || /^[=+\-@]/.test(s)) {
+    return `'${s}`;
+  }
+  return s;
+}
+
 function queryReservationMirrorRows(db: DatabaseSync, status: 'confirmed' | 'archived' | 'cancelled'): Array<Array<string | number>> {
+  // Res_Cur and Res_xxl: closest check-in date at top (ASC); Res_Archive: most recent stay at top (DESC)
+  const orderSql = status === 'archived' ? 'r.checkin DESC, r.id DESC' : 'r.checkin ASC, r.id ASC';
   const rows = db
     .prepare(
       `SELECT p.region, p.name_en AS room_name, p.code AS prop_code,
@@ -53,7 +64,7 @@ function queryReservationMirrorRows(db: DatabaseSync, status: 'confirmed' | 'arc
        FROM reservations r
        JOIN properties p ON p.id = r.property_id
        WHERE r.status = ?
-       ORDER BY r.checkin DESC, r.id DESC`
+       ORDER BY ${orderSql}`
     )
     .all(status) as Array<{
     region: string;
@@ -110,10 +121,10 @@ function queryReservationMirrorRows(db: DatabaseSync, status: 'confirmed' | 'arc
       r.infants ?? 0, // L: I
       ttl, // M: TTL
       actTtl, // N: Act_TTL
-      r.act_note || '', // O: Act_Note
-      r.manual_notes || '', // P: Manual Notes
-      r.phone || '', // Q: Phone
-      r.email || '', // R: Email
+      asSheetText(r.act_note), // O: Act_Note
+      asSheetText(r.manual_notes), // P: Manual Notes
+      asSheetText(r.phone, true), // Q: Phone (always text so +61/+81 never triggers #ERROR!)
+      asSheetText(r.email), // R: Email
       r.guest_lang || '', // S: G_Lang
       r.subtotal ?? '', // AD: Subtotal
       r.cleaning_fee ?? '', // AE: Cleaning
