@@ -24,6 +24,7 @@ import { scheduleInstantMirrorUpdate } from './mirror';
 import { readSettings } from './settings';
 import {
   applyStageDependencyRules,
+  autoArchiveCompletedReservations,
   cleanArchiveCheck,
   evaluateStagesForReservation,
   reRenderStagedDrafts,
@@ -50,8 +51,9 @@ export function listReservationsForUser(
     return [];
   }
 
-  // Ensure stale enquiries (older than enq_retire_hours with no pending guest reply) are retired
+  // Ensure stale enquiries are retired and completed checkouts are immediately archived
   retireStaleEnquiries(db);
+  autoArchiveCompletedReservations(db);
 
   const where: string[] = [`(r.status = 'confirmed' OR (r.status = 'enquiry' AND r.retired_at IS NULL))`];
   const params: Array<string | number> = [];
@@ -401,11 +403,26 @@ export function saveReservationDraft(
   if (!res) throw new Error('Reservation not found');
 
   const now = new Date().toISOString();
-  const existing = db
-    .prepare(
-      `SELECT * FROM drafts WHERE reservation_id = ? AND state IN ('draft', 'failed') ORDER BY updated_at DESC LIMIT 1`
-    )
-    .get(reservationId) as DraftRecord | undefined;
+  const isAiInstr = input.templateKey === 'AI_Instr';
+  const existing = (
+    isAiInstr
+      ? db
+          .prepare(
+            `SELECT * FROM drafts
+             WHERE reservation_id = ? AND template_key = 'AI_Instr'
+             ORDER BY updated_at DESC LIMIT 1`
+          )
+          .get(reservationId)
+      : db
+          .prepare(
+            `SELECT * FROM drafts
+             WHERE reservation_id = ?
+               AND state IN ('draft', 'failed')
+               AND COALESCE(template_key, '') != 'AI_Instr'
+             ORDER BY updated_at DESC LIMIT 1`
+          )
+          .get(reservationId)
+  ) as DraftRecord | undefined;
 
   // Determine true origin cleanly: never conflate edited text with raw template text
   const normalizedBodyHash = computeTemplateHash(input.body);
@@ -570,6 +587,7 @@ export function updateStageState(
   ).run(reservationId, stageKey, state, sentAt, now, user.email);
 
   applyStageDependencyRules(db, reservationId, stageKey, state, user.email);
+  cleanArchiveCheck(db, reservationId);
 
   const row = db
     .prepare('SELECT * FROM reservation_stages WHERE reservation_id = ? AND stage_key = ?')
@@ -771,8 +789,10 @@ export async function executeSendMessage(
         `UPDATE drafts SET state = 'sent', beds24_message_id = ?, error_detail = NULL, updated_at = ? WHERE id = ?`
       ).run(delivery.beds24MessageId, sentIso, draftId);
 
-      // Clear any lingering working draft row on this reservation
-      db.prepare(`DELETE FROM drafts WHERE reservation_id = ? AND state = 'draft'`).run(res.id);
+      // Clear any lingering working draft row on this reservation (preserve saved AI_Instr)
+      db.prepare(
+        `DELETE FROM drafts WHERE reservation_id = ? AND state = 'draft' AND COALESCE(template_key, '') != 'AI_Instr'`
+      ).run(res.id);
 
       const msgIns = db
         .prepare(

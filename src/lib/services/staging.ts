@@ -478,19 +478,80 @@ export function applyStageDependencyRules(
   }
 }
 
-export function cleanArchiveCheck(db: DatabaseSync, reservationId: number): boolean {
+function normalizeCheckoutTime(raw: string | null | undefined): string {
+  const s = String(raw || '').trim().slice(0, 5);
+  return /^\d{2}:\d{2}$/.test(s) ? s : '10:00';
+}
+
+/**
+ * Archives a single confirmed reservation immediately when ALL 3 conditions hold:
+ * 1. Current JST time is at or past checkout date + property checkout_time (default 10:00 JST)
+ * 2. Cleaning is Done or Skip
+ * 3. Every applicable staged message is completed (Y_Sent or Skip)
+ */
+export function cleanArchiveCheck(db: DatabaseSync, reservationId: number, nowMs = Date.now()): boolean {
   const row = db
-    .prepare(`SELECT clean_status, status FROM reservations WHERE id = ?`)
-    .get(reservationId) as { clean_status: string; status: string } | undefined;
+    .prepare(
+      `SELECT r.id, r.status, r.ota, r.nights, r.checkin, r.checkout, r.received_at, r.modified_at, r.clean_status,
+              p.checkout_time
+       FROM reservations r
+       JOIN properties p ON p.id = r.property_id
+       WHERE r.id = ?`
+    )
+    .get(reservationId) as
+    | {
+        id: number;
+        status: string;
+        ota: string;
+        nights: number;
+        checkin: string;
+        checkout: string;
+        received_at: string | null;
+        modified_at: string | null;
+        clean_status: string;
+        checkout_time: string | null;
+      }
+    | undefined;
   if (!row || row.status !== 'confirmed') return false;
-  if (row.clean_status === 'Done') {
-    db.prepare(`UPDATE reservations SET status = 'archived', modified_at = ? WHERE id = ?`).run(
-      new Date().toISOString(),
-      reservationId
-    );
-    return true;
+  if (row.clean_status !== 'Done' && row.clean_status !== 'Skip') return false;
+
+  const checkoutMs = Date.parse(jstToIso(row.checkout, normalizeCheckoutTime(row.checkout_time)));
+  if (!Number.isFinite(checkoutMs) || nowMs < checkoutMs) return false;
+
+  const stageRows = db
+    .prepare('SELECT * FROM reservation_stages WHERE reservation_id = ? ORDER BY id ASC')
+    .all(reservationId) as unknown as ReservationStageRecord[];
+  const evaluated = evaluateStagesForReservation(row, stageRows, nowMs);
+  const allStagesComplete = evaluated.every((s) => s.state === 'Y_Sent' || s.state === 'Skip');
+  if (!allStagesComplete) return false;
+
+  db.prepare(`UPDATE reservations SET status = 'archived', modified_at = ? WHERE id = ?`).run(
+    new Date(nowMs).toISOString(),
+    reservationId
+  );
+  return true;
+}
+
+/**
+ * Scans all confirmed reservations whose checkout date is today or earlier (JST)
+ * with clean_status Done/Skip and archives every one meeting all 3 conditions.
+ */
+export function autoArchiveCompletedReservations(db: DatabaseSync, nowMs = Date.now()): number {
+  const todayJst = new Date(nowMs + 9 * 3600_000).toISOString().slice(0, 10);
+  const candidates = db
+    .prepare(
+      `SELECT id FROM reservations
+       WHERE status = 'confirmed'
+         AND clean_status IN ('Done', 'Skip')
+         AND checkout <= ?`
+    )
+    .all(todayJst) as Array<{ id: number }>;
+
+  let archivedCount = 0;
+  for (const c of candidates) {
+    if (cleanArchiveCheck(db, c.id, nowMs)) archivedCount++;
   }
-  return false;
+  return archivedCount;
 }
 
 export function stageKeysOrder(): readonly StageKey[] {

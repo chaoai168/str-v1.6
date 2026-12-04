@@ -114,6 +114,7 @@ export function resolveAgyBin(): string | null {
     path.join(os.homedir(), '.local', 'bin', 'agy'),
     '/opt/homebrew/bin/agy',
     '/usr/local/bin/agy',
+    '/usr/bin/agy',
   ].filter(Boolean) as string[];
   for (const bin of candidates) {
     if (fs.existsSync(bin)) return bin;
@@ -150,11 +151,23 @@ export async function runGeminiCli(
   options: { model?: string; timeoutMs?: number } = {}
 ): Promise<GeminiRunResult> {
   const started = Date.now();
-  const model = options.model || 'gemini-2.5-flash';
+  const requestedModel = options.model || 'gemini-2.5-flash';
   const timeoutMs = options.timeoutMs ?? 45000;
 
-  const useAgy = isAgyModel(model);
-  const bin = useAgy ? resolveAgyBin() : resolveGeminiBin();
+  let useAgy = isAgyModel(requestedModel);
+  let model = requestedModel;
+  let bin = useAgy ? resolveAgyBin() : resolveGeminiBin();
+
+  // If an Antigravity-only model (e.g. gemini-4-neon) is selected on a host without `agy` (such as str-v15-vm),
+  // automatically route to local Gemini CLI (`gemini-2.5-pro`) instead of dropping to KB-only fallback.
+  if (useAgy && !bin) {
+    const geminiBin = resolveGeminiBin();
+    if (geminiBin) {
+      useAgy = false;
+      model = 'gemini-2.5-pro';
+      bin = geminiBin;
+    }
+  }
 
   if (!bin) {
     return {
@@ -276,6 +289,7 @@ export async function generateGuestReplyDraft(input: {
   draftJa: string;
   usedKbIds: number[];
   provider: 'gemini-cli' | 'kb-fallback';
+  model: string;
   durationMs: number;
   warning?: string;
 }> {
@@ -315,7 +329,13 @@ export async function generateGuestReplyDraft(input: {
     .filter(Boolean)
     .join('\n');
 
-  const res = await runGeminiCli(prompt, { model: input.model, timeoutMs: 45000 });
+  let res = await runGeminiCli(prompt, { model: input.model, timeoutMs: 45000 });
+  // If the primary model failed (e.g. agy unauthenticated or gemini-2.5-pro quota/error),
+  // retry once with gemini-2.5-flash via local Gemini CLI before ever falling back to KB-only template.
+  if (!res.ok && res.model !== 'gemini-2.5-flash' && resolveGeminiBin()) {
+    const retry = await runGeminiCli(prompt, { model: 'gemini-2.5-flash', timeoutMs: 45000 });
+    if (retry.ok) res = retry;
+  }
   if (res.ok) {
     const parsed = extractJsonObject<{ draft?: string; draftJa?: string; usedKbIds?: number[] }>(res.text);
     if (parsed && typeof parsed.draft === 'string' && parsed.draft.trim()) {
@@ -327,7 +347,11 @@ export async function generateGuestReplyDraft(input: {
         draftJa: input.language === 'ja' ? framedDraft : applyMessageFrame(rawJa, jaFrame),
         usedKbIds: Array.isArray(parsed.usedKbIds) ? parsed.usedKbIds.filter((n) => Number.isInteger(n)) : [],
         provider: 'gemini-cli',
+        model: res.model,
         durationMs: res.durationMs,
+        ...(res.model !== input.model
+          ? { warning: `Used ${res.model} (${input.model} unavailable on this server).` }
+          : {}),
       };
     }
   }
@@ -380,6 +404,7 @@ export async function generateGuestReplyDraft(input: {
       draftJa,
       usedKbIds: matched.map((m) => m.entry.id),
       provider: 'kb-fallback',
+      model: res.model,
       durationMs: res.durationMs,
       warning: res.error
         ? `Gemini CLI unavailable (${res.error.slice(0, 120)}); drafted directly from matched KB facts.`

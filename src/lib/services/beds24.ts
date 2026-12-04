@@ -6,7 +6,12 @@ import { consolidateCanonicalProperties } from './import-legacy';
 import { scheduleInstantMirrorUpdate } from './mirror';
 import { isCleaningTrackedProperty, recordHomeFeedEvent } from './ops';
 import { readSettings } from './settings';
-import { parseBeds24Financials, resolveGuestLanguage, retireStaleEnquiries } from './staging';
+import {
+  autoArchiveCompletedReservations,
+  parseBeds24Financials,
+  resolveGuestLanguage,
+  retireStaleEnquiries,
+} from './staging';
 
 const BEDS24_BASE_URL = 'https://beds24.com/api/v2';
 
@@ -436,7 +441,7 @@ export async function runIncrementalSync(db: DatabaseSync): Promise<Beds24SyncSu
      ON CONFLICT(beds24_ref) DO UPDATE SET
        reservation_no = excluded.reservation_no,
        property_id = excluded.property_id,
-       status = CASE WHEN reservations.clean_status = 'Done' AND reservations.status = 'archived' THEN 'archived' ELSE excluded.status END,
+       status = CASE WHEN reservations.clean_status IN ('Done', 'Skip') AND reservations.status = 'archived' THEN 'archived' ELSE excluded.status END,
        ota = excluded.ota,
        checkin = excluded.checkin,
        checkout = excluded.checkout,
@@ -778,6 +783,7 @@ export async function runIncrementalSync(db: DatabaseSync): Promise<Beds24SyncSu
   `);
 
   retireStaleEnquiries(db);
+  autoArchiveCompletedReservations(db);
   // Proactively backfill derived act_clean / mgmt_fee / margin from property_economics on every sync
   // Exact V1.3.4 rule: mgmt_fee = (payout - guest cleaning_fee) * mgmt_fee_pct
   db.exec(`
@@ -1110,10 +1116,12 @@ export async function syncMessagesOnly(db: DatabaseSync): Promise<{ messagesChec
       WHERE status IN ('confirmed', 'enquiry');
     `);
     retireStaleEnquiries(db);
+  autoArchiveCompletedReservations(db);
     emitAppEvent({ type: 'sync_completed' });
     scheduleInstantMirrorUpdate(db);
   } else {
     retireStaleEnquiries(db);
+  autoArchiveCompletedReservations(db);
   }
 
   return { messagesChecked, inserted };
