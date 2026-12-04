@@ -35,9 +35,9 @@ export function getDb(): DatabaseSync {
 
   const db = new DatabaseSync(targetPath);
   db.exec('PRAGMA journal_mode = WAL;');
-  db.exec('PRAGMA synchronous = NORMAL;');
+  db.exec('PRAGMA synchronous = FULL;');
   db.exec('PRAGMA foreign_keys = ON;');
-  db.exec('PRAGMA busy_timeout = 5000;');
+  db.exec('PRAGMA busy_timeout = 15000;');
 
   runMigrations(db);
   recoverInterruptedOperations(db);
