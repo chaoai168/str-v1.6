@@ -6,6 +6,7 @@ import { fetchBeds24PricesForEdits, pushBeds24DailyPrices } from './beds24';
 import { emitAppEvent } from './events';
 import { refreshAllPipelineHealth } from './health';
 import { scheduleInstantMirrorUpdate } from './mirror';
+import { recordHomeFeedEvent } from './ops';
 import {
   PROPERTY_GROUPS_V2,
   calcAirbnbCleaningFee,
@@ -628,6 +629,30 @@ export function updateCompRefreshStatus(
     completedCount: next.completedCount,
     totalCount: next.totalCount,
   });
+
+  // Post a 1-line Home tab summary whenever a sweep finishes or pauses
+  const isTerminalTransition =
+    (next.state === 'done' || next.state === 'paused_captcha') && prev.state !== next.state;
+  if (isTerminalTransition && next.totalCount > 0) {
+    const failedList = next.pausedItems || [];
+    const missedCount = Math.max(0, next.totalCount - next.completedCount);
+    const failedPreview = failedList.slice(0, 4).join(', ') + (failedList.length > 4 ? ` +${failedList.length - 4}` : '');
+    const summaryText =
+      missedCount > 0 || failedList.length > 0
+        ? `${next.completedCount}/${next.totalCount} updated · ${missedCount || failedList.length} missed${failedPreview ? ` (${failedPreview})` : ''}`
+        : `${next.completedCount}/${next.totalCount} updated (all green)`;
+    recordHomeFeedEvent(db, {
+      eventType: 'comp_refresh_summary',
+      dedupKey: `comp_refresh:${next.cycleStartedAt || now}`,
+      payload: {
+        compRefreshSummary: summaryText,
+        compRefreshFailed: failedList,
+        compRefreshOk: missedCount === 0 && failedList.length === 0,
+      },
+      eventAt: now,
+    });
+  }
+
   emitAppEvent({ type: 'pricing_updated' });
   return next;
 }
