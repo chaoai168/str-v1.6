@@ -1267,7 +1267,7 @@ export async function analyzePropertyGroupReviews(
     ...textLines.slice(0, 90),
   ].join('\n');
 
-  const res = await runGeminiCli(prompt, { model, timeoutMs: 75_000 });
+  const res = await runGeminiCli(prompt, { model, effort: settings.ai_effort, timeoutMs: 75_000 });
   if (!res.ok) {
     throw new Error(res.error || 'AI review analysis failed');
   }

@@ -148,7 +148,7 @@ export function isGeminiCliInstalled(): boolean {
  */
 export async function runGeminiCli(
   prompt: string,
-  options: { model?: string; timeoutMs?: number } = {}
+  options: { model?: string; effort?: 'low' | 'medium' | 'high'; timeoutMs?: number } = {}
 ): Promise<GeminiRunResult> {
   const started = Date.now();
   const requestedModel = options.model || 'gemini-2.5-flash';
@@ -182,7 +182,9 @@ export async function runGeminiCli(
   }
 
   return new Promise<GeminiRunResult>((resolve) => {
-    const args = useAgy ? ['--model', model, '-p', prompt] : ['-m', model, '-p', prompt];
+    const args = useAgy
+      ? [...(options.effort ? ['--effort', options.effort] : []), '--model', model, '-p', prompt]
+      : ['-m', model, '-p', prompt];
     let stdout = '';
     let stderr = '';
     let settled = false;
@@ -283,6 +285,7 @@ export async function generateGuestReplyDraft(input: {
   thread: MessageRecord[];
   kbEntries: KbEntryRecord[];
   model: string;
+  effort?: 'low' | 'medium' | 'high';
   allowFallback?: boolean;
 }): Promise<{
   draft: string;
@@ -308,12 +311,16 @@ export async function generateGuestReplyDraft(input: {
     .join('\n');
 
   const prompt = [
-    `You are a polite, concise short-term rental host assistant.`,
-    `Write a guest reply in language "${input.language}" using ONLY the verified Knowledge Base facts and reservation details below. Never invent policies, codes, or promises.`,
-    `Follow our M_Temp header and footer format EXACTLY:`,
-    `- Opening line: ${frame.header}`,
-    `- Closing lines:\n${frame.footer}`,
-    `Also provide a faithful Japanese version in "draftJa" (if language is "ja", draftJa equals draft).`,
+    `You are a warm, polished, boutique Hokkaido short-term rental host assistant.`,
+    `Write a natural, helpful guest reply in language "${input.language}".`,
+    `Style & Hospitality Rules:`,
+    `- Follow the HOST INSTRUCTION completely if provided, turning bullet notes into smooth, warm, guest-friendly paragraphs (silently fix any typos in the host instruction).`,
+    `- Use ONLY verified Knowledge Base facts, reservation details, and the host's explicit instructions. Never invent policies, codes, or promises.`,
+    `- Keep paragraphs concise, reassuring, and easy to scan. End the message body with a warm, inviting closing line (e.g. "Please let us know if you have any other questions. We would love to host you!" for enquiries, or "Please feel free to let us know if you need anything else!" for confirmed guests).`,
+    `- Follow our exact M_Temp header and footer format:`,
+    `  * Opening line: ${frame.header}`,
+    `  * Closing lines:\n${frame.footer}`,
+    `Also provide a faithful, natural Japanese version in "draftJa" with the exact Japanese header (${jaFrame.header}) and footer (if language is "ja", draftJa equals draft).`,
     `Return ONLY valid JSON: {"draft":"...","draftJa":"...","usedKbIds":[1,2]}`,
     '',
     `PROPERTY: ${displayProp} (${input.propertyCode})`,
@@ -329,7 +336,11 @@ export async function generateGuestReplyDraft(input: {
     .filter(Boolean)
     .join('\n');
 
-  let res = await runGeminiCli(prompt, { model: input.model, timeoutMs: 45000 });
+  let res = await runGeminiCli(prompt, {
+    model: input.model,
+    effort: input.effort ?? 'medium',
+    timeoutMs: 45000,
+  });
   // If the primary model failed (e.g. agy unauthenticated or gemini-2.5-pro quota/error),
   // retry once with gemini-2.5-flash via local Gemini CLI before ever falling back to KB-only template.
   if (!res.ok && res.model !== 'gemini-2.5-flash' && resolveGeminiBin()) {
