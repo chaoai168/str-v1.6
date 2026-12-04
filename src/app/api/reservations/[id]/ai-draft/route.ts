@@ -73,6 +73,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
         thread: detail.messages,
         kbEntries,
         model: settings.ai_model_fast,
+        effort: settings.ai_effort,
         allowFallback: true,
       });
 
