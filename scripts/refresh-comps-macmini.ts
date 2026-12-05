@@ -565,6 +565,57 @@ const TZ_OFFSETS_HOURS: Record<string, number> = {
   UTC: 0,
 };
 
+interface RemoteCompRunnerState {
+  hours: number;
+  time: string;
+  tz: string;
+  lastCompletedAt: string | null;
+  manualRequestedAt: string | null;
+  state: string | null;
+  freshness: Record<string, string>;
+}
+
+let cachedRemoteState: RemoteCompRunnerState | null | undefined;
+
+function fetchRemoteCompRunnerState(): RemoteCompRunnerState | null {
+  if (cachedRemoteState !== undefined) return cachedRemoteState;
+  try {
+    const gcloudBin = fs.existsSync('/opt/homebrew/bin/gcloud') ? '/opt/homebrew/bin/gcloud' : 'gcloud';
+    const res = spawnSync(
+      gcloudBin,
+      [
+        'compute',
+        'ssh',
+        'chaoai168@str-v15-vm',
+        '--zone=us-west1-b',
+        '--project=str-v15',
+        '--quiet',
+        '--command',
+        'cd /opt/str-v1.5 && npx tsx scripts/query-comp-state.ts',
+      ],
+      { encoding: 'utf8', timeout: 25_000 }
+    );
+    if (res.status !== 0 || !res.stdout) {
+      cachedRemoteState = null;
+      return null;
+    }
+    const parsed = JSON.parse(res.stdout.trim()) as Partial<RemoteCompRunnerState>;
+    cachedRemoteState = {
+      hours: Number.isFinite(Number(parsed.hours)) ? Number(parsed.hours) : 24,
+      time: typeof parsed.time === 'string' && parsed.time.trim() ? parsed.time.trim() : '01:00',
+      tz: typeof parsed.tz === 'string' && parsed.tz.trim() ? parsed.tz.trim() : 'JST',
+      lastCompletedAt: typeof parsed.lastCompletedAt === 'string' ? parsed.lastCompletedAt : null,
+      manualRequestedAt: typeof parsed.manualRequestedAt === 'string' ? parsed.manualRequestedAt : null,
+      state: typeof parsed.state === 'string' ? parsed.state : null,
+      freshness: parsed.freshness && typeof parsed.freshness === 'object' ? parsed.freshness : {},
+    };
+    return cachedRemoteState;
+  } catch {
+    cachedRemoteState = null;
+    return null;
+  }
+}
+
 function readRemoteScheduleSettings(): {
   hours: number;
   time: string;
@@ -581,118 +632,50 @@ function readRemoteScheduleSettings(): {
     manualRequestedAt: null,
     state: null,
   };
-  try {
-    const gcloudBin = fs.existsSync('/opt/homebrew/bin/gcloud') ? '/opt/homebrew/bin/gcloud' : 'gcloud';
-    const res = spawnSync(
-      gcloudBin,
-      [
-        'compute',
-        'ssh',
-        'chaoai168@str-v15-vm',
-        '--zone=us-west1-b',
-        '--project=str-v15',
-        '--quiet',
-        '--command',
-        `sqlite3 /opt/str-v1.5/data/str-unified.sqlite "SELECT key || '=' || value_json FROM settings WHERE key IN ('pricing_collect_hours','pricing_collect_time','pricing_collect_tz','comp_refresh_status');"`,
-      ],
-      { encoding: 'utf8', timeout: 25_000 }
-    );
-    if (res.status !== 0 || !res.stdout) return fallback;
-    const out = { ...fallback };
-    for (const line of res.stdout.split('\n')) {
-      const idx = line.indexOf('=');
-      if (idx < 0) continue;
-      const k = line.slice(0, idx).trim();
-      const raw = line.slice(idx + 1).trim();
-      try {
-        const val = JSON.parse(raw);
-        if (k === 'pricing_collect_hours' && Number.isFinite(Number(val))) out.hours = Number(val);
-        if (k === 'pricing_collect_time' && typeof val === 'string') out.time = val;
-        if (k === 'pricing_collect_tz' && typeof val === 'string') out.tz = val;
-        if (k === 'comp_refresh_status' && val && typeof val === 'object') {
-          if (typeof val.lastCompletedAt === 'string') out.lastCompletedAt = val.lastCompletedAt;
-          if (typeof val.manualRequestedAt === 'string') out.manualRequestedAt = val.manualRequestedAt;
-          if (typeof val.state === 'string') out.state = val.state;
-        }
-      } catch {
-        // ignore malformed json
-      }
-    }
-    return out;
-  } catch {
-    return fallback;
-  }
+  const remote = fetchRemoteCompRunnerState();
+  if (!remote) return fallback;
+  return {
+    hours: remote.hours,
+    time: remote.time,
+    tz: remote.tz,
+    lastCompletedAt: remote.lastCompletedAt,
+    manualRequestedAt: remote.manualRequestedAt,
+    state: remote.state,
+  };
 }
 
 function readCompFreshnessMap(db: DatabaseSync, pushCloud: boolean): Map<string, number> {
   const out = new Map<string, number>();
   const nowMs = Date.now();
-  const sql = `SELECT p.code || '#' || c.slot || '=' || COALESCE(MAX(t.ts), '')
-    FROM competitors c
-    JOIN properties p ON p.id = c.property_id
-    LEFT JOIN (
-      SELECT property_id, slot, MAX(checked_at) AS ts FROM comp_quotes GROUP BY property_id, slot
-      UNION ALL
-      SELECT property_id, slot, MAX(checked_at) AS ts FROM comp_availability GROUP BY property_id, slot
-    ) t ON t.property_id = c.property_id AND t.slot = c.slot
-    WHERE c.active = 1
-    GROUP BY c.property_id, c.slot;`;
 
-  let lines: string[] = [];
   if (pushCloud) {
-    try {
-      const gcloudBin = fs.existsSync('/opt/homebrew/bin/gcloud') ? '/opt/homebrew/bin/gcloud' : 'gcloud';
-      const res = spawnSync(
-        gcloudBin,
-        [
-          'compute',
-          'ssh',
-          'chaoai168@str-v15-vm',
-          '--zone=us-west1-b',
-          '--project=str-v15',
-          '--quiet',
-          '--command',
-          `sqlite3 /opt/str-v1.5/data/str-unified.sqlite "${sql.replace(/\n/g, ' ')}"`,
-        ],
-        { encoding: 'utf8', timeout: 25_000 }
-      );
-      if (res.status === 0 && res.stdout) {
-        lines = res.stdout.split('\n').filter(Boolean);
+    const remote = fetchRemoteCompRunnerState();
+    if (remote && Object.keys(remote.freshness).length > 0) {
+      for (const [key, ts] of Object.entries(remote.freshness)) {
+        const parsed = ts ? Date.parse(ts) : NaN;
+        out.set(key, Number.isFinite(parsed) ? Math.max(0, (nowMs - parsed) / 3_600_000) : Infinity);
       }
-    } catch {
-      // fall through to local DB
+      return out;
     }
   }
 
-  if (lines.length === 0) {
-    const rows = db
-      .prepare(
-        `SELECT p.code AS code, c.slot AS slot, MAX(t.ts) AS ts
-         FROM competitors c
-         JOIN properties p ON p.id = c.property_id
-         LEFT JOIN (
-           SELECT property_id, slot, MAX(checked_at) AS ts FROM comp_quotes GROUP BY property_id, slot
-           UNION ALL
-           SELECT property_id, slot, MAX(checked_at) AS ts FROM comp_availability GROUP BY property_id, slot
-         ) t ON t.property_id = c.property_id AND t.slot = c.slot
-         WHERE c.active = 1
-         GROUP BY c.property_id, c.slot`
-      )
-      .all() as Array<{ code: string; slot: number; ts: string | null }>;
-    for (const r of rows) {
-      const parsed = r.ts ? Date.parse(r.ts) : NaN;
-      out.set(`${r.code}#${r.slot}`, Number.isFinite(parsed) ? Math.max(0, (nowMs - parsed) / 3_600_000) : Infinity);
-    }
-    return out;
-  }
-
-  for (const line of lines) {
-    const idx = line.indexOf('=');
-    if (idx < 0) continue;
-    const key = line.slice(0, idx).trim();
-    const ts = line.slice(idx + 1).trim();
-    const parsed = ts ? Date.parse(ts) : NaN;
-    out.set(key, Number.isFinite(parsed) ? Math.max(0, (nowMs - parsed) / 3_600_000) : Infinity);
+  const rows = db
+    .prepare(
+      `SELECT p.code AS code, c.slot AS slot, MAX(t.ts) AS ts
+       FROM competitors c
+       JOIN properties p ON p.id = c.property_id
+       LEFT JOIN (
+         SELECT property_id, slot, MAX(checked_at) AS ts FROM comp_quotes GROUP BY property_id, slot
+         UNION ALL
+         SELECT property_id, slot, MAX(checked_at) AS ts FROM comp_availability GROUP BY property_id, slot
+       ) t ON t.property_id = c.property_id AND t.slot = c.slot
+       WHERE c.active = 1
+       GROUP BY c.property_id, c.slot`
+    )
+    .all() as Array<{ code: string; slot: number; ts: string | null }>;
+  for (const r of rows) {
+    const parsed = r.ts ? Date.parse(r.ts) : NaN;
+    out.set(`${r.code}#${r.slot}`, Number.isFinite(parsed) ? Math.max(0, (nowMs - parsed) / 3_600_000) : Infinity);
   }
   return out;
 }
