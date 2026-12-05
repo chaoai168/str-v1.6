@@ -103,6 +103,7 @@ export function PricingView({
     x: number;
     y: number;
   } | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const showToast = useCallback((text: string, tone: 'ok' | 'err' = 'ok') => {
     setToast({ text, tone });
@@ -116,18 +117,30 @@ export function PricingView({
 
   const loadWorkspace = useCallback(async (targetGroup: string) => {
     setLoading(true);
+    setLoadError(null);
     try {
       const res = await fetch(`/api/pricing?mode=v2&group=${encodeURIComponent(targetGroup)}`, {
         cache: 'no-store',
       });
-      if (!res.ok) throw new Error(`Failed to load pricing (${res.status})`);
+      if (!res.ok) {
+        let detail = `HTTP ${res.status}`;
+        try {
+          const errJson = (await res.json()) as { error?: string };
+          if (errJson?.error) detail = `${errJson.error} (HTTP ${res.status})`;
+        } catch {
+          // keep HTTP status detail
+        }
+        throw new Error(detail);
+      }
       const json = (await res.json()) as PricingWorkspaceV2;
       setData(json);
       if (json.activeGroupId !== targetGroup) {
         setGroupId(json.activeGroupId);
       }
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to load pricing', 'err');
+      const msg = err instanceof Error ? err.message : 'Failed to load pricing';
+      setLoadError(msg);
+      showToast(msg, 'err');
     } finally {
       setLoading(false);
     }
@@ -422,8 +435,18 @@ export function PricingView({
 
   if (!data) {
     return (
-      <div className="h-full flex items-center justify-center text-xs text-[var(--danger)]">
-        Unable to load pricing workspace.
+      <div className="h-full flex flex-col items-center justify-center gap-3 px-4 text-center">
+        <div className="text-xs font-semibold text-[var(--danger)]">Unable to load pricing workspace.</div>
+        {loadError && (
+          <div className="max-w-md text-[11px] text-[var(--text-secondary)] break-words">{loadError}</div>
+        )}
+        <button
+          type="button"
+          onClick={() => void loadWorkspace(groupId)}
+          className="apple-btn !min-h-[30px] h-8 px-3 text-[12px]"
+        >
+          Retry
+        </button>
       </div>
     );
   }
