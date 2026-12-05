@@ -20,7 +20,7 @@ function createTempDb() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'str-v15-archive-test-'));
   process.env.STR_DB_PATH = path.join(dir, 'test.sqlite');
   const db = getDb();
-  seedDatabase(db);
+  seedDatabase();
   const owner = authenticateEmailPassword(db, 'owner@str.local', 'owner-local-dev')!.user;
   return { db, owner, dir };
 }
