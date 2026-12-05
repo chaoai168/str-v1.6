@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { getDb, recordAudit } from '../db';
 import type { MessageLang, PropertyRecord, ReservationStageRecord, StageKey } from '../types';
 import { dispatchGuestMessage, isBeds24Configured, runIncrementalSync, syncMessagesOnly } from './beds24';
+import { maybeRunDailyIntegrityCheck } from './integrity';
 import { readSettings } from './settings';
 import { computeScheduledIso, STAGE_RULES } from './staging';
 import { buildReservationTemplateVars, renderTemplateBody, resolveEffectiveTemplate } from './templates';
@@ -192,6 +193,7 @@ export function rescheduleBackgroundTasks(): SchedulerStatus {
     st.syncRunning = true;
     try {
       const conn = getDb();
+      maybeRunDailyIntegrityCheck(conn);
       await runIncrementalSync(conn);
       st.lastSyncAt = new Date().toISOString();
       const sent = await processScheduledAutoSends(conn);

@@ -16,21 +16,35 @@ import {
   ingestCompetitorRefresh,
   pushCalendarEditsV2,
   readCompRefreshStatus,
+  readCompRunnerState,
   updateCompRefreshStatus,
   type CompRefreshStatusV2,
 } from '@/lib/services/pricing-v2';
 
 export async function GET(request: Request) {
   try {
+    const { searchParams } = new URL(request.url);
+    const mode = searchParams.get('mode');
+
+    if (mode === 'comp_runner_state') {
+      const internalUser = verifyInternalCompToken(request);
+      if (!internalUser) {
+        const sessionUser = await requireRequestUser();
+        if (sessionUser.role !== 'owner') {
+          return NextResponse.json({ error: 'Owner role required' }, { status: 403 });
+        }
+      }
+      return NextResponse.json(readCompRunnerState(getDb()));
+    }
+
     const user = await requireRequestUser();
     const db = getDb();
-    const { searchParams } = new URL(request.url);
 
-    if (searchParams.get('mode') === 'comp_status') {
+    if (mode === 'comp_status') {
       return NextResponse.json({ status: readCompRefreshStatus(db) });
     }
 
-    if (searchParams.get('mode') === 'v2') {
+    if (mode === 'v2') {
       const groupId = searchParams.get('group') || undefined;
       const data = getPricingWorkspaceV2(db, user, groupId);
       return NextResponse.json(data);

@@ -6,7 +6,8 @@ export type HomeEventType =
   | 'new_reservation'
   | 'cancelled_reservation'
   | 'cleaning_updated'
-  | 'comp_refresh_summary';
+  | 'comp_refresh_summary'
+  | 'db_integrity_alert';
 
 export interface HomeFeedPayload {
   ota?: string;
@@ -24,6 +25,7 @@ export interface HomeFeedPayload {
   compRefreshSummary?: string;
   compRefreshFailed?: string[];
   compRefreshOk?: boolean;
+  integritySummary?: string;
 }
 
 export interface HomeFeedItem {

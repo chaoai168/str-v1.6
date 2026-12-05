@@ -4,6 +4,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import type { DatabaseSync } from 'node:sqlite';
 import { resolveDbPath } from '../db';
+import { runDatabaseIntegrityCheck } from './integrity';
 import { maybeAutoUploadFirstOfMonthTax } from './reports';
 import { readSettings } from './settings';
 import { buildMirrorTabPayloads, DEFAULT_MIRROR_SHEET_ID, uploadSheetsTabs } from './sheets-client';
@@ -188,6 +189,7 @@ export function runReadOnlyMirrorAndBackup(db: DatabaseSync): {
   let prunedBackups = 0;
 
   if (dbPath !== ':memory:' && fs.existsSync(dbPath)) {
+    runDatabaseIntegrityCheck(db);
     const backupDir = path.join(process.cwd(), 'data', 'backups');
     fs.mkdirSync(backupDir, { recursive: true, mode: 0o700 });
     const tmpSnap = path.join(backupDir, `.snap-${stamp}-${process.pid}.sqlite`);

@@ -605,6 +605,81 @@ export function readCompRefreshStatus(db: DatabaseSync): CompRefreshStatusV2 {
   }
 }
 
+export interface CompRunnerStateV2 {
+  hours: number;
+  time: string;
+  tz: string;
+  lastCompletedAt: string | null;
+  manualRequestedAt: string | null;
+  state: CompRefreshStatusV2['state'] | null;
+  freshness: Record<string, string>;
+}
+
+/**
+ * Single-process-safe state snapshot for the Mac Mini Playwright runner.
+ * Served over local HTTP (`GET /api/pricing?mode=comp_runner_state`) so external scripts
+ * never invoke `sqlite3` directly against the live WAL database.
+ */
+export function readCompRunnerState(db: DatabaseSync): CompRunnerStateV2 {
+  const status = readCompRefreshStatus(db);
+  const out: CompRunnerStateV2 = {
+    hours: 24,
+    time: '01:00',
+    tz: 'Asia/Tokyo',
+    lastCompletedAt: status.lastCompletedAt ?? null,
+    manualRequestedAt: status.manualRequestedAt ?? null,
+    state: status.state ?? null,
+    freshness: {},
+  };
+
+  try {
+    const settingRows = db
+      .prepare(
+        `SELECT key, value_json FROM settings
+         WHERE key IN ('pricing_collect_hours', 'pricing_collect_time', 'pricing_collect_tz')`
+      )
+      .all() as Array<{ key: string; value_json: string }>;
+    for (const r of settingRows) {
+      try {
+        const val = JSON.parse(r.value_json);
+        if (r.key === 'pricing_collect_hours' && Number.isFinite(Number(val))) out.hours = Number(val);
+        if (r.key === 'pricing_collect_time' && typeof val === 'string' && val.trim()) out.time = val.trim();
+        if (r.key === 'pricing_collect_tz' && typeof val === 'string' && val.trim()) out.tz = val.trim();
+      } catch {
+        // ignore malformed setting
+      }
+    }
+  } catch {
+    // fallback defaults
+  }
+
+  try {
+    const rows = db
+      .prepare(
+        `SELECT p.code AS code, c.slot AS slot, MAX(t.ts) AS ts
+         FROM competitors c
+         JOIN properties p ON p.id = c.property_id
+         LEFT JOIN (
+           SELECT property_id, slot, MAX(checked_at) AS ts FROM comp_quotes GROUP BY property_id, slot
+           UNION ALL
+           SELECT property_id, slot, MAX(checked_at) AS ts FROM comp_availability GROUP BY property_id, slot
+         ) t ON t.property_id = c.property_id AND t.slot = c.slot
+         WHERE c.active = 1
+         GROUP BY c.property_id, c.slot`
+      )
+      .all() as Array<{ code: string; slot: number; ts: string | null }>;
+    for (const r of rows) {
+      if (r.ts) {
+        out.freshness[`${r.code}#${r.slot}`] = r.ts;
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  return out;
+}
+
 export function updateCompRefreshStatus(
   db: DatabaseSync,
   user: UserSessionInfo,

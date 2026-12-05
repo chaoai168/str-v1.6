@@ -78,40 +78,47 @@ export function HomeView({
                 const isCancel = item.eventType === 'cancelled_reservation';
                 const isClean = item.eventType === 'cleaning_updated';
                 const isComp = item.eventType === 'comp_refresh_summary';
+                const isDbAlert = item.eventType === 'db_integrity_alert';
 
-                const dotColor = isNew
-                  ? 'bg-[var(--ok)]'
-                  : isCancel
-                    ? 'bg-[var(--danger)]'
-                    : isComp
-                      ? p.compRefreshOk
-                        ? 'bg-[var(--ok)]'
-                        : 'bg-[#f59e0b]'
-                      : 'bg-[#38bdf8]';
+                const dotColor = isDbAlert
+                  ? 'bg-[var(--danger)]'
+                  : isNew
+                    ? 'bg-[var(--ok)]'
+                    : isCancel
+                      ? 'bg-[var(--danger)]'
+                      : isComp
+                        ? p.compRefreshOk
+                          ? 'bg-[var(--ok)]'
+                          : 'bg-[#f59e0b]'
+                        : 'bg-[#38bdf8]';
 
-                const typeLabel = isNew
-                  ? lang === 'ja'
-                    ? '新規予約'
-                    : 'New'
-                  : isCancel
+                const typeLabel = isDbAlert
+                  ? 'DB Alert'
+                  : isNew
                     ? lang === 'ja'
-                      ? 'キャンセル'
-                      : 'Cancelled'
-                    : isComp
-                      ? 'Comps'
-                      : lang === 'ja'
-                        ? '清掃更新'
-                        : 'Cleaning';
+                      ? '新規予約'
+                      : 'New'
+                    : isCancel
+                      ? lang === 'ja'
+                        ? 'キャンセル'
+                        : 'Cancelled'
+                      : isComp
+                        ? 'Comps'
+                        : lang === 'ja'
+                          ? '清掃更新'
+                          : 'Cleaning';
 
-                const typePillCls = isNew
-                  ? 'bg-[var(--ok)]/15 text-[var(--ok)]'
-                  : isCancel
-                    ? 'bg-[var(--danger)]/15 text-[var(--danger)]'
-                    : isComp
-                      ? p.compRefreshOk
-                        ? 'bg-[var(--ok)]/15 text-[var(--ok)]'
-                        : 'bg-[#f59e0b]/15 text-[#f59e0b]'
-                      : 'bg-[#38bdf8]/15 text-[#38bdf8]';
+                const typePillCls = isDbAlert
+                  ? 'bg-[var(--danger)]/15 text-[var(--danger)]'
+                  : isNew
+                    ? 'bg-[var(--ok)]/15 text-[var(--ok)]'
+                    : isCancel
+                      ? 'bg-[var(--danger)]/15 text-[var(--danger)]'
+                      : isComp
+                        ? p.compRefreshOk
+                          ? 'bg-[var(--ok)]/15 text-[var(--ok)]'
+                          : 'bg-[#f59e0b]/15 text-[#f59e0b]'
+                        : 'bg-[#38bdf8]/15 text-[#38bdf8]';
 
                 const otaCls =
                   p.ota === 'ABB'
@@ -125,11 +132,13 @@ export function HomeView({
                 const stayRange =
                   p.checkin && p.checkout ? `${fmtYmdShort(p.checkin)} - ${fmtYmdShort(p.checkout)}` : '';
 
-                const summaryTitle = isClean
-                  ? `${p.cleaningMonthLabel || 'Cleaning'} · ${p.cleaningSummary || ''}`
-                  : isComp
-                    ? `Comp Refresh · ${p.compRefreshSummary || ''}`
-                    : `${p.ota || ''} ${p.otaNo || ''} · ${p.propertyName || ''} · ${stayRange ? `${stayRange} · ` : ''}${p.guestName || ''} · ${p.nights ?? 1}n · ${p.guests ?? 1}g`;
+                const summaryTitle = isDbAlert
+                  ? p.integritySummary || 'Database integrity anomaly detected'
+                  : isClean
+                    ? `${p.cleaningMonthLabel || 'Cleaning'} · ${p.cleaningSummary || ''}`
+                    : isComp
+                      ? `Comp Refresh · ${p.compRefreshSummary || ''}`
+                      : `${p.ota || ''} ${p.otaNo || ''} · ${p.propertyName || ''} · ${stayRange ? `${stayRange} · ` : ''}${p.guestName || ''} · ${p.nights ?? 1}n · ${p.guests ?? 1}g`;
 
                 return (
                   <div
@@ -142,7 +151,14 @@ export function HomeView({
                         {typeLabel}
                       </span>
 
-                      {isClean ? (
+                      {isDbAlert ? (
+                        <div className="flex items-center gap-2 min-w-0 truncate">
+                          <span className="font-bold text-[var(--danger)] shrink-0">Database Integrity</span>
+                          <span className="text-[var(--text-secondary)] truncate">
+                            {p.integritySummary || 'Anomaly detected — check Settings > Health'}
+                          </span>
+                        </div>
+                      ) : isClean ? (
                         <div className="flex items-center gap-2 min-w-0 truncate">
                           <span className="font-bold shrink-0">{p.cleaningMonthLabel || 'Cleaning Schedule'}</span>
                           {p.cleaningSummary && (

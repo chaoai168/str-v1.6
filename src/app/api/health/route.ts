@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { apiErrorResponse } from '@/lib/api-helpers';
 import { getDb } from '@/lib/db';
-import { requireRequestUser } from '@/lib/services/auth';
+import { assertOwner, requireRequestUser } from '@/lib/services/auth';
 import { runProactiveAutoHeal } from '@/lib/services/autoheal';
 import { isBeds24Configured, runIncrementalSync } from '@/lib/services/beds24';
 import { getSystemHealthOverview, refreshAllPipelineHealth } from '@/lib/services/health';
@@ -26,6 +26,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   try {
     const user = await requireRequestUser();
+    assertOwner(user);
     const db = getDb();
     const body = (await request.json().catch(() => ({}))) as {
       action?: 'auto_heal' | 'raise_floor';

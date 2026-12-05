@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { maybeRunDailyIntegrityCheck } from './integrity';
 import { getSystemDiskStatus } from './mirror';
 import { getSchedulerStatus } from './scheduler';
 import { readSettings } from './settings';
@@ -354,9 +355,17 @@ export function refreshAllPipelineHealth(db: DatabaseSync): SystemHealthOverview
     issues: revIssues,
   });
 
-  // 7. Mirror Sheet & SSD Storage Budget
+  // 7. Mirror Sheet, DB Integrity & SSD Storage Budget
   const disk = getSystemDiskStatus(db, settings.disk_alert_gb);
+  const integrity = maybeRunDailyIntegrityCheck(db);
   const storageIssues: PipelineIssueItem[] = [];
+  if (!integrity.ok) {
+    storageIssues.push({
+      severity: 'error',
+      message: `Database integrity check failed: ${integrity.detail}`,
+      actionTab: 'settings',
+    });
+  }
   if (disk.overLimit) {
     storageIssues.push({
       severity: 'error',
