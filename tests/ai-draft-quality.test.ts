@@ -141,6 +141,51 @@ describe('AI Draft Owner Playbook, Context Grounding & Migration v17', () => {
         tokKb.some((e) => /comfortably fits 2 cars/i.test(e.answer_en) && /snow shovel/i.test(e.answer_en)),
         'Tokinoma KB should include verified winter parking and snow shovel facts'
       );
+
+      // Verify Migration v19 corrects all 5 Otaru units' actual clean_cost & retroactive reservation margins
+      const oldAssumed: Array<[string, number]> = [
+        ['SHIRAKABA', 30251],
+        ['PIER6-101', 18370],
+        ['PIER6-103', 14196],
+        ['PIER6-202', 20365],
+        ['PIER6-203', 17880],
+      ];
+      for (const [code, assumed] of oldAssumed) {
+        const p = db.prepare('SELECT id FROM properties WHERE code = ?').get(code) as { id: number } | undefined;
+        if (!p) continue;
+        db.prepare(
+          `INSERT INTO property_economics (property_id, clean_cost, updated_at)
+           VALUES (?, ?, datetime('now'))
+           ON CONFLICT(property_id) DO UPDATE SET clean_cost = excluded.clean_cost`
+        ).run(p.id, assumed);
+      }
+      db.prepare(
+        `INSERT INTO reservations (beds24_ref, reservation_no, property_id, status, ota, checkin, checkout, nights, guest_first, guest_lang, payout, act_clean, mgmt_fee, margin)
+         VALUES ('TEST-SHIRA-M19', 'TEST-SHIRA-M19', ?, 'confirmed', 'ABB', '2026-12-20', '2026-12-22', 2, 'Guest', 'en', 100000, 30251, 0, 69749)`
+      ).run(shira.id);
+
+      db.prepare('DELETE FROM _migrations WHERE version = 19').run();
+      runMigrations(db);
+      const otaruClean = db
+        .prepare(
+          `SELECT p.code, e.clean_cost
+           FROM property_economics e
+           JOIN properties p ON p.id = e.property_id
+           WHERE p.code IN ('SHIRAKABA', 'PIER6-101', 'PIER6-103', 'PIER6-202', 'PIER6-203')`
+        )
+        .all() as Array<{ code: string; clean_cost: number }>;
+      const byCode = Object.fromEntries(otaruClean.map((r) => [r.code, r.clean_cost]));
+      assert.equal(byCode['SHIRAKABA'], 22000);
+      assert.equal(byCode['PIER6-101'], 12000);
+      assert.equal(byCode['PIER6-103'], 6600);
+      assert.equal(byCode['PIER6-202'], 13000);
+      assert.equal(byCode['PIER6-203'], 10500);
+
+      const updatedRes = db
+        .prepare(`SELECT act_clean, margin FROM reservations WHERE beds24_ref = 'TEST-SHIRA-M19'`)
+        .get() as { act_clean: number; margin: number };
+      assert.equal(updatedRes.act_clean, 22000);
+      assert.equal(updatedRes.margin, 78000);
     } finally {
       closeDbForTests();
       delete process.env.STR_DB_PATH;

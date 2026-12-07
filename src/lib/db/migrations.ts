@@ -935,6 +935,68 @@ export const MIGRATIONS: Migration[] = [
         );
     `,
   },
+  {
+    version: 19,
+    name: 'fix_otaru_actual_clean_costs',
+    sql: `
+      -- Correct the 5 Otaru units' property_economics.clean_cost from assumed (guest_fee * 0.845)
+      -- to verified actual cleaner invoice costs matching M_Var act_clean:
+      -- SHIRAKABA 22000, PIER6-101 12000, PIER6-103 6600, PIER6-202 13000, PIER6-203 10500.
+      UPDATE property_economics
+      SET clean_cost = 22000,
+          clean_cost_note = 'Verified actual cleaner cost',
+          updated_by = 'migration-v19',
+          updated_at = datetime('now')
+      WHERE property_id = (SELECT id FROM properties WHERE code = 'SHIRAKABA');
+
+      UPDATE property_economics
+      SET clean_cost = 12000,
+          clean_cost_note = 'Verified actual cleaner cost',
+          updated_by = 'migration-v19',
+          updated_at = datetime('now')
+      WHERE property_id = (SELECT id FROM properties WHERE code = 'PIER6-101');
+
+      UPDATE property_economics
+      SET clean_cost = 6600,
+          clean_cost_note = 'Verified actual cleaner cost',
+          updated_by = 'migration-v19',
+          updated_at = datetime('now')
+      WHERE property_id = (SELECT id FROM properties WHERE code = 'PIER6-103');
+
+      UPDATE property_economics
+      SET clean_cost = 13000,
+          clean_cost_note = 'Verified actual cleaner cost',
+          updated_by = 'migration-v19',
+          updated_at = datetime('now')
+      WHERE property_id = (SELECT id FROM properties WHERE code = 'PIER6-202');
+
+      UPDATE property_economics
+      SET clean_cost = 10500,
+          clean_cost_note = 'Verified actual cleaner cost',
+          updated_by = 'migration-v19',
+          updated_at = datetime('now')
+      WHERE property_id = (SELECT id FROM properties WHERE code = 'PIER6-203');
+
+      -- Retroactively fix synced reservations on those 5 Otaru units that still carry the old assumed clean cost
+      UPDATE reservations
+      SET act_clean = (SELECT e.clean_cost FROM property_economics e WHERE e.property_id = reservations.property_id),
+          margin = CASE
+            WHEN payout IS NOT NULL THEN ROUND(
+              payout
+              - (SELECT e.clean_cost FROM property_economics e WHERE e.property_id = reservations.property_id)
+              - COALESCE(mgmt_fee, 0)
+            )
+            ELSE margin
+          END
+      WHERE (
+        (property_id = (SELECT id FROM properties WHERE code = 'SHIRAKABA') AND (act_clean IS NULL OR act_clean = 30251))
+        OR (property_id = (SELECT id FROM properties WHERE code = 'PIER6-101') AND (act_clean IS NULL OR act_clean = 18370))
+        OR (property_id = (SELECT id FROM properties WHERE code = 'PIER6-103') AND (act_clean IS NULL OR act_clean = 14196))
+        OR (property_id = (SELECT id FROM properties WHERE code = 'PIER6-202') AND (act_clean IS NULL OR act_clean = 20365))
+        OR (property_id = (SELECT id FROM properties WHERE code = 'PIER6-203') AND (act_clean IS NULL OR act_clean = 17880))
+      );
+    `,
+  },
 ];
 
 export function runMigrations(db: DatabaseSync): void {
