@@ -49,7 +49,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   pricing_write_on: false,
   send_mode: 'SHADOW_SAFE',
   ai_provider: 'gemini-cli',
-  ai_model_fast: 'gemini-2.5-flash',
+  ai_model_fast: 'gemini-4-neon',
   ai_model_pro: 'gemini-4-neon',
   ai_effort: 'medium',
   sync_min: 10,
