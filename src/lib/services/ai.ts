@@ -293,9 +293,11 @@ export async function generateGuestReplyDraft(input: {
   usedKbIds: number[];
   provider: 'gemini-cli' | 'kb-fallback';
   model: string;
+  effort: 'low' | 'medium' | 'high';
   durationMs: number;
   warning?: string;
 }> {
+  const effort = input.effort ?? 'medium';
   const displayProp = input.propertyName;
   const frame = buildMessageFrame(input.guestFirst, input.guestLast, displayProp, input.language);
   const jaFrame = buildMessageFrame(input.guestFirst, input.guestLast, displayProp, 'ja');
@@ -338,13 +340,13 @@ export async function generateGuestReplyDraft(input: {
 
   let res = await runGeminiCli(prompt, {
     model: input.model,
-    effort: input.effort ?? 'medium',
-    timeoutMs: 45000,
+    effort,
+    timeoutMs: 90000,
   });
   // If the primary model failed (e.g. agy unauthenticated or gemini-2.5-pro quota/error),
   // retry once with gemini-2.5-flash via local Gemini CLI before ever falling back to KB-only template.
   if (!res.ok && res.model !== 'gemini-2.5-flash' && resolveGeminiBin()) {
-    const retry = await runGeminiCli(prompt, { model: 'gemini-2.5-flash', timeoutMs: 45000 });
+    const retry = await runGeminiCli(prompt, { model: 'gemini-2.5-flash', timeoutMs: 60000 });
     if (retry.ok) res = retry;
   }
   if (res.ok) {
@@ -359,6 +361,7 @@ export async function generateGuestReplyDraft(input: {
         usedKbIds: Array.isArray(parsed.usedKbIds) ? parsed.usedKbIds.filter((n) => Number.isInteger(n)) : [],
         provider: 'gemini-cli',
         model: res.model,
+        effort,
         durationMs: res.durationMs,
         ...(res.model !== input.model
           ? { warning: `Used ${res.model} (${input.model} unavailable on this server).` }
@@ -416,6 +419,7 @@ export async function generateGuestReplyDraft(input: {
       usedKbIds: matched.map((m) => m.entry.id),
       provider: 'kb-fallback',
       model: res.model,
+      effort,
       durationMs: res.durationMs,
       warning: res.error
         ? `Gemini CLI unavailable (${res.error.slice(0, 120)}); drafted directly from matched KB facts.`

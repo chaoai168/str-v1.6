@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { extractAiInstructionFromCompose } from '@/lib/ai-instruction';
 import { t } from '@/lib/i18n';
 import {
   CLEAN_VALUES,
@@ -496,13 +497,7 @@ export function MessagesView({
     const targetLang = detail?.reservation?.id === targetId ? detail.reservation.guest_lang || 'en' : 'en';
     setDraftingIds((prev) => (prev.includes(targetId) ? prev : [...prev, targetId]));
     showBrief(`Drafting with AI for ${targetGuest}…`);
-    const rawText = composeBody.trim();
-    const instruction =
-      selectedTemplate === 'AI_Instr'
-        ? rawText.replace(/^\/+/, '').trim() || undefined
-        : rawText.startsWith('/')
-          ? rawText.slice(1).trim() || undefined
-          : undefined;
+    const instruction = extractAiInstructionFromCompose(composeBody, selectedTemplate);
     try {
       const res = await fetch(`/api/reservations/${targetId}/ai-draft`, {
         method: 'POST',
@@ -512,7 +507,14 @@ export function MessagesView({
           instruction,
         }),
       });
-      const data = (await res.json()) as { draft?: string; usedKbIds?: number[]; warning?: string; error?: string };
+      const data = (await res.json()) as {
+        draft?: string;
+        usedKbIds?: number[];
+        model?: string;
+        effort?: string;
+        warning?: string;
+        error?: string;
+      };
       if (!res.ok || !data.draft) {
         showBrief(data.error || `AI draft failed (${targetGuest})`, true);
         return;
@@ -539,7 +541,8 @@ export function MessagesView({
               }
             : prev
         );
-        showBrief(data.warning || `AI draft ready (${data.usedKbIds?.length || 0} KB facts)`);
+        const modelLabel = data.model ? `${data.model}${data.effort ? ` · ${data.effort}` : ''}` : 'AI';
+        showBrief(data.warning || `Drafted via ${modelLabel} (${data.usedKbIds?.length || 0} KB)`);
       } else {
         showBrief(`AI draft ready for ${targetGuest} — saved to their thread`);
       }
@@ -568,10 +571,25 @@ export function MessagesView({
         showBrief('Save failed', true);
         return;
       }
+      const trimmedBody = composeBody.trim();
       if (selectedTemplate === 'AI_Instr') {
-        setDetail((prev) => (prev ? { ...prev, lastAiInstruction: composeBody.trim() } : prev));
+        const cached = detailCacheRef.current.get(selectedId);
+        if (cached) {
+          detailCacheRef.current.set(selectedId, { ...cached, lastAiInstruction: trimmedBody });
+        }
+        setDetail((prev) => (prev ? { ...prev, lastAiInstruction: trimmedBody } : prev));
         showBrief('AI instruction saved');
       } else {
+        const cached = detailCacheRef.current.get(selectedId);
+        if (cached) {
+          detailCacheRef.current.set(selectedId, {
+            ...cached,
+            activeDraft: { body: composeBody, template_key: selectedTemplate || null },
+          });
+        }
+        setDetail((prev) =>
+          prev ? { ...prev, activeDraft: { body: composeBody, template_key: selectedTemplate || null } } : prev
+        );
         showBrief('Draft saved');
       }
     } finally {

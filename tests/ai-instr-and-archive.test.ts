@@ -5,7 +5,9 @@ import path from 'node:path';
 import test from 'node:test';
 import { closeDbForTests, getDb } from '../src/lib/db';
 import { seedDatabase } from '../src/lib/db/seed';
+import { extractAiInstructionFromCompose } from '../src/lib/ai-instruction';
 import { authenticateEmailPassword } from '../src/lib/services/auth';
+import { DEFAULT_SETTINGS } from '../src/lib/services/settings';
 import {
   getReservationDetail,
   saveReservationDraft,
@@ -55,6 +57,32 @@ test('AI_Instr survives saving AI_Draft without being overwritten', () => {
     closeDbForTests();
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('extractAiInstructionFromCompose captures plain instructions in default Message mode without misreading framed drafts', () => {
+  assert.equal(DEFAULT_SETTINGS.ai_model_fast, 'gemini-4-neon');
+  assert.equal(DEFAULT_SETTINGS.ai_effort, 'medium');
+
+  assert.equal(
+    extractAiInstructionFromCompose('Yes we have a washer-dryer combo unit in the bathroom.', ''),
+    'Yes we have a washer-dryer combo unit in the bathroom.'
+  );
+  assert.equal(
+    extractAiInstructionFromCompose('/tell guest dryer is in laundry room', 'AI_Draft'),
+    'tell guest dryer is in laundry room'
+  );
+  assert.equal(
+    extractAiInstructionFromCompose('Confirm dryer available', 'AI_Instr'),
+    'Confirm dryer available'
+  );
+  assert.equal(
+    extractAiInstructionFromCompose('Dear Guest,\n\nThank you.\n\nWarm regards,\nThe Shirakaba Team', ''),
+    undefined
+  );
+  assert.equal(
+    extractAiInstructionFromCompose('Dear Guest,\n\nExisting AI draft', 'AI_Draft'),
+    undefined
+  );
 });
 
 test('Auto-archive requires all 3 conditions: after checkout time, clean Done/Skip, and all stages Y_Sent/Skip', () => {

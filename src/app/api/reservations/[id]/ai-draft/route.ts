@@ -87,8 +87,15 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
 
       completeJob(db, job.id, {
         status: 'completed',
-        summary: `Drafted via ${result.model} (${result.provider}) using ${result.usedKbIds.length} KB facts.`,
-        detail: { provider: result.provider, model: result.model, usedKbIds: result.usedKbIds, warning: result.warning },
+        summary: `Drafted via ${result.model} (${result.effort}, ${result.provider}) using ${result.usedKbIds.length} KB facts.`,
+        detail: {
+          provider: result.provider,
+          model: result.model,
+          effort: result.effort,
+          usedKbIds: result.usedKbIds,
+          hasInstruction: Boolean(trimmedInstruction),
+          warning: result.warning,
+        },
       });
 
       return NextResponse.json(result);
