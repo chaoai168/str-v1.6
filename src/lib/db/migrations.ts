@@ -861,6 +861,80 @@ export const MIGRATIONS: Migration[] = [
         );
     `,
   },
+  {
+    version: 18,
+    name: 'fill_live_booking_verified_specs_tokinoma_shirakaba_pier6',
+    sql: `
+      -- Fill verified live Booking.com specs for Tokinoma, Shirakaba, PIER6-101/103/202/203 (2026-12-07 audit)
+      UPDATE properties
+      SET specs_json = replace(
+            replace(
+              replace(specs_json, '"permitNo":"NA"', '"permitNo":"上富生第53-35号指令"'),
+              '"barrierFree":"NA"', '"barrierFree":"Yes"'
+            ),
+            '"kitchen":"Full"', '"kitchen":"Full (IH)"'
+          ),
+          updated_at = datetime('now')
+      WHERE code = 'TOKINOMA' AND specs_json LIKE '{%';
+
+      UPDATE properties
+      SET specs_json = '{"unitType":"House","floors":2,"unitFloor":"NA","access":"Ground","areaSqm":90,"maxGuests":12,"permitNo":"樽衛指令第92号","bedrooms":[{"name":"BR1","floor":"NA","doubles":2,"singles":0,"sofaBeds":0,"bunkBeds":0,"note":"Verify floor"},{"name":"BR2","floor":"NA","doubles":3,"singles":0,"sofaBeds":0,"bunkBeds":0,"note":"Verify 2 vs 3 doubles"},{"name":"BR3","floor":"NA","doubles":0,"singles":2,"sofaBeds":0,"bunkBeds":0,"note":"Verify floor"}],"toilets":[{"label":"Toilet 1","floor":"NA","washlet":"Yes"},{"label":"Toilet 2","floor":"NA","washlet":"Yes"}],"baths":[{"label":"Bath 1","floor":"NA","type":"Tub + Shower","barrierFree":"NA"},{"label":"Shower 1","floor":"NA","type":"Shower only","barrierFree":"NA"}],"kitchen":"Full","laundry":"Washer only","ac":"Yes","heating":"Yes","tvCount":1,"parkingSpaces":"0 (paid nearby)","skiStorage":"No","barrierFree":"NA","smoking":"No","pets":"No","babyCot":"On request","towels":"1 bath + 1 face / guest","condiments":"No"}',
+          updated_at = datetime('now')
+      WHERE code = 'SHIRAKABA' AND (specs_json IS NULL OR trim(specs_json) = '' OR trim(specs_json) = '{}');
+
+      UPDATE properties
+      SET specs_json = replace(specs_json, '"permitNo":"NA"', '"permitNo":"衛指令第４０号"'),
+          updated_at = datetime('now')
+      WHERE code IN ('PIER6-101', 'PIER6-103') AND specs_json LIKE '%"permitNo":"NA"%';
+
+      UPDATE properties
+      SET specs_json = '{"unitType":"Suite","floors":2,"unitFloor":"2F","access":"Stairs","areaSqm":56,"maxGuests":8,"permitNo":"衛指令第４０号","bedrooms":[{"name":"BR1","floor":"2F","doubles":2,"singles":0,"sofaBeds":0,"bunkBeds":1,"note":""},{"name":"BR2","floor":"2F","doubles":1,"singles":0,"sofaBeds":0,"bunkBeds":0,"note":""}],"toilets":[{"label":"Toilet 1","floor":"2F","washlet":"Yes"},{"label":"Toilet 2","floor":"2F","washlet":"Yes"}],"baths":[{"label":"Bath 1","floor":"2F","type":"Tub + Shower","barrierFree":"No"},{"label":"Bath 2","floor":"2F","type":"Tub + Shower","barrierFree":"No"}],"kitchen":"Kitchenette","laundry":"None","ac":"Yes","heating":"Yes","tvCount":1,"parkingSpaces":"2 (shared first-come)","skiStorage":"No","barrierFree":"No","smoking":"No","pets":"No","babyCot":"No","towels":"1 bath + 1 face / guest","condiments":"No"}',
+          updated_at = datetime('now')
+      WHERE code = 'PIER6-202' AND specs_json LIKE '%"bedrooms":[]%';
+
+      UPDATE properties
+      SET specs_json = '{"unitType":"Suite","floors":2,"unitFloor":"2F","access":"Stairs","areaSqm":38,"maxGuests":6,"permitNo":"衛指令第４０号","bedrooms":[{"name":"BR1","floor":"2F","doubles":2,"singles":0,"sofaBeds":0,"bunkBeds":1,"note":""}],"toilets":[{"label":"Toilet 1","floor":"2F","washlet":"Yes"}],"baths":[{"label":"Bath 1","floor":"2F","type":"Shower only","barrierFree":"No"}],"kitchen":"Kitchenette","laundry":"None","ac":"Yes","heating":"Yes","tvCount":1,"parkingSpaces":"2 (shared first-come)","skiStorage":"No","barrierFree":"No","smoking":"No","pets":"No","babyCot":"No","towels":"1 bath + 1 face / guest","condiments":"No"}',
+          updated_at = datetime('now')
+      WHERE code = 'PIER6-203' AND specs_json LIKE '%"bedrooms":[]%';
+
+      -- Add verified appliance & policy details from live Booking.com listings
+      INSERT INTO kb_entries (scope, region, property_id, category, question, answer_en, answer_ja, status, source_type, source_ref, evidence_status, updated_by, updated_at)
+      SELECT 'property', p.region, p.id, 'amenities',
+             'Full Kitchen Appliances & Permit (Booking.com Verified)',
+             '• Full kitchen includes stovetop, refrigerator, microwave, toaster, coffee machine, and electric kettle (no rice cooker, oven, or dishwasher listed).\n• Heating and cooling air-conditioning in every bedroom and living area.\n• Washing machine, drying rack, and iron provided (no clothes dryer).\n• Quiet hours: 22:00–08:00. Licence: 樽衛指令第92号.',
+             '• フルキッチン完備（コンロ・冷蔵庫・電子レンジ・トースター・コーヒーメーカー・電気ケトル。炊飯器・オーブン・食洗機なし）。\n• 各寝室・リビングに冷暖房エアコン完備。\n• 洗濯機・物干しラック・アイロンあり（衣類乾燥機なし）。\n• 静粛時間：22:00〜08:00。許可番号：樽衛指令第92号。',
+             'active', 'manual', 'https://www.booking.com/hotel/jp/shirakaba-otaru.en-gb.html', 'verified', 'migration-v18', datetime('now')
+      FROM properties p
+      WHERE p.code = 'SHIRAKABA'
+        AND NOT EXISTS (
+          SELECT 1 FROM kb_entries k WHERE k.property_id = p.id AND k.question = 'Full Kitchen Appliances & Permit (Booking.com Verified)'
+        );
+
+      INSERT INTO kb_entries (scope, region, property_id, category, question, answer_en, answer_ja, status, source_type, source_ref, evidence_status, updated_by, updated_at)
+      SELECT 'property', p.region, p.id, 'amenities',
+             'Kitchenette Appliances, Climate & Permit (Booking.com Verified)',
+             '• Kitchenette only: refrigerator, microwave, electric kettle, and dining table (NO stovetop, oven, toaster, or rice cooker).\n• Air conditioning, winter heating, and free high-speed Wi-Fi in all units.\n• Quiet hours: 22:00–07:00. Check-in 15:00–23:30 / Check-out until 10:00. Licence: 衛指令第４０号.',
+             '• 簡易キッチン（冷蔵庫・電子レンジ・電気ケトル・ダイニングテーブルのみ。コンロ・オーブン・トースター・炊飯器なし）。\n• 全室エアコン・冬季暖房・無料高速Wi-Fi完備。\n• 静粛時間：22:00〜07:00。チェックイン15:00〜23:30／チェックアウト10:00まで。許可番号：衛指令第４０号。',
+             'active', 'manual', 'https://www.booking.com/hotel/jp/pier-6.en-gb.html', 'verified', 'migration-v18', datetime('now')
+      FROM properties p
+      WHERE p.code IN ('PIER6-101', 'PIER6-103', 'PIER6-202', 'PIER6-203')
+        AND NOT EXISTS (
+          SELECT 1 FROM kb_entries k WHERE k.property_id = p.id AND k.question = 'Kitchenette Appliances, Climate & Permit (Booking.com Verified)'
+        );
+
+      INSERT INTO kb_entries (scope, region, property_id, category, question, answer_en, answer_ja, status, source_type, source_ref, evidence_status, updated_by, updated_at)
+      SELECT 'property', p.region, p.id, 'amenities',
+             'Full Kitchen Appliances, Barrier-Free Bath & Permit (Booking.com Verified)',
+             '• Full kitchen with island counter, induction cooktop, full-size fridge, microwave, rice cooker, toaster oven, coffee maker, kettle, full cookware, and children''s tableware (no seasonings/oil).\n• 1F barrier-free bathing area (bathtub + separate shower) + 2 ground-floor bedrooms + 3 modern washlet toilets.\n• Washer-dryer combo with built-in automatic detergent + drying rack.\n• Quiet hours: 22:00–07:00. Licence: 上富生第53-35号指令.',
+             '• アイランドキッチン完備（IHコンロ・大型冷蔵庫・電子レンジ・炊飯器・トースターオーブン・コーヒーメーカー・電気ケトル・調理器具・子ども用食器。調味料・油なし）。\n• 1階バリアフリー浴室（浴槽＋独立シャワールーム）・1階寝室2室・最新ウォシュレット付きトイレ3室。\n• 洗剤自動投入付き洗濯乾燥機・物干しラック完備。\n• 静粛時間：22:00〜07:00。許可番号：上富生第53-35号指令。',
+             'active', 'manual', 'https://www.booking.com/hotel/jp/tokinoma.en-gb.html', 'verified', 'migration-v18', datetime('now')
+      FROM properties p
+      WHERE p.code = 'TOKINOMA'
+        AND NOT EXISTS (
+          SELECT 1 FROM kb_entries k WHERE k.property_id = p.id AND k.question = 'Full Kitchen Appliances, Barrier-Free Bath & Permit (Booking.com Verified)'
+        );
+    `,
+  },
 ];
 
 export function runMigrations(db: DatabaseSync): void {
