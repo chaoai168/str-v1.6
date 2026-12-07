@@ -155,11 +155,37 @@ export function MessagesView({
   const selectedIdRef = useRef<number | null>(null);
   const composeByResRef = useRef<Map<number, { body: string; template: string }>>(new Map());
   const prevSelectedIdRef = useRef<number | null>(null);
-  const [savingDraft, setSavingDraft] = useState(false);
-  const [sending, setSending] = useState(false);
+  const [savingIds, setSavingIds] = useState<number[]>([]);
+  const savingDraft = selectedId !== null && savingIds.includes(selectedId);
+  const [sendingIds, setSendingIds] = useState<number[]>([]);
+  const sending = selectedId !== null && sendingIds.includes(selectedId);
   const [confirmSendOpen, setConfirmSendOpen] = useState(false);
-  const sendIntentKeyRef = useRef<string | null>(null);
+  const sendIntentKeysRef = useRef<Map<number, string>>(new Map());
   const [propertyFaqs, setPropertyFaqs] = useState<Array<{ faq_key: string; title: string; needs_review: number }>>([]);
+
+  const persistComposeMap = useCallback(() => {
+    try {
+      const obj: Record<string, { body: string; template: string }> = {};
+      for (const [resId, entry] of composeByResRef.current.entries()) {
+        if (entry.body || entry.template) obj[String(resId)] = entry;
+      }
+      sessionStorage.setItem(`str_compose_wip_${user.id}`, JSON.stringify(obj));
+    } catch {
+      // ignore storage quota / private mode
+    }
+  }, [user.id]);
+
+  const setComposeForReservation = useCallback(
+    (resId: number, entry: { body: string; template: string } | null) => {
+      if (!entry || (!entry.body && !entry.template)) {
+        composeByResRef.current.delete(resId);
+      } else {
+        composeByResRef.current.set(resId, entry);
+      }
+      persistComposeMap();
+    },
+    [persistComposeMap]
+  );
 
   // Inline editable right-panel fields (preloaded from DB)
   const [editFirst, setEditFirst] = useState('');
@@ -194,6 +220,16 @@ export function MessagesView({
 
   useEffect(() => {
     try {
+      const rawWip = sessionStorage.getItem(`str_compose_wip_${user.id}`);
+      if (rawWip) {
+        const parsed = JSON.parse(rawWip) as Record<string, { body?: string; template?: string }>;
+        for (const [k, v] of Object.entries(parsed)) {
+          const id = Number(k);
+          if (Number.isFinite(id) && v && (v.body || v.template)) {
+            composeByResRef.current.set(id, { body: v.body || '', template: v.template || '' });
+          }
+        }
+      }
       const savedSel = sessionStorage.getItem(`str_selected_${user.id}`);
       if (savedSel) setSelectedId(Number(savedSel));
     } catch {
@@ -253,11 +289,10 @@ export function MessagesView({
     selectedIdRef.current = selectedId;
     const prevId = prevSelectedIdRef.current;
     if (prevId !== null && prevId !== selectedId) {
-      composeByResRef.current.set(prevId, { body: composeBody, template: selectedTemplate });
+      setComposeForReservation(prevId, { body: composeBody, template: selectedTemplate });
     }
     if (selectedId !== prevId) {
       prevSelectedIdRef.current = selectedId;
-      sendIntentKeyRef.current = null;
       setConfirmSendOpen(false);
       if (selectedId !== null) {
         const saved = composeByResRef.current.get(selectedId);
@@ -287,6 +322,12 @@ export function MessagesView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedId, loadDetail, user.id]);
 
+  // Keep active reservation's unsaved compose text synced to sessionStorage so tab switches never drop WIP
+  useEffect(() => {
+    if (selectedId === null || selectedId !== prevSelectedIdRef.current) return;
+    setComposeForReservation(selectedId, { body: composeBody, template: selectedTemplate });
+  }, [selectedId, composeBody, selectedTemplate, setComposeForReservation]);
+
   // Silent preload for top 8 conversations
   useEffect(() => {
     for (const item of items.slice(0, 8)) {
@@ -311,12 +352,16 @@ export function MessagesView({
     const propId = detail?.reservation?.property_id;
     if (!propId) return;
     const guestLang = detail?.reservation?.guest_lang || 'en';
+    let cancelled = false;
     fetch(`/api/faqs?propertyId=${propId}&language=${encodeURIComponent(guestLang)}&includeGlobal=1`)
       .then((r) => (r.ok ? r.json() : null))
       .then((data: { faqs?: Array<{ faq_key: string; title: string; needs_review: number }> } | null) => {
-        if (data?.faqs) setPropertyFaqs(data.faqs);
+        if (!cancelled && data?.faqs) setPropertyFaqs(data.faqs);
       })
       .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, [detail?.reservation?.property_id, detail?.reservation?.guest_lang, sseTick]);
 
   async function handleSelectFaq(faqKey: string) {
@@ -336,7 +381,7 @@ export function MessagesView({
         title: string;
         needsReview: boolean;
       };
-      composeByResRef.current.set(targetId, { body: data.rendered, template: '' });
+      setComposeForReservation(targetId, { body: data.rendered, template: '' });
       if (selectedIdRef.current !== targetId) return;
       setComposeBody(data.rendered);
       if (data.unresolved.length) {
@@ -444,7 +489,7 @@ export function MessagesView({
       return;
     }
     const data = (await res.json()) as { rendered: string };
-    composeByResRef.current.set(targetId, { body: data.rendered, template: templateKey });
+    setComposeForReservation(targetId, { body: data.rendered, template: templateKey });
     if (selectedIdRef.current !== targetId) return;
     setSelectedTemplate(templateKey);
     setComposeBody(data.rendered);
@@ -453,32 +498,39 @@ export function MessagesView({
 
   async function patchReservation(patch: Record<string, unknown>, okMsg: string, reloadTemplateLang?: MessageLang) {
     if (!selectedId) return;
+    const targetId = selectedId;
+    const templateAtStart = selectedTemplate;
     try {
-      const res = await fetch(`/api/reservations/${selectedId}`, {
+      const res = await fetch(`/api/reservations/${targetId}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(patch),
       });
       if (!res.ok) {
-        showBrief('Update failed', true);
+        if (selectedIdRef.current === targetId) showBrief('Update failed', true);
         return;
       }
       const fresh = (await res.json()) as ReservationDetailPayload & { reRenderedDrafts?: number };
-      detailCacheRef.current.set(selectedId, fresh);
-      setDetail(fresh);
-      syncEditFieldsFromDetail(fresh);
+      detailCacheRef.current.set(targetId, fresh);
+      const stillSelected = selectedIdRef.current === targetId;
+      if (stillSelected) {
+        setDetail(fresh);
+        syncEditFieldsFromDetail(fresh);
+      }
       await loadList();
 
       if (
-        selectedTemplate &&
-        !['Saved', 'AI_Draft', 'AI_Instr'].includes(selectedTemplate) &&
+        stillSelected &&
+        selectedIdRef.current === targetId &&
+        templateAtStart &&
+        !['Saved', 'AI_Draft', 'AI_Instr'].includes(templateAtStart) &&
         (patch.guestFirst !== undefined ||
           patch.guestLast !== undefined ||
           patch.guestLang !== undefined ||
           patch.actTtl !== undefined)
       ) {
         await loadTemplateIntoCompose(
-          selectedTemplate,
+          templateAtStart,
           reloadTemplateLang || (fresh.reservation.guest_lang as MessageLang)
         );
       }
@@ -486,7 +538,7 @@ export function MessagesView({
       const suffix = fresh.reRenderedDrafts ? ` (${fresh.reRenderedDrafts} staged draft updated)` : '';
       showBrief(`${okMsg}${suffix}`);
     } catch {
-      showBrief('Update failed', true);
+      if (selectedIdRef.current === targetId) showBrief('Update failed', true);
     }
   }
 
@@ -520,7 +572,7 @@ export function MessagesView({
         return;
       }
       // Always bind the completed AI draft strictly to targetId — never overwrite another reservation's compose box
-      composeByResRef.current.set(targetId, { body: data.draft, template: 'AI_Draft' });
+      setComposeForReservation(targetId, { body: data.draft, template: 'AI_Draft' });
       const cachedTarget = detailCacheRef.current.get(targetId);
       if (cachedTarget) {
         detailCacheRef.current.set(targetId, {
@@ -554,70 +606,86 @@ export function MessagesView({
   }
 
   async function handleSaveDraft() {
-    if (!selectedId || !composeBody.trim()) return;
-    setSavingDraft(true);
+    if (!selectedId || !composeBody.trim() || savingIds.includes(selectedId)) return;
+    const targetId = selectedId;
+    const bodyToSave = composeBody;
+    const templateToSave = selectedTemplate;
+    const langToSave = (detail?.reservation.guest_lang || 'en') as MessageLang;
+    setSavingIds((prev) => (prev.includes(targetId) ? prev : [...prev, targetId]));
     try {
-      const res = await fetch(`/api/reservations/${selectedId}/draft`, {
+      const res = await fetch(`/api/reservations/${targetId}/draft`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          templateKey: selectedTemplate || null,
+          templateKey: templateToSave || null,
           origin: 'manual',
-          language: (detail?.reservation.guest_lang || 'en') as MessageLang,
-          body: composeBody,
+          language: langToSave,
+          body: bodyToSave,
         }),
       });
       if (!res.ok) {
         showBrief('Save failed', true);
         return;
       }
-      const trimmedBody = composeBody.trim();
-      if (selectedTemplate === 'AI_Instr') {
-        const cached = detailCacheRef.current.get(selectedId);
+      const trimmedBody = bodyToSave.trim();
+      const cached = detailCacheRef.current.get(targetId);
+      if (templateToSave === 'AI_Instr') {
         if (cached) {
-          detailCacheRef.current.set(selectedId, { ...cached, lastAiInstruction: trimmedBody });
+          detailCacheRef.current.set(targetId, { ...cached, lastAiInstruction: trimmedBody });
         }
-        setDetail((prev) => (prev ? { ...prev, lastAiInstruction: trimmedBody } : prev));
+        if (selectedIdRef.current === targetId) {
+          setDetail((prev) => (prev && prev.reservation.id === targetId ? { ...prev, lastAiInstruction: trimmedBody } : prev));
+        }
         showBrief('AI instruction saved');
       } else {
-        const cached = detailCacheRef.current.get(selectedId);
         if (cached) {
-          detailCacheRef.current.set(selectedId, {
+          detailCacheRef.current.set(targetId, {
             ...cached,
-            activeDraft: { body: composeBody, template_key: selectedTemplate || null },
+            activeDraft: { body: bodyToSave, template_key: templateToSave || null },
           });
         }
-        setDetail((prev) =>
-          prev ? { ...prev, activeDraft: { body: composeBody, template_key: selectedTemplate || null } } : prev
-        );
+        if (selectedIdRef.current === targetId) {
+          setDetail((prev) =>
+            prev && prev.reservation.id === targetId
+              ? { ...prev, activeDraft: { body: bodyToSave, template_key: templateToSave || null } }
+              : prev
+          );
+        }
         showBrief('Draft saved');
       }
     } finally {
-      setSavingDraft(false);
+      setSavingIds((prev) => prev.filter((id) => id !== targetId));
     }
   }
 
   async function handleConfirmSend() {
-    if (!selectedId || !composeBody.trim() || readOnly || sending) return;
+    if (!selectedId || !composeBody.trim() || readOnly || sendingIds.includes(selectedId)) return;
     if (selectedTemplate === 'AI_Instr') {
       setConfirmSendOpen(false);
       showBrief('Click AI Draft to generate a guest reply first', true);
       return;
     }
+    const targetId = selectedId;
+    const targetGuest = detail?.reservation?.id === targetId ? detail.reservation.guest_first : 'guest';
+    const bodyToSend = composeBody;
+    const templateToSend = selectedTemplate;
+    const langToSend = (detail?.reservation.guest_lang || 'en') as MessageLang;
     setConfirmSendOpen(false);
-    setSending(true);
-    const key = sendIntentKeyRef.current || `${selectedId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    sendIntentKeyRef.current = key;
+    setSendingIds((prev) => (prev.includes(targetId) ? prev : [...prev, targetId]));
+    const key =
+      sendIntentKeysRef.current.get(targetId) ||
+      `${targetId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    sendIntentKeysRef.current.set(targetId, key);
     try {
-      const res = await fetch(`/api/reservations/${selectedId}/send`, {
+      const res = await fetch(`/api/reservations/${targetId}/send`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          body: composeBody,
-          language: (detail?.reservation.guest_lang || 'en') as MessageLang,
+          body: bodyToSend,
+          language: langToSend,
           templateKey:
-            selectedTemplate && !['Saved', 'AI_Draft', 'AI_Instr'].includes(selectedTemplate) ? selectedTemplate : null,
-          origin: selectedTemplate === 'AI_Draft' ? 'ai' : selectedTemplate ? 'template' : 'manual',
+            templateToSend && !['Saved', 'AI_Draft', 'AI_Instr'].includes(templateToSend) ? templateToSend : null,
+          origin: templateToSend === 'AI_Draft' ? 'ai' : templateToSend ? 'template' : 'manual',
           idempotencyKey: key,
         }),
       });
@@ -626,36 +694,36 @@ export function MessagesView({
         error?: string;
       };
       if (!res.ok) {
-        sendIntentKeyRef.current = null;
-        showBrief(data.error || 'Send failed', true);
+        sendIntentKeysRef.current.delete(targetId);
+        showBrief(data.error || `Send failed (${targetGuest})`, true);
         return;
       }
       if (data.job?.status === 'completed') {
-        sendIntentKeyRef.current = null;
-        composeByResRef.current.delete(selectedId);
-        if (selectedIdRef.current === selectedId) setComposeBody('');
-        showBrief('Sent to guest');
-        await Promise.all([loadList(), loadDetail(selectedId, true)]);
+        sendIntentKeysRef.current.delete(targetId);
+        setComposeForReservation(targetId, null);
+        if (selectedIdRef.current === targetId) setComposeBody('');
+        showBrief(selectedIdRef.current === targetId ? 'Sent to guest' : `Sent to ${targetGuest}`);
+        await Promise.all([loadList(), loadDetail(targetId, true)]);
       } else if (data.job?.status === 'check') {
-        sendIntentKeyRef.current = null;
-        showBrief(data.job.error_message || 'Uncertain delivery — verify before retrying', true);
-        await loadDetail(selectedId, true);
+        sendIntentKeysRef.current.delete(targetId);
+        showBrief(data.job.error_message || `Uncertain delivery (${targetGuest}) — verify before retrying`, true);
+        await loadDetail(targetId, true);
       } else {
-        sendIntentKeyRef.current = null;
-        showBrief(data.job?.error_message || 'Send failed', true);
+        sendIntentKeysRef.current.delete(targetId);
+        showBrief(data.job?.error_message || `Send failed (${targetGuest})`, true);
       }
     } catch {
-      sendIntentKeyRef.current = null;
-      showBrief('Send failed — verify thread before retrying', true);
+      sendIntentKeysRef.current.delete(targetId);
+      showBrief(`Send failed (${targetGuest}) — verify thread before retrying`, true);
     } finally {
-      setSending(false);
+      setSendingIds((prev) => prev.filter((id) => id !== targetId));
     }
   }
 
   async function handleComposeAction(action: string) {
     if (!action || !selectedId) return;
     if (action === 'clear') {
-      composeByResRef.current.set(selectedId, { body: '', template: selectedTemplate });
+      setComposeForReservation(selectedId, { body: '', template: selectedTemplate });
       setComposeBody('');
       showBrief('Cleared');
       return;
