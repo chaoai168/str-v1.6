@@ -788,6 +788,79 @@ export const MIGRATIONS: Migration[] = [
       WHERE airbnb_url LIKE '%/1356962836347855612%';
     `,
   },
+  {
+    version: 17,
+    name: 'backfill_owner_verified_kb_facts',
+    sql: `
+      -- 1. Shirakaba: verified from owner's own sent replies (washer only / no clothes dryer; 1F bedroom extra dining stools)
+      UPDATE properties
+      SET specs_json = replace(specs_json, '"laundry":"NA"', '"laundry":"Washer only"'),
+          updated_at = datetime('now')
+      WHERE code = 'SHIRAKABA' AND specs_json LIKE '%"laundry":"NA"%';
+
+      INSERT INTO kb_entries (scope, region, property_id, category, question, answer_en, answer_ja, status, source_type, source_ref, evidence_status, updated_by, updated_at)
+      SELECT 'property', p.region, p.id, 'amenities',
+             'Clothes Dryer & Dining Seating (Verified)',
+             '• Washing machine is provided, but there is NO clothes dryer at Shirakaba.\n• Extra dining stools are stored in the 1F bedroom and can be placed at both ends of the dining table and between chairs (seats ~8 guests comfortably).',
+             '• 洗濯機はございますが、衣類乾燥機はございません。\n• 1階寝室に予備のスツールをご用意しており、ダイニングテーブルの両端や椅子の間に追加して約8名様までお座りいただけます。',
+             'active', 'manual', 'owner_sent_replies_2026', 'verified', 'migration-v17', datetime('now')
+      FROM properties p
+      WHERE p.code = 'SHIRAKABA'
+        AND NOT EXISTS (
+          SELECT 1 FROM kb_entries k WHERE k.property_id = p.id AND k.question = 'Clothes Dryer & Dining Seating (Verified)'
+        );
+
+      -- 2. PIER6 (101/103/202/203): verified parking details & nearby 24h coin laundries
+      INSERT INTO kb_entries (scope, region, property_id, category, question, answer_en, answer_ja, status, source_type, source_ref, evidence_status, updated_by, updated_at)
+      SELECT 'property', p.region, p.id, 'parking',
+             'Guest Parking Spaces & Nearby Public Lots (Verified)',
+             '• Two free guest parking spaces are available directly in front of the PIER6 building on a first-come, first-served basis (no reservation needed).\n• If both spaces are taken, there is a paid public parking lot within 200 metres costing approximately ¥600 / 12h or ¥700 / 24h (rates subject to operator change).',
+             '• 建物前に宿泊者様用の無料駐車スペースが2台分ございます（先着順・予約不要）。\n• 満車の場合は、建物から200m以内に有料駐車場がございます（目安：12時間 約600円／24時間 約700円、料金は変更となる場合があります）。',
+             'active', 'manual', 'owner_sent_replies_2026', 'verified', 'migration-v17', datetime('now')
+      FROM properties p
+      WHERE p.code IN ('PIER6-101', 'PIER6-103', 'PIER6-202', 'PIER6-203')
+        AND NOT EXISTS (
+          SELECT 1 FROM kb_entries k WHERE k.property_id = p.id AND k.question = 'Guest Parking Spaces & Nearby Public Lots (Verified)'
+        );
+
+      INSERT INTO kb_entries (scope, region, property_id, category, question, answer_en, answer_ja, status, source_type, source_ref, evidence_status, updated_by, updated_at)
+      SELECT 'property', p.region, p.id, 'amenities',
+             'Laundry & Coin Laundry Nearby (Verified)',
+             '• There is no washing machine or dryer inside the PIER6 apartment.\n• Several 24-hour self-service coin laundries with both washing and drying machines are located nearby.',
+             '• 室内に洗濯機・乾燥機はございません。\n• 近隣に洗濯・乾燥機を備えた24時間営業のコインランドリーが複数ございます。',
+             'active', 'manual', 'owner_sent_replies_2026', 'verified', 'migration-v17', datetime('now')
+      FROM properties p
+      WHERE p.code IN ('PIER6-101', 'PIER6-103', 'PIER6-202', 'PIER6-203')
+        AND NOT EXISTS (
+          SELECT 1 FROM kb_entries k WHERE k.property_id = p.id AND k.question = 'Laundry & Coin Laundry Nearby (Verified)'
+        );
+
+      -- 3. Tokinoma: verified winter parking, snow removal, auto detergent, ski bus/taxi, and pre-checkin deliveries
+      INSERT INTO kb_entries (scope, region, property_id, category, question, answer_en, answer_ja, status, source_type, source_ref, evidence_status, updated_by, updated_at)
+      SELECT 'property', p.region, p.id, 'parking',
+             'Winter Parking Capacity & Snow Removal (Verified)',
+             '• From December to March, snow is ploughed and banked to one side, so the driveway comfortably fits 2 cars (larger in warmer months).\n• Regular snow removal service is provided in winter (exact clearing dates/times vary with snowfall).\n• Snow shovels and clearing tools are kept near the entrance for guest use during sudden or heavy snowfall.',
+             '• 冬季（12月〜3月頃）は除雪・排雪の雪山のため、敷地内駐車は2台が快適にご利用いただける目安です（夏季はより広く利用可能）。\n• 冬季は定期的に除雪サービスを行っておりますが、正確な日時は降雪状況により変動します。\n• 玄関付近にスコップ等の除雪用具をご用意しておりますので、急な降雪時はご自由にお使いいただけます。',
+             'active', 'manual', 'owner_sent_replies_2026', 'verified', 'migration-v17', datetime('now')
+      FROM properties p
+      WHERE p.code = 'TOKINOMA'
+        AND NOT EXISTS (
+          SELECT 1 FROM kb_entries k WHERE k.property_id = p.id AND k.question = 'Winter Parking Capacity & Snow Removal (Verified)'
+        );
+
+      INSERT INTO kb_entries (scope, region, property_id, category, question, answer_en, answer_ja, status, source_type, source_ref, evidence_status, updated_by, updated_at)
+      SELECT 'property', p.region, p.id, 'transit',
+             'Ski Resort Shuttle Bus, Taxi, Laundry & Pre-Check-in Deliveries (Verified)',
+             '• Ski resort access: Bus stop is ~10 min walk with regular buses to the gondola station, or ~5 min by taxi.\n• Washing machine has built-in laundry detergent that dispenses automatically.\n• No on-site staff, so we cannot receive or store luggage, snowboards, or parcels before check-in.',
+             '• スキー場アクセス：ゴンドラ駅行きの定期バス停まで徒歩約10分、タクシーで約5分です。\n• 洗濯機は洗剤自動投入機能付きです。\n• 現地常駐スタッフがいないため、チェックイン前のお荷物・スノーボード・宅配便の受け取り・お預かりには対応しておりません。',
+             'active', 'manual', 'owner_sent_replies_2026', 'verified', 'migration-v17', datetime('now')
+      FROM properties p
+      WHERE p.code = 'TOKINOMA'
+        AND NOT EXISTS (
+          SELECT 1 FROM kb_entries k WHERE k.property_id = p.id AND k.question = 'Ski Resort Shuttle Bus, Taxi, Laundry & Pre-Check-in Deliveries (Verified)'
+        );
+    `,
+  },
 ];
 
 export function runMigrations(db: DatabaseSync): void {

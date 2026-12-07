@@ -158,7 +158,7 @@ export const VERIFIED_DEFAULT_SPECS: Record<string, Partial<PropertySpecs>> = {
       { label: 'Shower 1', floor: 'NA', type: 'Shower only', barrierFree: 'NA' },
     ],
     kitchen: 'Full',
-    laundry: 'NA',
+    laundry: 'Washer only',
     ac: 'NA',
     heating: 'Yes',
     tvCount: null,

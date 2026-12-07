@@ -30,11 +30,15 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
     const targetLang = body.language || detail.reservation.guest_lang || 'en';
     const faqs = getActiveFaqsForAi(db, detail.reservation.property_id, targetLang);
     const propRow = db
-      .prepare('SELECT variables_json FROM properties WHERE id = ?')
-      .get(detail.reservation.property_id) as { variables_json: string } | undefined;
+      .prepare('SELECT variables_json, checkin_time, checkout_time FROM properties WHERE id = ?')
+      .get(detail.reservation.property_id) as
+      | { variables_json: string; checkin_time?: string; checkout_time?: string }
+      | undefined;
     let brandPropertyName = detail.reservation.property_name_en;
+    let propertyVariables: Record<string, string> = {};
     try {
       const parsedVars = JSON.parse(propRow?.variables_json || '{}') as Record<string, string>;
+      propertyVariables = parsedVars;
       if (parsedVars.property_name?.trim()) brandPropertyName = parsedVars.property_name.trim();
     } catch {
       // fallback to name_en
@@ -67,6 +71,15 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
         propertyNameJa: detail.reservation.property_name_ja,
         checkin: detail.reservation.checkin,
         checkout: detail.reservation.checkout,
+        nights: detail.reservation.nights,
+        adults: detail.reservation.adults,
+        children: detail.reservation.children,
+        actTtl: (detail.reservation as { act_ttl?: number | null }).act_ttl ?? null,
+        status: detail.reservation.status,
+        ota: detail.reservation.ota,
+        checkinTime: propRow?.checkin_time || '15:00',
+        checkoutTime: propRow?.checkout_time || '10:00',
+        propertyVariables,
         guestFirst: detail.reservation.guest_first,
         guestLast: detail.reservation.guest_last,
         language: targetLang,
