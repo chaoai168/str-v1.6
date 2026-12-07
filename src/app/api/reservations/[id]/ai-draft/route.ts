@@ -4,7 +4,7 @@ import { getDb } from '@/lib/db';
 import { generateGuestReplyDraft } from '@/lib/services/ai';
 import { requireRequestUser } from '@/lib/services/auth';
 import { completeJob, createJob, markJobRunning } from '@/lib/services/jobs';
-import { getActiveKbForProperty } from '@/lib/services/kb';
+import { getActiveFaqsForAi, getActiveKbForProperty } from '@/lib/services/kb';
 import { getReservationDetail, saveReservationDraft } from '@/lib/services/reservations';
 import { readSettings } from '@/lib/services/settings';
 import type { MessageLang } from '@/lib/types';
@@ -28,6 +28,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
     const settings = readSettings(db);
     const kbEntries = getActiveKbForProperty(db, detail.reservation.property_id, detail.reservation.region);
     const targetLang = body.language || detail.reservation.guest_lang || 'en';
+    const faqs = getActiveFaqsForAi(db, detail.reservation.property_id, targetLang);
     const propRow = db
       .prepare('SELECT variables_json FROM properties WHERE id = ?')
       .get(detail.reservation.property_id) as { variables_json: string } | undefined;
@@ -72,6 +73,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
         instruction: trimmedInstruction || undefined,
         thread: detail.messages,
         kbEntries,
+        faqs,
         model: settings.ai_model_fast,
         effort: settings.ai_effort,
         allowFallback: true,

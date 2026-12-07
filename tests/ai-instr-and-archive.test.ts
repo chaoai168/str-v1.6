@@ -7,6 +7,7 @@ import { closeDbForTests, getDb } from '../src/lib/db';
 import { seedDatabase } from '../src/lib/db/seed';
 import { extractAiInstructionFromCompose } from '../src/lib/ai-instruction';
 import { authenticateEmailPassword } from '../src/lib/services/auth';
+import { getActiveFaqsForAi, upsertFaqTemplate } from '../src/lib/services/kb';
 import { DEFAULT_SETTINGS } from '../src/lib/services/settings';
 import {
   getReservationDetail,
@@ -83,6 +84,57 @@ test('extractAiInstructionFromCompose captures plain instructions in default Mes
     extractAiInstructionFromCompose('Dear Guest,\n\nExisting AI draft', 'AI_Draft'),
     undefined
   );
+});
+
+test('getActiveFaqsForAi merges Property + Global FAQs with property override and language priority', () => {
+  const { db, owner, dir } = createTempDb();
+  try {
+    const prop = db.prepare(`SELECT id FROM properties LIMIT 1`).get() as { id: number };
+    upsertFaqTemplate(
+      db,
+      {
+        propertyId: null,
+        faqKey: 'laundry_test',
+        title: 'Laundry',
+        language: 'en',
+        body: 'Global laundry policy',
+      },
+      owner.email
+    );
+    upsertFaqTemplate(
+      db,
+      {
+        propertyId: prop.id,
+        faqKey: 'laundry_test',
+        title: 'Laundry',
+        language: 'en',
+        body: 'Shirakaba has a washing machine only (no dryer).',
+      },
+      owner.email
+    );
+    upsertFaqTemplate(
+      db,
+      {
+        propertyId: null,
+        faqKey: 'luggage_global_test',
+        title: 'Luggage',
+        language: 'en',
+        body: 'Luggage drop-off available from 11:00.',
+      },
+      owner.email
+    );
+
+    const faqs = getActiveFaqsForAi(db, prop.id, 'en');
+    const laundry = faqs.find((f) => f.faq_key === 'laundry_test');
+    const luggage = faqs.find((f) => f.faq_key === 'luggage_global_test');
+    assert.ok(laundry);
+    assert.equal(laundry.body, 'Shirakaba has a washing machine only (no dryer).');
+    assert.ok(luggage);
+    assert.equal(luggage.body, 'Luggage drop-off available from 11:00.');
+  } finally {
+    closeDbForTests();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('Auto-archive requires all 3 conditions: after checkout time, clean Done/Skip, and all stages Y_Sent/Skip', () => {
