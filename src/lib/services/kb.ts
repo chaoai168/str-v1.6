@@ -567,6 +567,46 @@ export function listFaqsForProperty(
   return [...bestByKey.values()].sort((a, b) => a.sort_order - b.sort_order || a.title.localeCompare(b.title));
 }
 
+/**
+ * Loads merged Property + Global FAQs for AI Draft grounding.
+ * Priority per `faq_key`: property-specific > global, and target language > English fallback.
+ */
+export function getActiveFaqsForAi(
+  db: DatabaseSync,
+  propertyId: number,
+  language: MessageLang
+): FaqTemplateRecord[] {
+  const langs = language === 'en' ? ['en'] : [language, 'en'];
+  const placeholders = langs.map(() => '?').join(', ');
+  const rows = db
+    .prepare(
+      `SELECT f.*, p.code AS property_code
+       FROM faq_templates f
+       LEFT JOIN properties p ON p.id = f.property_id
+       WHERE (f.property_id = ? OR f.property_id IS NULL)
+         AND f.language IN (${placeholders})
+         AND trim(COALESCE(f.body, '')) != ''
+       ORDER BY f.sort_order ASC, f.title ASC`
+    )
+    .all(propertyId, ...langs) as unknown as FaqTemplateRecord[];
+
+  const rank = (r: FaqTemplateRecord) =>
+    (r.property_id !== null ? 2 : 0) + (r.language === language ? 1 : 0);
+
+  const bestByKey = new Map<string, FaqTemplateRecord>();
+  for (const r of rows) {
+    const prev = bestByKey.get(r.faq_key);
+    if (!prev || rank(r) > rank(prev)) {
+      bestByKey.set(r.faq_key, r);
+    }
+  }
+
+  return [...bestByKey.values()].sort((a, b) => {
+    const scopeDiff = (a.property_id !== null ? 0 : 1) - (b.property_id !== null ? 0 : 1);
+    return scopeDiff || a.sort_order - b.sort_order || a.title.localeCompare(b.title);
+  });
+}
+
 export function upsertFaqTemplate(
   db: DatabaseSync,
   input: {
