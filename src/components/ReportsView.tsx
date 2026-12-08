@@ -217,30 +217,34 @@ function MinimalTrendChart({ trend }: { trend: TrendPoint[] }) {
   if (!trend.length) return null;
   const maxRev = Math.max(100_000, ...trend.map((t) => t.grossRevenue));
   const selected = trend[Math.min(activeIdx, trend.length - 1)];
+  const selectedMarginPct =
+    selected.grossRevenue > 0 ? Math.round((selected.grossMargin / selected.grossRevenue) * 100) : 0;
 
   return (
     <div className="rounded-3xl bg-[var(--surface)] border border-[var(--border)] p-4 sm:p-5 flex flex-col justify-between gap-3 flex-1 min-h-0">
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-baseline gap-2.5">
-          <span className="text-[22px] sm:text-[26px] font-bold tracking-tight tabular-nums" title="Gross Revenue">
-            {fmtCompactYen(selected.grossRevenue)}
-          </span>
-          <span className="text-[12.5px] font-semibold text-[var(--ok)] tabular-nums" title="Gross Margin">
-            {fmtCompactYen(selected.grossMargin)}
+      <div className="flex flex-col gap-1.5">
+        <div className="flex items-baseline justify-between gap-2">
+          <div className="flex items-baseline gap-2 min-w-0">
+            <span className="text-[22px] sm:text-[26px] font-bold tracking-tight tabular-nums" title={`Gross Revenue: ${fmtYen(selected.grossRevenue)}`}>
+              {fmtCompactYen(selected.grossRevenue)}
+            </span>
+            <span className="text-[12.5px] font-semibold text-[var(--ok)] tabular-nums truncate" title={`Gross Margin: ${fmtYen(selected.grossMargin)} (${selectedMarginPct}%)`}>
+              {fmtCompactYen(selected.grossMargin)} ({selectedMarginPct}%)
+            </span>
+          </div>
+          <span className="text-[11.5px] font-semibold text-[var(--text-secondary)] tabular-nums shrink-0" title="Selected Month · Occupancy %">
+            {selected.label}
+            {selected.isFuture ? ' (Booked)' : ''} · Occ {selected.occPct}%
           </span>
         </div>
-        <div className="flex items-center gap-2.5 text-[11.5px] font-semibold text-[var(--text-secondary)] tabular-nums">
-          <span className="hidden sm:inline-flex items-center gap-1">
-            <span className="w-2 h-2 rounded-sm bg-[var(--accent)]/45" />
+        <div className="flex items-center gap-3 text-[11px] font-medium text-[var(--text-secondary)]">
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-2 h-2 rounded-full bg-[var(--accent)]" />
             Rev
           </span>
-          <span className="hidden sm:inline-flex items-center gap-1">
-            <span className="w-2 h-2 rounded-sm bg-emerald-500" />
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-2 h-2 rounded-full bg-emerald-500" />
             Margin
-          </span>
-          <span>
-            {selected.label}
-            {selected.isFuture ? ' (Booked)' : ''} · {selected.occPct}%
           </span>
         </div>
       </div>
@@ -562,7 +566,7 @@ export function ReportsView({
               <div>
                 <h3 className="text-[18px] font-bold">{selectedUnitSheet.unit}</h3>
                 <p className="text-[12.5px] text-[var(--text-secondary)]">
-                  {selectedUnitSheet.region} · {selectedUnitSheet.occPct}%
+                  {selectedUnitSheet.region} · Occ {selectedUnitSheet.occPct}%
                 </p>
               </div>
               <button type="button" onClick={() => setSelectedUnitSheet(null)} className="w-8 h-8 rounded-full bg-[var(--surface-2)] flex items-center justify-center cursor-pointer">
@@ -572,18 +576,18 @@ export function ReportsView({
             <div className="divide-y divide-[var(--border)] rounded-2xl bg-[var(--surface-2)]/55 px-4 text-[13.5px]">
               {(
                 [
-                  ['Revenue', fmtYen(selectedUnitSheet.grossRevenue)],
-                  ['Payout', fmtYen(selectedUnitSheet.payout)],
-                  ['OTA Fee', fmtYen(selectedUnitSheet.commission)],
-                  ['Cleaning', fmtYen(selectedUnitSheet.cleaningCost)],
-                  ['Mgmt Fee', fmtYen(selectedUnitSheet.mgmtFee)],
-                  ['Margin', `${fmtYen(selectedUnitSheet.grossMargin)} (${selectedUnitSheet.grossMarginPct ?? 0}%)`],
-                  ['Fixed Cost', fmtYen(selectedUnitSheet.fixedCost)],
-                  ['Net Profit', fmtYen(selectedUnitSheet.netProfit)],
-                  ['ADR / RevPAR', `${fmtYen(selectedUnitSheet.adr)} / ${fmtYen(selectedUnitSheet.revpar)}`],
+                  ['Revenue', fmtYen(selectedUnitSheet.grossRevenue), 'Gross booking revenue before fees'],
+                  ['Payout', fmtYen(selectedUnitSheet.payout), 'Revenue minus OTA commission'],
+                  ['OTA Fee', fmtYen(selectedUnitSheet.commission), 'Airbnb / Booking.com commission'],
+                  ['Cleaning', fmtYen(selectedUnitSheet.cleaningCost), 'Actual housekeeping cost'],
+                  ['Mgmt Fee', fmtYen(selectedUnitSheet.mgmtFee), 'Property management fee'],
+                  ['Margin', `${fmtYen(selectedUnitSheet.grossMargin)} (${selectedUnitSheet.grossMarginPct ?? 0}%)`, 'Payout − Cleaning − Mgmt Fee'],
+                  ['Fixed Cost', fmtYen(selectedUnitSheet.fixedCost), 'Monthly fixed operating cost'],
+                  ['Net Profit', fmtYen(selectedUnitSheet.netProfit), 'Gross Margin − Fixed Cost'],
+                  ['ADR / RevPAR', `${fmtYen(selectedUnitSheet.adr)} / ${fmtYen(selectedUnitSheet.revpar)}`, 'ADR = Revenue ÷ Booked Nights · RevPAR = Revenue ÷ Total Days'],
                 ] as const
-              ).map(([k, v]) => (
-                <div key={k} className="py-2.5 flex justify-between gap-2">
+              ).map(([k, v, tip]) => (
+                <div key={k} title={tip} className="py-2.5 flex justify-between gap-2">
                   <span className="text-[var(--text-secondary)]">{k}</span>
                   <strong className="tabular-nums">{v}</strong>
                 </div>
@@ -1038,57 +1042,210 @@ export function ReportsView({
                   </span>
                 </div>
 
+                <div className="px-4 py-2 border-b border-[var(--border)] bg-[var(--surface-2)]/35 flex items-center justify-between gap-2 text-[11px] font-medium text-[var(--text-secondary)] shrink-0">
+                  <div className="flex items-center gap-3">
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="w-2 h-2 rounded-full bg-[var(--accent)]" />
+                      Rev
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                      {listMode === 'otas' ? 'Payout' : 'Margin'}
+                    </span>
+                  </div>
+                  <span className="tabular-nums">
+                    {listMode === 'otas' ? 'OTA Fee %' : 'Margin % · Occ %'}
+                  </span>
+                </div>
+
                 <div className="flex-1 overflow-y-auto divide-y divide-[var(--border)]">
                   {listMode === 'units' &&
                     rankedUnits.map((u) => {
-                      const pct = u.grossRevenue ? Math.max(4, Math.round((u.grossRevenue / maxUnitRev) * 100)) : 0;
-                      const dc: DotColor = (u.grossMarginPct ?? 0) >= 45 ? 'green' : (u.grossMarginPct ?? 0) >= 25 ? 'amber' : 'red';
+                      const rev = u.grossRevenue ?? 0;
+                      const margin = u.grossMargin ?? 0;
+                      const revPct = rev > 0 ? Math.max(4, Math.round((rev / maxUnitRev) * 100)) : 0;
+                      const marginPct =
+                        u.grossMarginPct !== null && u.grossMarginPct !== undefined
+                          ? Math.round(u.grossMarginPct)
+                          : rev > 0
+                            ? Math.round((margin / rev) * 100)
+                            : 0;
+                      const marginInRevPct =
+                        rev > 0 && margin > 0
+                          ? Math.min(100, Math.max(2, Math.round((margin / rev) * 100)))
+                          : 0;
+                      const dc: DotColor = marginPct >= 45 ? 'green' : marginPct >= 25 ? 'amber' : 'red';
                       return (
                         <button
                           key={u.propertyId}
                           type="button"
                           onClick={() => setSelectedUnitSheet(u)}
-                          title={`${u.unit} · Gross Margin ${fmtYen(u.grossMargin)} · Revenue ${fmtYen(u.grossRevenue)} · Occ ${u.occPct}%`}
-                          className="w-full px-4 py-3 text-left hover:bg-[var(--surface-hover)]/45 cursor-pointer space-y-1.5"
+                          title={`${u.unit} · Rev ${fmtYen(u.grossRevenue)} · Margin ${fmtYen(u.grossMargin)} (${marginPct}%) · Occ ${u.occPct}%`}
+                          className="w-full px-4 py-3 text-left hover:bg-[var(--surface-hover)]/45 cursor-pointer space-y-2"
                         >
                           <div className="flex items-center justify-between gap-2">
-                            <span className="flex items-center gap-2 font-semibold text-[14px] truncate">
+                            <span className="flex items-center gap-2 font-semibold text-[14px] min-w-0">
                               <Dot color={dc} />
                               <span className="truncate">{u.unit}</span>
                             </span>
-                            <span className="flex items-center gap-1.5 font-bold text-[13.5px] text-[var(--ok)] tabular-nums shrink-0">
-                              {fmtCompactYen(u.grossMargin)}
+                            <span className="flex items-center gap-1.5 tabular-nums shrink-0">
+                              <span className="text-[12.5px] font-semibold text-[var(--accent)]" title={`Revenue: ${fmtYen(u.grossRevenue)}`}>
+                                {fmtCompactYen(u.grossRevenue)}
+                              </span>
+                              <span className="text-[11px] text-[var(--text-secondary)]/50">/</span>
+                              <span className="text-[13px] font-bold text-[var(--ok)]" title={`Gross Margin: ${fmtYen(u.grossMargin)} (${marginPct}%)`}>
+                                {fmtCompactYen(u.grossMargin)}
+                              </span>
                               <ChevronRight className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
                             </span>
                           </div>
                           <div className="flex items-center gap-2.5">
-                            <div className="flex-1 h-1.5 rounded-full bg-[var(--surface-2)] overflow-hidden">
-                              <div className="h-full rounded-full bg-[var(--accent)]" style={{ width: `${pct}%` }} />
+                            <div className="flex-1 h-2 rounded-full bg-[var(--surface-2)] overflow-hidden">
+                              {revPct > 0 && (
+                                <div
+                                  className="h-full rounded-full bg-[var(--accent)] overflow-hidden transition-all"
+                                  style={{ width: `${revPct}%` }}
+                                >
+                                  {marginInRevPct > 0 && (
+                                    <div
+                                      className="h-full rounded-full bg-emerald-500 transition-all"
+                                      style={{ width: `${marginInRevPct}%` }}
+                                    />
+                                  )}
+                                </div>
+                              )}
                             </div>
-                            <span className="text-[11.5px] text-[var(--text-secondary)] tabular-nums shrink-0">{u.occPct}%</span>
+                            <span className="flex items-center gap-1.5 text-[11px] tabular-nums shrink-0">
+                              <span className="font-semibold text-[var(--ok)]" title="Gross Margin %">
+                                {marginPct}%
+                              </span>
+                              <span className="text-[var(--text-secondary)]/50">·</span>
+                              <span className="text-[var(--text-secondary)]" title="Occupancy %">
+                                Occ {u.occPct}%
+                              </span>
+                            </span>
                           </div>
                         </button>
                       );
                     })}
 
-                  {listMode === 'regions' &&
-                    financial.regions.map((r) => (
-                      <div key={r.region} className="px-4 py-3.5 flex items-center justify-between text-[14px]">
-                        <span className="flex items-center gap-2 font-semibold">
-                          <Dot color={r.occPct >= 55 ? 'green' : 'amber'} />
-                          <span>{r.region}</span>
-                        </span>
-                        <span className="font-bold tabular-nums">{fmtCompactYen(r.grossRevenue)} · {r.occPct}%</span>
-                      </div>
-                    ))}
+                  {listMode === 'regions' && (() => {
+                    const maxRegionRev = Math.max(1, ...financial.regions.map((r) => r.grossRevenue));
+                    return financial.regions.map((r) => {
+                      const revPct = r.grossRevenue > 0 ? Math.max(4, Math.round((r.grossRevenue / maxRegionRev) * 100)) : 0;
+                      const marginPct =
+                        r.grossMarginPct !== null && r.grossMarginPct !== undefined
+                          ? Math.round(r.grossMarginPct)
+                          : r.grossRevenue > 0
+                            ? Math.round((r.grossMargin / r.grossRevenue) * 100)
+                            : 0;
+                      const marginInRevPct =
+                        r.grossRevenue > 0 && r.grossMargin > 0
+                          ? Math.min(100, Math.max(2, Math.round((r.grossMargin / r.grossRevenue) * 100)))
+                          : 0;
+                      return (
+                        <div
+                          key={r.region}
+                          title={`${r.region} · Rev ${fmtYen(r.grossRevenue)} · Margin ${fmtYen(r.grossMargin)} (${marginPct}%) · Occ ${r.occPct}%`}
+                          className="px-4 py-3 space-y-2"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="flex items-center gap-2 font-semibold text-[14px] min-w-0">
+                              <Dot color={r.occPct >= 55 ? 'green' : 'amber'} />
+                              <span className="truncate">{r.region}</span>
+                            </span>
+                            <span className="flex items-center gap-1.5 tabular-nums shrink-0">
+                              <span className="text-[12.5px] font-semibold text-[var(--accent)]">
+                                {fmtCompactYen(r.grossRevenue)}
+                              </span>
+                              <span className="text-[11px] text-[var(--text-secondary)]/50">/</span>
+                              <span className="text-[13px] font-bold text-[var(--ok)]">
+                                {fmtCompactYen(r.grossMargin)}
+                              </span>
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2.5">
+                            <div className="flex-1 h-2 rounded-full bg-[var(--surface-2)] overflow-hidden">
+                              {revPct > 0 && (
+                                <div
+                                  className="h-full rounded-full bg-[var(--accent)] overflow-hidden transition-all"
+                                  style={{ width: `${revPct}%` }}
+                                >
+                                  {marginInRevPct > 0 && (
+                                    <div
+                                      className="h-full rounded-full bg-emerald-500 transition-all"
+                                      style={{ width: `${marginInRevPct}%` }}
+                                    />
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                            <span className="flex items-center gap-1.5 text-[11px] tabular-nums shrink-0">
+                              <span className="font-semibold text-[var(--ok)]" title="Gross Margin %">
+                                {marginPct}%
+                              </span>
+                              <span className="text-[var(--text-secondary)]/50">·</span>
+                              <span className="text-[var(--text-secondary)]" title="Occupancy %">
+                                Occ {r.occPct}%
+                              </span>
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    });
+                  })()}
 
-                  {listMode === 'otas' &&
-                    financial.channels.map((c) => (
-                      <div key={c.ota} className="px-4 py-3.5 flex items-center justify-between text-[14px]">
-                        <span className="font-semibold">{c.ota === 'ABB' ? 'Airbnb' : c.ota === 'BKG' ? 'Booking' : c.ota}</span>
-                        <span className="font-bold tabular-nums">{fmtCompactYen(c.grossRevenue)} · {c.effectiveCommPct}%</span>
-                      </div>
-                    ))}
+                  {listMode === 'otas' && (() => {
+                    const maxOtaRev = Math.max(1, ...financial.channels.map((c) => c.grossRevenue));
+                    return financial.channels.map((c) => {
+                      const revPct = c.grossRevenue > 0 ? Math.max(4, Math.round((c.grossRevenue / maxOtaRev) * 100)) : 0;
+                      const payoutInRevPct =
+                        c.grossRevenue > 0 && c.payout > 0
+                          ? Math.min(100, Math.max(2, Math.round((c.payout / c.grossRevenue) * 100)))
+                          : 0;
+                      const otaName = c.ota === 'ABB' ? 'Airbnb' : c.ota === 'BKG' ? 'Booking' : c.ota;
+                      return (
+                        <div
+                          key={c.ota}
+                          title={`${otaName} · Rev ${fmtYen(c.grossRevenue)} · Payout ${fmtYen(c.payout)} · OTA Fee ${c.effectiveCommPct}%`}
+                          className="px-4 py-3 space-y-2"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-[14px] truncate">{otaName}</span>
+                            <span className="flex items-center gap-1.5 tabular-nums shrink-0">
+                              <span className="text-[12.5px] font-semibold text-[var(--accent)]">
+                                {fmtCompactYen(c.grossRevenue)}
+                              </span>
+                              <span className="text-[11px] text-[var(--text-secondary)]/50">/</span>
+                              <span className="text-[13px] font-bold text-[var(--ok)]">
+                                {fmtCompactYen(c.payout)}
+                              </span>
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2.5">
+                            <div className="flex-1 h-2 rounded-full bg-[var(--surface-2)] overflow-hidden">
+                              {revPct > 0 && (
+                                <div
+                                  className="h-full rounded-full bg-[var(--accent)] overflow-hidden transition-all"
+                                  style={{ width: `${revPct}%` }}
+                                >
+                                  {payoutInRevPct > 0 && (
+                                    <div
+                                      className="h-full rounded-full bg-emerald-500 transition-all"
+                                      style={{ width: `${payoutInRevPct}%` }}
+                                    />
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                            <span className="text-[11px] text-[var(--text-secondary)] tabular-nums shrink-0" title="Effective OTA Commission %">
+                              Fee {c.effectiveCommPct}%
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    });
+                  })()}
                 </div>
               </div>
             </div>
