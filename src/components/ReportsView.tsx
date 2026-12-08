@@ -455,7 +455,10 @@ export function ReportsView({
   const displayedReviews = showOlderReviews ? allUnreplied : recentUnreplied;
 
   const rankedUnits = useMemo(
-    () => [...(financial?.units || [])].sort((a, b) => (b.grossMargin || -1) - (a.grossMargin || -1)),
+    () =>
+      [...(financial?.units || [])].sort(
+        (a, b) => (b.grossRevenue ?? -1) - (a.grossRevenue ?? -1) || (b.grossMargin ?? -1) - (a.grossMargin ?? -1)
+      ),
     [financial]
   );
   const maxUnitRev = useMemo(() => Math.max(10_000, ...rankedUnits.map((u) => u.grossRevenue || 0)), [rankedUnits]);
