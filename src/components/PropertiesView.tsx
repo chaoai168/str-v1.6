@@ -266,8 +266,22 @@ function renderLiveTemplate(
     guest_last: 'Tanaka',
     property_name: propName,
     room_name: roomNameOverride || '',
-    checkin_date: '2026-12-18',
-    checkout_date: '2026-12-21',
+    checkin_date:
+      lang === 'ja'
+        ? '2026年12月18日（金）'
+        : lang === 'zh-TW'
+          ? '2026年12月18日（週五）'
+          : lang === 'zh-CN'
+            ? '2026年12月18日（周五）'
+            : '18 Dec 2026 (Fri)',
+    checkout_date:
+      lang === 'ja'
+        ? '2026年12月21日（月）'
+        : lang === 'zh-TW'
+          ? '2026年12月21日（週一）'
+          : lang === 'zh-CN'
+            ? '2026年12月21日（周一）'
+            : '21 Dec 2026 (Mon)',
     nights: '3',
     guests: '4',
     checkin_time: prop?.checkin_time || '15:00',
@@ -2241,30 +2255,36 @@ export function PropertiesView({
                     aria-label="Select template or FAQ"
                     value={selectedItem.kind === 'stage' ? `stage:${selectedItem.key}` : `faq:${selectedItem.key}`}
                     onChange={(e) => {
-                      const [kind, key] = e.target.value.split(':');
+                      const sep = e.target.value.indexOf(':');
+                      const kind = e.target.value.slice(0, sep);
+                      const key = e.target.value.slice(sep + 1);
                       setAddingFaq(false);
                       if (kind === 'stage') setSelectedItem({ kind: 'stage', key: key as TemplateKey });
                       else setSelectedItem({ kind: 'faq', key });
                     }}
                     className="apple-input w-full !min-h-[42px] h-[42px] px-3 text-[14.5px] font-medium"
                   >
-                    <optgroup label="Scheduled Message Stages">
+                    <optgroup label={`Scheduled Stages (${TEMPLATE_KEYS.length})`}>
                       {TEMPLATE_KEYS.map((tk) => (
                         <option key={tk} value={`stage:${tk}`}>
                           {tk} — {STAGE_LABELS[tk]}
                         </option>
                       ))}
                     </optgroup>
-                    {selectedProp !== 'global' && (
-                      <optgroup label="Quick FAQs">
-                        {faqs.map((f) => (
+                    <optgroup label={`Quick FAQs (${faqs.length})`}>
+                      {faqs.length === 0 ? (
+                        <option value="" disabled>
+                          No FAQs for this language yet
+                        </option>
+                      ) : (
+                        faqs.map((f) => (
                           <option key={f.id} value={`faq:${f.faq_key}`}>
                             {f.needs_review === 1 ? '● ' : '✓ '}
                             {f.title}
                           </option>
-                        ))}
-                      </optgroup>
-                    )}
+                        ))
+                      )}
+                    </optgroup>
                   </select>
                 </div>
 
