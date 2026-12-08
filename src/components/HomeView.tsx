@@ -24,7 +24,7 @@ export function HomeView({
   sseTick: number;
   onViewReservation: (reservationId: number) => void;
   onViewCleaningSchedule: (targetMonth?: string | null) => void;
-  onViewPricing?: () => void;
+  onViewPricing?: (target?: { groupId?: string; focusDate?: string; propertyCode?: string }) => void;
 }) {
   const [items, setItems] = useState<HomeFeedItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -260,7 +260,17 @@ export function HomeView({
                       {(isComp || isPriceRec) && onViewPricing && (
                         <button
                           type="button"
-                          onClick={onViewPricing}
+                          onClick={() =>
+                            onViewPricing(
+                              isPriceRec
+                                ? {
+                                    groupId: p.pricingGroupId,
+                                    focusDate: p.pricingStartDate,
+                                    propertyCode: p.propertyCode,
+                                  }
+                                : undefined
+                            )
+                          }
                           className="apple-btn !min-h-[28px] h-7 px-2.5 text-[12px]"
                         >
                           <Eye className="w-3.5 h-3.5" />

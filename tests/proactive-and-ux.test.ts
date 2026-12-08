@@ -156,8 +156,16 @@ describe('Human Dates, FAQ Fallback, Door-Code Guard & Proactive Home Pricing Al
       assert.ok(res.created >= 2, 'Expected both floor breach and raise opportunity alerts');
 
       const feed = listHomeFeed(env.db, env.owner);
-      assert.ok(feed.some((i) => i.eventType === 'pricing_recommendation' && i.payload.pricingSignal === 'floor'));
-      assert.ok(feed.some((i) => i.eventType === 'pricing_recommendation' && i.payload.pricingSignal === 'raise'));
+      const floorCard = feed.find((i) => i.eventType === 'pricing_recommendation' && i.payload.pricingSignal === 'floor');
+      const raiseCard = feed.find((i) => i.eventType === 'pricing_recommendation' && i.payload.pricingSignal === 'raise');
+      assert.ok(floorCard);
+      assert.equal(floorCard.payload.pricingGroupId, 'tokinoma');
+      assert.equal(floorCard.payload.pricingStartDate, '2026-12-10');
+      assert.equal(floorCard.payload.pricingTargetPrice, 20000);
+      assert.ok(raiseCard);
+      assert.equal(raiseCard.payload.pricingPeriod, '12/10–12/12');
+      assert.equal(raiseCard.payload.pricingStartDate, '2026-12-10');
+      assert.ok((raiseCard.payload.pricingTargetPrice || 0) > 30000);
     } finally {
       env.cleanup();
     }

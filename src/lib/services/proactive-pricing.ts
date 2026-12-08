@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { recordHomeFeedEvent } from './ops';
+import { PROPERTY_GROUPS_V2 } from './pricing-v2-config';
 
 const SETTING_KEY = 'proactive_pricing_last_at';
 const THROTTLE_MS = 6 * 3_600_000;
@@ -19,13 +20,50 @@ function fmtYen(n: number): string {
   return `¥${Math.round(n).toLocaleString('en-US')}`;
 }
 
+function roundTo500(n: number): number {
+  return Math.max(1000, Math.round(n / 500) * 500);
+}
+
+function fmtMmDd(iso: string): string {
+  return `${iso.slice(5, 7)}/${iso.slice(8, 10)}`;
+}
+
+/**
+ * Collapses sorted ISO dates into compact human ranges, e.g. ["2026-12-14","2026-12-15","2026-12-18"] -> "12/14–12/15, 12/18"
+ */
+export function formatCompactDateRanges(isoDates: string[]): string {
+  const unique = [...new Set(isoDates)].sort();
+  if (!unique.length) return '';
+  const ranges: Array<[string, string]> = [];
+  let start = unique[0];
+  let prev = unique[0];
+  for (let i = 1; i < unique.length; i++) {
+    const cur = unique[i];
+    const diffDays = Math.round((Date.parse(`${cur}T00:00:00Z`) - Date.parse(`${prev}T00:00:00Z`)) / 86_400_000);
+    if (diffDays === 1) {
+      prev = cur;
+    } else {
+      ranges.push([start, prev]);
+      start = cur;
+      prev = cur;
+    }
+  }
+  ranges.push([start, prev]);
+  const labels = ranges.map(([a, b]) => (a === b ? fmtMmDd(a) : `${fmtMmDd(a)}–${fmtMmDd(b)}`));
+  if (labels.length <= 3) return labels.join(', ');
+  return `${labels.slice(0, 2).join(', ')} +${labels.length - 2} more`;
+}
+
+export function resolvePricingGroupId(propertyCode: string): string {
+  const found = PROPERTY_GROUPS_V2.find((g) => g.propertyCodes.includes(propertyCode));
+  return found?.id || 'tokinoma';
+}
+
 /**
  * Deterministic proactive pricing & occupancy vs competitor scanner.
- * Inspects the next 30 days across all active properties and posts crisp, deduplicated
- * daily recommendations to the Home action feed (`pricing_recommendation`):
- *   1. Floor breach: open dates priced below `floor_40`
- *   2. Revenue capture (`raise`): >=2 open dates where >=75% of comps are booked and our rate is >=15% below comp median
- *   3. Occupancy rescue (`trim`): >=5 open nights in next 14d where our rate is >=15% above comp median and > floor_40
+ * Posts crisp, deduplicated recommendations to Home with exact date ranges, target price,
+ * and deep-link coordinates (`pricingGroupId`, `pricingStartDate`) so clicking View opens
+ * the exact property group scrolled directly to that date.
  */
 export function evaluateProactivePricingAlerts(
   db: DatabaseSync,
@@ -35,24 +73,41 @@ export function evaluateProactivePricingAlerts(
   const end14 = jstDateOffset(nowMs, 14);
   const end30 = jstDateOffset(nowMs, 30);
 
+  // Retire legacy v1 pricing_recommendation items that lacked date ranges & target price
+  try {
+    db.prepare(
+      `UPDATE home_feed_items
+       SET status = 'done', done_at = datetime('now')
+       WHERE event_type = 'pricing_recommendation'
+         AND status = 'open'
+         AND dedup_key LIKE 'pricing_rec:%'`
+    ).run();
+  } catch {
+    // non-fatal
+  }
+
   const props = db
     .prepare(
-      `SELECT p.id, p.code, p.name_en, COALESCE(e.floor_40, 0) AS floor_40
+      `SELECT p.id, p.code, p.name_en,
+              COALESCE(e.floor_40, 0) AS floor_40,
+              COALESCE(e.soft_ceiling, 0) AS soft_ceiling
        FROM properties p
        LEFT JOIN property_economics e ON e.property_id = p.id
        WHERE p.active = 1
        ORDER BY p.code`
     )
-    .all() as Array<{ id: number; code: string; name_en: string; floor_40: number }>;
+    .all() as Array<{ id: number; code: string; name_en: string; floor_40: number; soft_ceiling: number }>;
 
   let created = 0;
 
   for (const p of props) {
+    const groupId = resolvePricingGroupId(p.code);
     const rates = db
       .prepare(
         `SELECT stay_date, COALESCE(final_price, b24_price) AS price, rooms_avail
          FROM daily_rates
-         WHERE property_id = ? AND stay_date >= ? AND stay_date <= ?`
+         WHERE property_id = ? AND stay_date >= ? AND stay_date <= ?
+         ORDER BY stay_date ASC`
       )
       .all(p.id, todayJst, end30) as Array<{ stay_date: string; price: number | null; rooms_avail: number | null }>;
 
@@ -63,16 +118,25 @@ export function evaluateProactivePricingAlerts(
     if (p.floor_40 > 0) {
       const belowFloor = openRates.filter((r) => (r.price as number) < p.floor_40);
       if (belowFloor.length > 0) {
+        const dates = belowFloor.map((r) => r.stay_date);
+        const periodLabel = formatCompactDateRanges(dates);
         const minPrice = Math.min(...belowFloor.map((r) => r.price as number));
+        const targetPrice = roundTo500(p.floor_40);
         const inserted = recordHomeFeedEvent(db, {
           eventType: 'pricing_recommendation',
-          dedupKey: `pricing_rec:${p.code}:floor:${todayJst}`,
+          dedupKey: `pricing_rec2:${p.code}:floor:${todayJst}`,
           propertyId: p.id,
           payload: {
             propertyCode: p.code,
             propertyName: p.name_en,
+            pricingGroupId: groupId,
             pricingSignal: 'floor',
-            pricingSummary: `${belowFloor.length} open nights below ${fmtYen(p.floor_40)} floor (min ${fmtYen(minPrice)})`,
+            pricingPeriod: periodLabel,
+            pricingStartDate: dates[0],
+            pricingEndDate: dates[dates.length - 1],
+            pricingCurrentPrice: minPrice,
+            pricingTargetPrice: targetPrice,
+            pricingSummary: `${periodLabel} (${dates.length}n) · ${fmtYen(minPrice)} → ${fmtYen(targetPrice)} (40% floor)`,
           },
         });
         if (inserted) created++;
@@ -106,9 +170,7 @@ export function evaluateProactivePricingAlerts(
       quotesByDate.set(q.stay_date, arr);
     }
 
-    // 2. High-demand underpriced dates (comps >=75% booked & our rate <= 85% of comp median)
     const raiseHits: Array<{ date: string; ours: number; comp: number }> = [];
-    // 3. Near-term unsold overpriced dates (next 14d, our rate >= 115% of comp median & above floor_40)
     const trimHits: Array<{ date: string; ours: number; comp: number }> = [];
 
     for (const r of openRates) {
@@ -128,39 +190,62 @@ export function evaluateProactivePricingAlerts(
     }
 
     if (raiseHits.length >= 2) {
+      const dates = raiseHits.map((x) => x.date);
+      const periodLabel = formatCompactDateRanges(dates);
       const avgOurs = Math.round(raiseHits.reduce((a, x) => a + x.ours, 0) / raiseHits.length);
       const avgComp = Math.round(raiseHits.reduce((a, x) => a + x.comp, 0) / raiseHits.length);
-      const upside = Math.max(0, avgComp - avgOurs);
-      const inserted = recordHomeFeedEvent(db, {
-        eventType: 'pricing_recommendation',
-        dedupKey: `pricing_rec:${p.code}:raise:${todayJst}`,
-        propertyId: p.id,
-        payload: {
-          propertyCode: p.code,
-          propertyName: p.name_en,
-          pricingSignal: 'raise',
-          pricingSummary: `Raise rate: ${raiseHits.length} high-demand nights (comps ≥75% full) · Ours ${fmtYen(avgOurs)} vs Comps ${fmtYen(avgComp)} (+${fmtYen(upside)}/n)`,
-        },
-      });
-      if (inserted) created++;
+      // Conservative 60% step toward comp median, capped by soft_ceiling (when configured)
+      const rawTarget = avgOurs + (avgComp - avgOurs) * 0.6;
+      const cappedTarget = p.soft_ceiling > 0 ? Math.min(p.soft_ceiling, rawTarget) : rawTarget;
+      const targetPrice = roundTo500(Math.max(p.floor_40, avgOurs + 1000, cappedTarget));
+      if (targetPrice > avgOurs) {
+        const inserted = recordHomeFeedEvent(db, {
+          eventType: 'pricing_recommendation',
+          dedupKey: `pricing_rec2:${p.code}:raise:${todayJst}`,
+          propertyId: p.id,
+          payload: {
+            propertyCode: p.code,
+            propertyName: p.name_en,
+            pricingGroupId: groupId,
+            pricingSignal: 'raise',
+            pricingPeriod: periodLabel,
+            pricingStartDate: dates[0],
+            pricingEndDate: dates[dates.length - 1],
+            pricingCurrentPrice: avgOurs,
+            pricingTargetPrice: targetPrice,
+            pricingSummary: `${periodLabel} (${dates.length}n) · ${fmtYen(avgOurs)} → ${fmtYen(targetPrice)} (Comps ${fmtYen(avgComp)})`,
+          },
+        });
+        if (inserted) created++;
+      }
     }
 
     if (trimHits.length >= 5) {
+      const dates = trimHits.map((x) => x.date);
+      const periodLabel = formatCompactDateRanges(dates);
       const avgOurs = Math.round(trimHits.reduce((a, x) => a + x.ours, 0) / trimHits.length);
       const avgComp = Math.round(trimHits.reduce((a, x) => a + x.comp, 0) / trimHits.length);
-      const target = Math.max(p.floor_40, avgComp);
-      const inserted = recordHomeFeedEvent(db, {
-        eventType: 'pricing_recommendation',
-        dedupKey: `pricing_rec:${p.code}:trim:${todayJst}`,
-        propertyId: p.id,
-        payload: {
-          propertyCode: p.code,
-          propertyName: p.name_en,
-          pricingSignal: 'trim',
-          pricingSummary: `Trim rate: ${trimHits.length} open nights in next 14d · Ours ${fmtYen(avgOurs)} vs Comps ${fmtYen(avgComp)} (suggest ~${fmtYen(target)})`,
-        },
-      });
-      if (inserted) created++;
+      const targetPrice = roundTo500(Math.max(p.floor_40, avgComp));
+      if (targetPrice < avgOurs) {
+        const inserted = recordHomeFeedEvent(db, {
+          eventType: 'pricing_recommendation',
+          dedupKey: `pricing_rec2:${p.code}:trim:${todayJst}`,
+          propertyId: p.id,
+          payload: {
+            propertyCode: p.code,
+            propertyName: p.name_en,
+            pricingGroupId: groupId,
+            pricingSignal: 'trim',
+            pricingPeriod: periodLabel,
+            pricingStartDate: dates[0],
+            pricingEndDate: dates[dates.length - 1],
+            pricingCurrentPrice: avgOurs,
+            pricingTargetPrice: targetPrice,
+            pricingSummary: `${periodLabel} (${dates.length}n) · ${fmtYen(avgOurs)} → ${fmtYen(targetPrice)} (Comps ${fmtYen(avgComp)})`,
+          },
+        });
+        if (inserted) created++;
+      }
     }
   }
 
@@ -179,13 +264,25 @@ export function evaluateProactivePricingAlerts(
 
 export function maybeRunProactivePricingAlerts(db: DatabaseSync, nowMs = Date.now()): void {
   try {
-    const row = db
-      .prepare('SELECT value_json FROM settings WHERE key = ?')
-      .get(SETTING_KEY) as { value_json: string } | undefined;
-    if (row?.value_json) {
-      const lastIso = JSON.parse(row.value_json) as string;
-      const age = nowMs - Date.parse(lastIso);
-      if (Number.isFinite(age) && age >= 0 && age < THROTTLE_MS) return;
+    // If legacy v1 pricing_rec items are still open, re-run immediately to upgrade them to v2 with dates & target prices
+    const legacyCount = (
+      db
+        .prepare(
+          `SELECT COUNT(*) AS c FROM home_feed_items
+           WHERE event_type = 'pricing_recommendation' AND status = 'open' AND dedup_key LIKE 'pricing_rec:%'`
+        )
+        .get() as { c: number }
+    ).c;
+
+    if (legacyCount === 0) {
+      const row = db
+        .prepare('SELECT value_json FROM settings WHERE key = ?')
+        .get(SETTING_KEY) as { value_json: string } | undefined;
+      if (row?.value_json) {
+        const lastIso = JSON.parse(row.value_json) as string;
+        const age = nowMs - Date.parse(lastIso);
+        if (Number.isFinite(age) && age >= 0 && age < THROTTLE_MS) return;
+      }
     }
     evaluateProactivePricingAlerts(db, nowMs);
   } catch {

@@ -62,14 +62,21 @@ function ageDotState(hours: number | null): string {
 
 export function PricingView({
   sseTick,
+  initialGroupId,
+  initialFocusDate,
+  initialFocusNonce,
 }: {
   user: UserSessionInfo;
   lang: UiLang;
   sseTick: number;
+  initialGroupId?: string | null;
+  initialFocusDate?: string | null;
+  initialFocusNonce?: number;
   onOpenSettings?: () => void;
 }) {
-  const [groupId, setGroupId] = useState<string>('tokinoma');
+  const [groupId, setGroupId] = useState<string>(initialGroupId || 'tokinoma');
   const [data, setData] = useState<PricingWorkspaceV2 | null>(null);
+  const appliedFocusNonceRef = useRef<number | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [pushing, setPushing] = useState<boolean>(false);
   const [requestingCompRefresh, setRequestingCompRefresh] = useState<boolean>(false);
@@ -149,6 +156,32 @@ export function PricingView({
   useEffect(() => {
     void loadWorkspace(groupId);
   }, [groupId, sseTick, loadWorkspace]);
+
+  // Sync group when deep-linked from Home Price Tip
+  useEffect(() => {
+    if (initialGroupId && initialGroupId !== groupId) {
+      setGroupId(initialGroupId);
+    }
+  }, [initialGroupId, initialFocusNonce]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Auto-scroll calendar & highlight target date once the linked group loads
+  useEffect(() => {
+    if (!data || !initialFocusDate) return;
+    if (initialGroupId && data.activeGroupId !== initialGroupId) return;
+    const nonce = initialFocusNonce ?? 0;
+    if (appliedFocusNonceRef.current === nonce) return;
+    const idx = data.dates.indexOf(initialFocusDate);
+    if (idx < 0) return;
+    appliedFocusNonceRef.current = nonce;
+    const clamped = Math.max(0, Math.min(345, idx - 1));
+    requestAnimationFrame(() => {
+      calScrollRef.current?.scrollTo({ left: clamped * DAY_W, behavior: 'smooth' });
+      setCalSlider(clamped);
+    });
+    if (data.units[0]) {
+      setSelection({ propertyId: data.units[0].propertyId, anchorIdx: idx, focusIdx: idx });
+    }
+  }, [data, initialGroupId, initialFocusDate, initialFocusNonce]);
 
   // Silently poll every 5s while Comp Refresh popover is open or a refresh is queued/running
   const isCompActive =

@@ -27,7 +27,13 @@ export interface HomeFeedPayload {
   compRefreshFailed?: string[];
   compRefreshOk?: boolean;
   integritySummary?: string;
+  pricingGroupId?: string;
   pricingSignal?: 'raise' | 'trim' | 'floor';
+  pricingPeriod?: string;
+  pricingStartDate?: string;
+  pricingEndDate?: string;
+  pricingCurrentPrice?: number;
+  pricingTargetPrice?: number;
   pricingSummary?: string;
 }
 
