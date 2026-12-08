@@ -39,6 +39,12 @@ export function AppShell({
   const [activeTab, setActiveTab] = useState<TabKey>('messages');
   const [focusReservationId, setFocusReservationId] = useState<number | null>(null);
   const [focusOpsMonth, setFocusOpsMonth] = useState<string | null>(null);
+  const [focusPricing, setFocusPricing] = useState<{
+    groupId?: string;
+    focusDate?: string;
+    propertyCode?: string;
+    nonce: number;
+  } | null>(null);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('health');
   const [lang, setLang] = useState<UiLang>(initialUser.uiLang);
   const [sendMode, setSendMode] = useState<SendMode>(initialSendMode);
@@ -129,6 +135,9 @@ export function AppShell({
             user={initialUser}
             lang={lang}
             sseTick={sseTick}
+            initialGroupId={focusPricing?.groupId}
+            initialFocusDate={focusPricing?.focusDate}
+            initialFocusNonce={focusPricing?.nonce}
             onOpenSettings={() => openSettingsAt('operations')}
           />
         ) : activeTab === 'home' ? (
@@ -144,7 +153,10 @@ export function AppShell({
               setFocusOpsMonth(targetMonth || 'this');
               setActiveTab('ops');
             }}
-            onViewPricing={() => setActiveTab('pricing')}
+            onViewPricing={(target) => {
+              setFocusPricing(target ? { ...target, nonce: Date.now() } : null);
+              setActiveTab('pricing');
+            }}
           />
         ) : activeTab === 'ops' ? (
           <OpsView user={initialUser} lang={lang} sseTick={sseTick} initialMonth={focusOpsMonth} />
