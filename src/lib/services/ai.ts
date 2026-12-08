@@ -332,11 +332,20 @@ export function buildGuestReplyPrompt(
         ? `${input.adults} adults${input.children ? ` + ${input.children} children` : ''}`
         : 'unspecified';
 
+  const checkinMs = Date.parse(`${input.checkin}T00:00:00+09:00`);
+  const daysUntilCheckin = Number.isFinite(checkinMs)
+    ? Math.ceil((checkinMs - Date.now()) / 86_400_000)
+    : 99;
+  const allowDoorCode =
+    !isEnquiry &&
+    input.status !== 'cancelled' &&
+    (daysUntilCheckin <= 1 || /\b(code|pin|lockbox|keybox|暗証|密碼|密码)\b/i.test(input.instruction || ''));
+
   const safeVars = Object.entries(input.propertyVariables || {})
     .filter(([k, v]) => {
       if (!v || !String(v).trim()) return false;
-      // Never leak door codes / lockbox PINs / Wi-Fi passwords to enquiries or cancelled bookings
-      if ((isEnquiry || input.status === 'cancelled') && SENSITIVE_VAR_KEY.test(k)) return false;
+      // Never leak door codes / lockbox PINs / Wi-Fi passwords on enquiries, cancelled bookings, or >1 day before check-in
+      if (!allowDoorCode && SENSITIVE_VAR_KEY.test(k)) return false;
       return true;
     })
     .map(([k, v]) => `${k}: ${String(v).trim()}`)
@@ -352,6 +361,7 @@ export function buildGuestReplyPrompt(
     `3. Follow HOST INSTRUCTION 100% if provided: turn rough bullet notes into smooth, warm, guest-friendly prose and silently fix any typos.`,
     `4. Actionable alternatives on every "No" or limitation: whenever saying no (no dryer, no on-site luggage storage, no private parking, winter 2-car limit), immediately offer the verified practical alternative from KB/FAQs (nearby 24h coin laundry, JR station coin lockers, nearby paid parking with distance & approximate yen rate, extra stools, etc.).`,
     `5. Early check-in / late check-out: NEVER promise in advance unless HOST INSTRUCTION explicitly approves it. Warmly acknowledge, ask for their planned arrival/departure time if not stated, and explain we will confirm once our cleaning team completes turnover.`,
+    `5b. Door code security: NEVER share entrance door codes or lockbox PINs more than 1 day before check-in unless HOST INSTRUCTION explicitly says to send the code now. If confirming pre-check-in/ID early, state that the entrance door code will be sent the evening before arrival.`,
     `6. Zero hallucination & zero lazy deflection: check Property Specs, KB, FAQs, and Property Variables carefully before saying something is unavailable. NEVER invent policies, rates, codes, or promises. Only if a specific fact is genuinely missing from ALL sources AND no HOST INSTRUCTION covers it, answer what you can and insert [HOST TO CONFIRM: <exact missing detail>] instead of a generic "confirming with our team" deflection.`,
     `7. Concise & scannable: match the owner's crisp rhythm — 2 to 4 short sentences for straightforward Q&As, or clean "- " bullets when listing multiple room/bed/parking specs. End with a natural, warm closing line.`,
     `8. Exact M_Temp header & footer:`,
