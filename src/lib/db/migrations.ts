@@ -997,6 +997,31 @@ export const MIGRATIONS: Migration[] = [
       );
     `,
   },
+  {
+    version: 20,
+    name: 'expand_home_feed_event_types',
+    sql: `
+      CREATE TABLE home_feed_items_v20 (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        event_type TEXT NOT NULL,
+        dedup_key TEXT UNIQUE,
+        property_id INTEGER REFERENCES properties(id),
+        reservation_id INTEGER REFERENCES reservations(id),
+        target_month TEXT,
+        payload_json TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'done')),
+        event_at TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        done_at TEXT
+      );
+      INSERT INTO home_feed_items_v20 (id, event_type, dedup_key, property_id, reservation_id, target_month, payload_json, status, event_at, created_at, done_at)
+      SELECT id, event_type, dedup_key, property_id, reservation_id, target_month, payload_json, status, event_at, created_at, done_at
+      FROM home_feed_items;
+      DROP TABLE home_feed_items;
+      ALTER TABLE home_feed_items_v20 RENAME TO home_feed_items;
+      CREATE INDEX IF NOT EXISTS idx_home_feed_status_at ON home_feed_items(status, event_at DESC, id DESC);
+    `,
+  },
 ];
 
 export function runMigrations(db: DatabaseSync): void {

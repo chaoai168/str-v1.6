@@ -539,7 +539,7 @@ export function listFaqsForProperty(
     where.push('f.property_id = ?');
     params.push(propertyId);
   }
-  if (language) {
+  if (language && !options?.includeGlobal) {
     where.push('f.language = ?');
     params.push(language);
   }
@@ -556,15 +556,28 @@ export function listFaqsForProperty(
 
   if (!options?.includeGlobal) return rows;
 
-  // Merge Global + Property FAQs for the exact requested language (property overrides global on same faq_key)
+  // Merge Global + Property FAQs for Inbox with graceful language fallback:
+  // Priority per faq_key: exact language + property (4) > exact language + global (3) > EN + property (2) > EN + global (1) > any (0)
+  const targetLang = language || 'en';
+  const rank = (r: FaqTemplateRecord) => {
+    const langScore = r.language === targetLang ? 2 : r.language === 'en' ? 1 : 0;
+    const scopeScore = r.property_id !== null ? 1 : 0;
+    return langScore * 2 + scopeScore;
+  };
   const bestByKey = new Map<string, FaqTemplateRecord>();
   for (const r of rows) {
     const prev = bestByKey.get(r.faq_key);
-    if (!prev || (r.property_id !== null && prev.property_id === null)) {
+    if (!prev || rank(r) > rank(prev)) {
       bestByKey.set(r.faq_key, r);
     }
   }
-  return [...bestByKey.values()].sort((a, b) => a.sort_order - b.sort_order || a.title.localeCompare(b.title));
+  return [...bestByKey.values()]
+    .map((r) =>
+      language && r.language !== language
+        ? { ...r, title: `${r.title} (${r.language.toUpperCase()})` }
+        : r
+    )
+    .sort((a, b) => a.sort_order - b.sort_order || a.title.localeCompare(b.title));
 }
 
 /**
@@ -771,14 +784,25 @@ export function renderFaqForReservation(
   const prop = db.prepare('SELECT * FROM properties WHERE id = ?').get(res.property_id) as unknown as PropertyRecord;
   if (!prop) return null;
 
-  // Strict guest-language lookup: (property, targetLang) -> (global, targetLang)
+  // Graceful lookup: (property, targetLang) -> (global, targetLang) -> (property, en) -> (global, en) -> any language
   const faq =
     (db
       .prepare('SELECT * FROM faq_templates WHERE property_id = ? AND faq_key = ? AND language = ?')
       .get(res.property_id, faqKey, targetLang) as FaqTemplateRecord | undefined) ||
     (db
       .prepare('SELECT * FROM faq_templates WHERE property_id IS NULL AND faq_key = ? AND language = ?')
-      .get(faqKey, targetLang) as FaqTemplateRecord | undefined);
+      .get(faqKey, targetLang) as FaqTemplateRecord | undefined) ||
+    (targetLang !== 'en'
+      ? (db
+          .prepare("SELECT * FROM faq_templates WHERE property_id = ? AND faq_key = ? AND language = 'en'")
+          .get(res.property_id, faqKey) as FaqTemplateRecord | undefined) ||
+        (db
+          .prepare("SELECT * FROM faq_templates WHERE property_id IS NULL AND faq_key = ? AND language = 'en'")
+          .get(faqKey) as FaqTemplateRecord | undefined)
+      : undefined) ||
+    (db
+      .prepare('SELECT * FROM faq_templates WHERE (property_id = ? OR property_id IS NULL) AND faq_key = ? ORDER BY property_id IS NULL ASC LIMIT 1')
+      .get(res.property_id, faqKey) as FaqTemplateRecord | undefined);
 
   if (!faq) return null;
 

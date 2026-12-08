@@ -7,7 +7,8 @@ export type HomeEventType =
   | 'cancelled_reservation'
   | 'cleaning_updated'
   | 'comp_refresh_summary'
-  | 'db_integrity_alert';
+  | 'db_integrity_alert'
+  | 'pricing_recommendation';
 
 export interface HomeFeedPayload {
   ota?: string;
@@ -26,6 +27,8 @@ export interface HomeFeedPayload {
   compRefreshFailed?: string[];
   compRefreshOk?: boolean;
   integritySummary?: string;
+  pricingSignal?: 'raise' | 'trim' | 'floor';
+  pricingSummary?: string;
 }
 
 export interface HomeFeedItem {

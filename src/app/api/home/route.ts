@@ -3,11 +3,13 @@ import { apiErrorResponse } from '@/lib/api-helpers';
 import { getDb } from '@/lib/db';
 import { requireRequestUser } from '@/lib/services/auth';
 import { listHomeFeed, markHomeFeedDone } from '@/lib/services/ops';
+import { maybeRunProactivePricingAlerts } from '@/lib/services/proactive-pricing';
 
 export async function GET() {
   try {
     const user = await requireRequestUser();
     const db = getDb();
+    maybeRunProactivePricingAlerts(db);
     return NextResponse.json({ items: listHomeFeed(db, user) });
   } catch (error) {
     return apiErrorResponse(error);

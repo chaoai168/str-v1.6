@@ -147,6 +147,32 @@ export { formatTemplateDisplayName, unitShortSuffix } from '../template-naming';
 
 export const DEFAULT_ID_EMAIL = 'id@hokkaidoseasons.com';
 
+const EN_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const EN_WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const JA_WEEKDAYS = ['日', '月', '火', '水', '木', '金', '土'];
+const ZHTW_WEEKDAYS = ['週日', '週一', '週二', '週三', '週四', '週五', '週六'];
+const ZHCN_WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+
+/**
+ * Formats an ISO YYYY-MM-DD date into a warm, human-friendly date string localized for guests.
+ * e.g. EN: "18 Dec 2026 (Fri)", JA: "2026年12月18日（金）", ZH-TW: "2026年12月18日（週五）", ZH-CN: "2026年12月18日（周五）".
+ */
+export function formatGuestDate(isoDate: string | null | undefined, language: MessageLang = 'en'): string {
+  const raw = String(isoDate || '').trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(raw);
+  if (!match) return raw;
+  const y = Number(match[1]);
+  const m = Number(match[2]);
+  const d = Number(match[3]);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (Number.isNaN(dt.getTime())) return raw;
+  const dow = dt.getUTCDay();
+  if (language === 'ja') return `${y}年${m}月${d}日（${JA_WEEKDAYS[dow]}）`;
+  if (language === 'zh-TW') return `${y}年${m}月${d}日（${ZHTW_WEEKDAYS[dow]}）`;
+  if (language === 'zh-CN') return `${y}年${m}月${d}日（${ZHCN_WEEKDAYS[dow]}）`;
+  return `${d} ${EN_MONTHS[m - 1]} ${y} (${EN_WEEKDAYS[dow]})`;
+}
+
 export function buildReservationTemplateVars(
   property: PropertyRecord,
   reservation: {
@@ -190,8 +216,8 @@ export function buildReservationTemplateVars(
     access_instruction: pickLocalizedVar(propVars, 'access_key', language),
     checkout_instruction: pickLocalizedVar(propVars, 'co_key', language),
     parking_instruction: pickLocalizedVar(propVars, 'parking', language),
-    checkin_date: reservation.checkin,
-    checkout_date: reservation.checkout,
+    checkin_date: formatGuestDate(reservation.checkin, language),
+    checkout_date: formatGuestDate(reservation.checkout, language),
     nights: reservation.nights,
     reservation_no: reservation.reservation_no,
     ota: reservation.ota,

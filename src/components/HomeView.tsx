@@ -79,46 +79,63 @@ export function HomeView({
                 const isClean = item.eventType === 'cleaning_updated';
                 const isComp = item.eventType === 'comp_refresh_summary';
                 const isDbAlert = item.eventType === 'db_integrity_alert';
+                const isPriceRec = item.eventType === 'pricing_recommendation';
 
                 const dotColor = isDbAlert
                   ? 'bg-[var(--danger)]'
-                  : isNew
-                    ? 'bg-[var(--ok)]'
-                    : isCancel
+                  : isPriceRec
+                    ? p.pricingSignal === 'floor'
                       ? 'bg-[var(--danger)]'
-                      : isComp
-                        ? p.compRefreshOk
-                          ? 'bg-[var(--ok)]'
-                          : 'bg-[#f59e0b]'
-                        : 'bg-[#38bdf8]';
+                      : p.pricingSignal === 'raise'
+                        ? 'bg-[var(--ok)]'
+                        : 'bg-[#f59e0b]'
+                    : isNew
+                      ? 'bg-[var(--ok)]'
+                      : isCancel
+                        ? 'bg-[var(--danger)]'
+                        : isComp
+                          ? p.compRefreshOk
+                            ? 'bg-[var(--ok)]'
+                            : 'bg-[#f59e0b]'
+                          : 'bg-[#38bdf8]';
 
                 const typeLabel = isDbAlert
                   ? 'DB Alert'
-                  : isNew
-                    ? lang === 'ja'
-                      ? '新規予約'
-                      : 'New'
-                    : isCancel
+                  : isPriceRec
+                    ? p.pricingSignal === 'floor'
+                      ? 'Floor Alert'
+                      : 'Price Tip'
+                    : isNew
                       ? lang === 'ja'
-                        ? 'キャンセル'
-                        : 'Cancelled'
-                      : isComp
-                        ? 'Comps'
-                        : lang === 'ja'
-                          ? '清掃更新'
-                          : 'Cleaning';
+                        ? '新規予約'
+                        : 'New'
+                      : isCancel
+                        ? lang === 'ja'
+                          ? 'キャンセル'
+                          : 'Cancelled'
+                        : isComp
+                          ? 'Comps'
+                          : lang === 'ja'
+                            ? '清掃更新'
+                            : 'Cleaning';
 
                 const typePillCls = isDbAlert
                   ? 'bg-[var(--danger)]/15 text-[var(--danger)]'
-                  : isNew
-                    ? 'bg-[var(--ok)]/15 text-[var(--ok)]'
-                    : isCancel
+                  : isPriceRec
+                    ? p.pricingSignal === 'floor'
                       ? 'bg-[var(--danger)]/15 text-[var(--danger)]'
-                      : isComp
-                        ? p.compRefreshOk
-                          ? 'bg-[var(--ok)]/15 text-[var(--ok)]'
-                          : 'bg-[#f59e0b]/15 text-[#f59e0b]'
-                        : 'bg-[#38bdf8]/15 text-[#38bdf8]';
+                      : p.pricingSignal === 'raise'
+                        ? 'bg-[var(--ok)]/15 text-[var(--ok)]'
+                        : 'bg-[#f59e0b]/15 text-[#f59e0b]'
+                    : isNew
+                      ? 'bg-[var(--ok)]/15 text-[var(--ok)]'
+                      : isCancel
+                        ? 'bg-[var(--danger)]/15 text-[var(--danger)]'
+                        : isComp
+                          ? p.compRefreshOk
+                            ? 'bg-[var(--ok)]/15 text-[var(--ok)]'
+                            : 'bg-[#f59e0b]/15 text-[#f59e0b]'
+                          : 'bg-[#38bdf8]/15 text-[#38bdf8]';
 
                 const otaCls =
                   p.ota === 'ABB'
@@ -134,7 +151,9 @@ export function HomeView({
 
                 const summaryTitle = isDbAlert
                   ? p.integritySummary || 'Database integrity anomaly detected'
-                  : isClean
+                  : isPriceRec
+                    ? `${p.propertyName || p.propertyCode || 'Unit'} · ${p.pricingSummary || ''}`
+                    : isClean
                     ? `${p.cleaningMonthLabel || 'Cleaning'} · ${p.cleaningSummary || ''}`
                     : isComp
                       ? `Comp Refresh · ${p.compRefreshSummary || ''}`
@@ -157,6 +176,13 @@ export function HomeView({
                           <span className="text-[var(--text-secondary)] truncate">
                             {p.integritySummary || 'Anomaly detected — check Settings > Health'}
                           </span>
+                        </div>
+                      ) : isPriceRec ? (
+                        <div className="flex items-center gap-2 min-w-0 truncate">
+                          <span className="font-bold shrink-0">{p.propertyName || p.propertyCode || 'Pricing'}</span>
+                          {p.pricingSummary && (
+                            <span className="text-[var(--text-secondary)] truncate">{p.pricingSummary}</span>
+                          )}
                         </div>
                       ) : isClean ? (
                         <div className="flex items-center gap-2 min-w-0 truncate">
@@ -231,7 +257,7 @@ export function HomeView({
                         </button>
                       )}
 
-                      {isComp && onViewPricing && (
+                      {(isComp || isPriceRec) && onViewPricing && (
                         <button
                           type="button"
                           onClick={onViewPricing}
