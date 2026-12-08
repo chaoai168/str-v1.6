@@ -1262,26 +1262,45 @@ export function PricingView({
                 </div>
                 <div className="flex h-full">
                   {u.periodMetrics.map((m, idx) => {
+                    const newN = m.pickup72hNewNights ?? 0;
+                    const cancelN = m.pickup72hCancelNights ?? 0;
+                    const hasOffset = m.pickup72hPct === 0 && newN > 0 && cancelN > 0;
+                    const hasActivity = newN > 0 || cancelN > 0;
                     const cls =
                       m.pickup72hPct > 0
                         ? 'bg-[#22c55e] text-[#052e16] font-bold'
                         : m.pickup72hPct < 0
                           ? 'bg-[#ef4444] text-white font-bold'
-                          : 'text-[var(--text-secondary)]';
+                          : hasOffset
+                            ? 'bg-amber-500/15 text-amber-400 font-semibold'
+                            : 'text-[var(--text-secondary)]';
                     const txt =
                       m.pickup72hPct > 0
                         ? `+${m.pickup72hPct.toFixed(1)}%`
                         : m.pickup72hPct < 0
                           ? `${m.pickup72hPct.toFixed(1)}%`
                           : '0.0%';
+                    const tip = hasActivity
+                      ? `${u.name} P${m.periodNum} · 72h: +${newN}n booked, −${cancelN}n cancelled (net ${txt})`
+                      : `${u.name} P${m.periodNum} · 72h: No bookings or cancellations`;
                     return (
-                      <div
+                      <button
                         key={`pu-${u.propertyId}-${idx}`}
+                        type="button"
+                        title={tip}
+                        onClick={() => {
+                          if (hasActivity) {
+                            setToast({ text: tip, tone: 'ok' });
+                          }
+                        }}
                         style={{ width: HM_COL_W }}
-                        className={`h-full flex items-center justify-center border-r border-[var(--border)] text-[11px] tabular-nums shrink-0 ${cls}`}
+                        className={`h-full flex items-center justify-center gap-1 border-r border-[var(--border)] text-[11px] tabular-nums shrink-0 ${
+                          hasActivity ? 'cursor-pointer' : 'cursor-default'
+                        } ${cls}`}
                       >
-                        {txt}
-                      </div>
+                        {hasOffset && <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" />}
+                        <span>{txt}</span>
+                      </button>
                     );
                   })}
                 </div>

@@ -41,6 +41,8 @@ export interface UnitPeriodMetricV2 {
   occPct: number;
   bookedNights: number;
   pickup72hPct: number; // Net (new - cancelled) / remainingNights * 100
+  pickup72hNewNights?: number;
+  pickup72hCancelNights?: number;
 }
 
 export interface UnitCalendarDataV2 {
@@ -260,6 +262,8 @@ export function getPricingWorkspaceV2(
     // +1 per night when bookingTime (received_at) is in (now - 72h, now]
     // -1 per night when cancelTime (cancelled_at) is in (now - 72h, now]
     const netPickupByDay = new Map<number, number>();
+    const newPickupByDay = new Map<number, number>();
+    const cancelPickupByDay = new Map<number, number>();
     const reservations: ReservationBarV2[] = [];
 
     for (const r of resRows) {
@@ -274,8 +278,10 @@ export function getPricingWorkspaceV2(
 
       if (createdIn72h || cancelledIn72h) {
         const delta = (createdIn72h ? 1 : 0) + (cancelledIn72h ? -1 : 0);
-        if (delta !== 0) {
-          for (let d = Math.max(0, sIdx); d < Math.min(totalDays, eIdx); d++) {
+        for (let d = Math.max(0, sIdx); d < Math.min(totalDays, eIdx); d++) {
+          if (createdIn72h) newPickupByDay.set(d, (newPickupByDay.get(d) || 0) + 1);
+          if (cancelledIn72h) cancelPickupByDay.set(d, (cancelPickupByDay.get(d) || 0) + 1);
+          if (delta !== 0) {
             netPickupByDay.set(d, (netPickupByDay.get(d) || 0) + delta);
           }
         }
@@ -328,13 +334,24 @@ export function getPricingWorkspaceV2(
     const periodMetrics: UnitPeriodMetricV2[] = rawPeriods.map((p) => {
       let booked = 0;
       let netPickupNights = 0;
+      let pickup72hNewNights = 0;
+      let pickup72hCancelNights = 0;
       for (let d = p.startIdx; d < p.startIdx + p.remainingNights; d++) {
         if (bookedSet.has(d)) booked++;
         netPickupNights += netPickupByDay.get(d) || 0;
+        pickup72hNewNights += newPickupByDay.get(d) || 0;
+        pickup72hCancelNights += cancelPickupByDay.get(d) || 0;
       }
       const occPct = Math.round((booked / Math.max(1, p.remainingNights)) * 100);
       const pickup72hPct = Math.round((netPickupNights / Math.max(1, p.remainingNights)) * 1000) / 10;
-      return { periodNum: p.num, occPct, bookedNights: booked, pickup72hPct };
+      return {
+        periodNum: p.num,
+        occPct,
+        bookedNights: booked,
+        pickup72hPct,
+        pickup72hNewNights,
+        pickup72hCancelNights,
+      };
     });
 
     const cleanCost = pr.clean_cost ?? 0;
