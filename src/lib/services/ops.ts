@@ -28,7 +28,7 @@ export interface HomeFeedPayload {
   compRefreshOk?: boolean;
   integritySummary?: string;
   pricingGroupId?: string;
-  pricingSignal?: 'raise' | 'trim' | 'floor';
+  pricingSignal?: 'raise' | 'trim' | 'gap' | 'floor';
   pricingPeriod?: string;
   pricingStartDate?: string;
   pricingEndDate?: string;
