@@ -598,8 +598,11 @@ export function PropertiesView({
   }, [selectedItem, selectedProp, stageTemplates, templateLang]);
 
   const selectedFaq = useMemo(
-    () => (selectedItem.kind === 'faq' ? faqs.find((f) => f.faq_key === selectedItem.key) || null : null),
-    [selectedItem, faqs]
+    () =>
+      selectedItem.kind === 'faq'
+        ? faqs.find((f) => f.faq_key === selectedItem.key && f.language === templateLang) || null
+        : null,
+    [selectedItem, faqs, templateLang]
   );
 
   // Sync draft when switching item/language/property, or when not actively editing (never wipe in-progress edits on SSE refresh)

@@ -651,7 +651,19 @@ export function upsertFaqTemplate(
   const reviewNote = needsReview ? input.reviewNote?.trim() || null : null;
 
   let rowId: number;
-  if (input.id) {
+  // Guard: only update by `input.id` if that row matches the exact requested (propertyId, language)
+  // so switching languages in the editor can NEVER overwrite another language's FAQ row.
+  const idMatch = input.id
+    ? (db
+        .prepare('SELECT id, property_id, language FROM faq_templates WHERE id = ?')
+        .get(input.id) as { id: number; property_id: number | null; language: string } | undefined)
+    : undefined;
+  const safeUpdateId =
+    idMatch && idMatch.language === input.language && (idMatch.property_id ?? null) === (input.propertyId ?? null)
+      ? idMatch.id
+      : undefined;
+
+  if (safeUpdateId) {
     db.prepare(
       `UPDATE faq_templates
        SET title = ?, body = ?, needs_review = ?, review_note = ?, sort_order = COALESCE(?, sort_order),
@@ -665,7 +677,7 @@ export function upsertFaqTemplate(
       input.sortOrder ?? null,
       actorEmail,
       now,
-      input.id
+      safeUpdateId
     );
     // Keep title consistent across all languages of the same FAQ key in this scope
     if (input.propertyId === null) {
@@ -679,7 +691,7 @@ export function upsertFaqTemplate(
          WHERE property_id = ? AND faq_key = ?`
       ).run(input.title.trim(), actorEmail, now, input.propertyId, cleanKey);
     }
-    rowId = input.id;
+    rowId = safeUpdateId;
   } else {
     const existing = db
       .prepare(
