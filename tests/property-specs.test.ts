@@ -80,7 +80,8 @@ describe('Structured Property Specs & Dining Removal', () => {
     assert.equal(tok.floors, 2);
     assert.equal(tok.bedrooms.length, 5);
     assert.equal(countTotalBeds(tok), 10);
-    assert.equal(tok.bedrooms[0].floor, 'NA');
+    assert.equal(tok.bedrooms[0].floor, '1F');
+    assert.equal(parsePropertySpecsJson('{}', 'SHIRAKABA').bedrooms[0].floor, 'NA');
 
     const lav = parsePropertySpecsJson('{}', 'LAVENDER');
     assert.equal(lav.bedrooms.length, 5);

@@ -272,12 +272,21 @@ export async function benchmarkGeminiCli(model: string): Promise<GeminiRunResult
   });
 }
 
-export async function generateGuestReplyDraft(input: {
+export interface GuestReplyDraftInput {
   propertyCode: string;
   propertyName: string;
   propertyNameJa?: string;
   checkin: string;
   checkout: string;
+  nights?: number;
+  adults?: number;
+  children?: number;
+  actTtl?: number | null;
+  status?: string;
+  ota?: string;
+  checkinTime?: string;
+  checkoutTime?: string;
+  propertyVariables?: Record<string, string>;
   guestFirst: string;
   guestLast?: string;
   language: MessageLang;
@@ -288,20 +297,16 @@ export async function generateGuestReplyDraft(input: {
   model: string;
   effort?: 'low' | 'medium' | 'high';
   allowFallback?: boolean;
-}): Promise<{
-  draft: string;
-  draftJa: string;
-  usedKbIds: number[];
-  provider: 'gemini-cli' | 'kb-fallback';
-  model: string;
-  effort: 'low' | 'medium' | 'high';
-  durationMs: number;
-  warning?: string;
-}> {
-  const effort = input.effort ?? 'medium';
+}
+
+const SENSITIVE_VAR_KEY = /(code|pin|lockbox|password|pass|secret|keybox)/i;
+
+export function buildGuestReplyPrompt(
+  input: GuestReplyDraftInput,
+  frame: { header: string; footer: string; guestDisplay: string },
+  jaFrame: { header: string; footer: string; guestDisplay: string }
+): string {
   const displayProp = input.propertyName;
-  const frame = buildMessageFrame(input.guestFirst, input.guestLast, displayProp, input.language);
-  const jaFrame = buildMessageFrame(input.guestFirst, input.guestLast, displayProp, 'ja');
 
   const kbBlock = input.kbEntries
     .slice(0, 120)
@@ -318,21 +323,55 @@ export async function generateGuestReplyDraft(input: {
     .map((m) => `[${m.direction.toUpperCase()} ${m.sent_at}] ${m.body_original}`)
     .join('\n');
 
-  const prompt = [
-    `You are a warm, polished, boutique Hokkaido short-term rental host assistant.`,
-    `Write a natural, helpful guest reply in language "${input.language}".`,
-    `Style & Hospitality Rules:`,
-    `- Follow the HOST INSTRUCTION completely if provided, turning bullet notes into smooth, warm, guest-friendly paragraphs (silently fix any typos in the host instruction).`,
-    `- Use ONLY verified Knowledge Base facts, Verified FAQs, reservation details, and the host's explicit instructions. Never invent policies, codes, or promises.`,
-    `- Keep paragraphs concise, reassuring, and easy to scan. End the message body with a warm, inviting closing line (e.g. "Please let us know if you have any other questions. We would love to host you!" for enquiries, or "Please feel free to let us know if you need anything else!" for confirmed guests).`,
-    `- Follow our exact M_Temp header and footer format:`,
-    `  * Opening line: ${frame.header}`,
-    `  * Closing lines:\n${frame.footer}`,
-    `Also provide a faithful, natural Japanese version in "draftJa" with the exact Japanese header (${jaFrame.header}) and footer (if language is "ja", draftJa equals draft).`,
+  const hasPriorHostReply = input.thread.some((m) => m.direction === 'host');
+  const isEnquiry = input.status === 'enquiry';
+  const partyCount =
+    input.actTtl && input.actTtl > 0
+      ? `${input.actTtl} guests`
+      : input.adults !== undefined
+        ? `${input.adults} adults${input.children ? ` + ${input.children} children` : ''}`
+        : 'unspecified';
+
+  const safeVars = Object.entries(input.propertyVariables || {})
+    .filter(([k, v]) => {
+      if (!v || !String(v).trim()) return false;
+      // Never leak door codes / lockbox PINs / Wi-Fi passwords to enquiries or cancelled bookings
+      if ((isEnquiry || input.status === 'cancelled') && SENSITIVE_VAR_KEY.test(k)) return false;
+      return true;
+    })
+    .map(([k, v]) => `${k}: ${String(v).trim()}`)
+    .join(' | ');
+
+  return [
+    `You are the owner-grade boutique hospitality assistant for Hokkaido Seasons (Furano, Otaru, Sapporo).`,
+    `Write a warm, direct, natural guest reply in language "${input.language}".`,
+    '',
+    `OWNER VOICE & HOSPITALITY PLAYBOOK (STRICTLY FOLLOW):`,
+    `1. Lead with the direct, concrete answer in sentence 1. Never open with stiff hotel filler.`,
+    `2. Follow-up awareness: ${hasPriorHostReply ? 'This is an ONGOING thread with prior host replies — skip "Thank you for reaching out to us"; open naturally (e.g., "Yes, ...", "Thank you for checking.", "Thank you for letting us know.").' : isEnquiry ? 'This is a NEW enquiry — open warmly with "Thank you for your enquiry."' : 'This is a FIRST reply to a confirmed guest — open warmly with "Thank you for your message."'}`,
+    `3. Follow HOST INSTRUCTION 100% if provided: turn rough bullet notes into smooth, warm, guest-friendly prose and silently fix any typos.`,
+    `4. Actionable alternatives on every "No" or limitation: whenever saying no (no dryer, no on-site luggage storage, no private parking, winter 2-car limit), immediately offer the verified practical alternative from KB/FAQs (nearby 24h coin laundry, JR station coin lockers, nearby paid parking with distance & approximate yen rate, extra stools, etc.).`,
+    `5. Early check-in / late check-out: NEVER promise in advance unless HOST INSTRUCTION explicitly approves it. Warmly acknowledge, ask for their planned arrival/departure time if not stated, and explain we will confirm once our cleaning team completes turnover.`,
+    `6. Zero hallucination & zero lazy deflection: check Property Specs, KB, FAQs, and Property Variables carefully before saying something is unavailable. NEVER invent policies, rates, codes, or promises. Only if a specific fact is genuinely missing from ALL sources AND no HOST INSTRUCTION covers it, answer what you can and insert [HOST TO CONFIRM: <exact missing detail>] instead of a generic "confirming with our team" deflection.`,
+    `7. Concise & scannable: match the owner's crisp rhythm — 2 to 4 short sentences for straightforward Q&As, or clean "- " bullets when listing multiple room/bed/parking specs. End with a natural, warm closing line.`,
+    `8. Exact M_Temp header & footer:`,
+    `   * Opening line: ${frame.header}`,
+    `   * Closing lines:\n${frame.footer}`,
+    `9. Also return a faithful, natural Japanese version in "draftJa" using header (${jaFrame.header}) and footer (if language is "ja", draftJa equals draft).`,
+    '',
+    `GOLD-STANDARD OWNER STYLE EXAMPLES (mirror this exact warmth, clarity, and brevity):`,
+    `- Example 1 (Parking enquiry): "Thank you for your enquiry.\n\nThere are two free parking spaces in front of the building, available on a first-come, first-served basis. If both spaces are taken, there is a paid public lot within 200 metres (approx. ¥600 / 12h or ¥700 / 24h; rates subject to change)."`,
+    `- Example 2 (Follow-up question): "Yes, the two free parking spaces in front of the building are for guests. No reservation is needed — they are available on a first-come, first-served basis."`,
+    `- Example 3 (Amenity not available + helpful alternative): "Thank you for your enquiry. Unfortunately, there is no washing machine or dryer inside the apartment. However, there are several 24-hour self-service coin laundries nearby with both washing and drying machines."`,
+    `- Example 4 (Early check-in request): "Thank you for your message. We are checking with our room preparation team on the possibility of an early check-in. Could you kindly let us know your planned arrival time? We will confirm availability as soon as turnover is complete."`,
+    '',
     `Return ONLY valid JSON: {"draft":"...","draftJa":"...","usedKbIds":[1,2]}`,
     '',
-    `PROPERTY: ${displayProp} (${input.propertyCode})`,
-    `STAY: ${input.checkin} to ${input.checkout} | Guest: ${frame.guestDisplay}`,
+    `RESERVATION CONTEXT:`,
+    `Property: ${displayProp} (${input.propertyCode}) | Status: ${input.status || 'confirmed'} | OTA: ${input.ota || 'Direct'}`,
+    `Stay: ${input.checkin} to ${input.checkout}${input.nights ? ` (${input.nights}n)` : ''} | Party: ${partyCount} | Guest: ${frame.guestDisplay}`,
+    `Standard Hours: Check-in ${input.checkinTime || '15:00'} / Check-out ${input.checkoutTime || '10:00'}`,
+    safeVars ? `Property Variables: ${safeVars}` : '',
     input.instruction ? `HOST INSTRUCTION: ${input.instruction}` : '',
     '',
     'VERIFIED KNOWLEDGE BASE:',
@@ -344,6 +383,24 @@ export async function generateGuestReplyDraft(input: {
   ]
     .filter(Boolean)
     .join('\n');
+}
+
+export async function generateGuestReplyDraft(input: GuestReplyDraftInput): Promise<{
+  draft: string;
+  draftJa: string;
+  usedKbIds: number[];
+  provider: 'gemini-cli' | 'kb-fallback';
+  model: string;
+  effort: 'low' | 'medium' | 'high';
+  durationMs: number;
+  warning?: string;
+}> {
+  const effort = input.effort ?? 'medium';
+  const displayProp = input.propertyName;
+  const frame = buildMessageFrame(input.guestFirst, input.guestLast, displayProp, input.language);
+  const jaFrame = buildMessageFrame(input.guestFirst, input.guestLast, displayProp, 'ja');
+
+  const prompt = buildGuestReplyPrompt(input, frame, jaFrame);
 
   let res = await runGeminiCli(prompt, {
     model: input.model,

@@ -788,6 +788,215 @@ export const MIGRATIONS: Migration[] = [
       WHERE airbnb_url LIKE '%/1356962836347855612%';
     `,
   },
+  {
+    version: 17,
+    name: 'backfill_owner_verified_kb_facts',
+    sql: `
+      -- 1. Shirakaba: verified from owner's own sent replies (washer only / no clothes dryer; 1F bedroom extra dining stools)
+      UPDATE properties
+      SET specs_json = replace(specs_json, '"laundry":"NA"', '"laundry":"Washer only"'),
+          updated_at = datetime('now')
+      WHERE code = 'SHIRAKABA' AND specs_json LIKE '%"laundry":"NA"%';
+
+      INSERT INTO kb_entries (scope, region, property_id, category, question, answer_en, answer_ja, status, source_type, source_ref, evidence_status, updated_by, updated_at)
+      SELECT 'property', p.region, p.id, 'amenities',
+             'Clothes Dryer & Dining Seating (Verified)',
+             '• Washing machine is provided, but there is NO clothes dryer at Shirakaba.\n• Extra dining stools are stored in the 1F bedroom and can be placed at both ends of the dining table and between chairs (seats ~8 guests comfortably).',
+             '• 洗濯機はございますが、衣類乾燥機はございません。\n• 1階寝室に予備のスツールをご用意しており、ダイニングテーブルの両端や椅子の間に追加して約8名様までお座りいただけます。',
+             'active', 'manual', 'owner_sent_replies_2026', 'verified', 'migration-v17', datetime('now')
+      FROM properties p
+      WHERE p.code = 'SHIRAKABA'
+        AND NOT EXISTS (
+          SELECT 1 FROM kb_entries k WHERE k.property_id = p.id AND k.question = 'Clothes Dryer & Dining Seating (Verified)'
+        );
+
+      -- 2. PIER6 (101/103/202/203): verified parking details & nearby 24h coin laundries
+      INSERT INTO kb_entries (scope, region, property_id, category, question, answer_en, answer_ja, status, source_type, source_ref, evidence_status, updated_by, updated_at)
+      SELECT 'property', p.region, p.id, 'parking',
+             'Guest Parking Spaces & Nearby Public Lots (Verified)',
+             '• Two free guest parking spaces are available directly in front of the PIER6 building on a first-come, first-served basis (no reservation needed).\n• If both spaces are taken, there is a paid public parking lot within 200 metres costing approximately ¥600 / 12h or ¥700 / 24h (rates subject to operator change).',
+             '• 建物前に宿泊者様用の無料駐車スペースが2台分ございます（先着順・予約不要）。\n• 満車の場合は、建物から200m以内に有料駐車場がございます（目安：12時間 約600円／24時間 約700円、料金は変更となる場合があります）。',
+             'active', 'manual', 'owner_sent_replies_2026', 'verified', 'migration-v17', datetime('now')
+      FROM properties p
+      WHERE p.code IN ('PIER6-101', 'PIER6-103', 'PIER6-202', 'PIER6-203')
+        AND NOT EXISTS (
+          SELECT 1 FROM kb_entries k WHERE k.property_id = p.id AND k.question = 'Guest Parking Spaces & Nearby Public Lots (Verified)'
+        );
+
+      INSERT INTO kb_entries (scope, region, property_id, category, question, answer_en, answer_ja, status, source_type, source_ref, evidence_status, updated_by, updated_at)
+      SELECT 'property', p.region, p.id, 'amenities',
+             'Laundry & Coin Laundry Nearby (Verified)',
+             '• There is no washing machine or dryer inside the PIER6 apartment.\n• Several 24-hour self-service coin laundries with both washing and drying machines are located nearby.',
+             '• 室内に洗濯機・乾燥機はございません。\n• 近隣に洗濯・乾燥機を備えた24時間営業のコインランドリーが複数ございます。',
+             'active', 'manual', 'owner_sent_replies_2026', 'verified', 'migration-v17', datetime('now')
+      FROM properties p
+      WHERE p.code IN ('PIER6-101', 'PIER6-103', 'PIER6-202', 'PIER6-203')
+        AND NOT EXISTS (
+          SELECT 1 FROM kb_entries k WHERE k.property_id = p.id AND k.question = 'Laundry & Coin Laundry Nearby (Verified)'
+        );
+
+      -- 3. Tokinoma: verified winter parking, snow removal, auto detergent, ski bus/taxi, and pre-checkin deliveries
+      INSERT INTO kb_entries (scope, region, property_id, category, question, answer_en, answer_ja, status, source_type, source_ref, evidence_status, updated_by, updated_at)
+      SELECT 'property', p.region, p.id, 'parking',
+             'Winter Parking Capacity & Snow Removal (Verified)',
+             '• From December to March, snow is ploughed and banked to one side, so the driveway comfortably fits 2 cars (larger in warmer months).\n• Regular snow removal service is provided in winter (exact clearing dates/times vary with snowfall).\n• Snow shovels and clearing tools are kept near the entrance for guest use during sudden or heavy snowfall.',
+             '• 冬季（12月〜3月頃）は除雪・排雪の雪山のため、敷地内駐車は2台が快適にご利用いただける目安です（夏季はより広く利用可能）。\n• 冬季は定期的に除雪サービスを行っておりますが、正確な日時は降雪状況により変動します。\n• 玄関付近にスコップ等の除雪用具をご用意しておりますので、急な降雪時はご自由にお使いいただけます。',
+             'active', 'manual', 'owner_sent_replies_2026', 'verified', 'migration-v17', datetime('now')
+      FROM properties p
+      WHERE p.code = 'TOKINOMA'
+        AND NOT EXISTS (
+          SELECT 1 FROM kb_entries k WHERE k.property_id = p.id AND k.question = 'Winter Parking Capacity & Snow Removal (Verified)'
+        );
+
+      INSERT INTO kb_entries (scope, region, property_id, category, question, answer_en, answer_ja, status, source_type, source_ref, evidence_status, updated_by, updated_at)
+      SELECT 'property', p.region, p.id, 'transit',
+             'Ski Resort Shuttle Bus, Taxi, Laundry & Pre-Check-in Deliveries (Verified)',
+             '• Ski resort access: Bus stop is ~10 min walk with regular buses to the gondola station, or ~5 min by taxi.\n• Washing machine has built-in laundry detergent that dispenses automatically.\n• No on-site staff, so we cannot receive or store luggage, snowboards, or parcels before check-in.',
+             '• スキー場アクセス：ゴンドラ駅行きの定期バス停まで徒歩約10分、タクシーで約5分です。\n• 洗濯機は洗剤自動投入機能付きです。\n• 現地常駐スタッフがいないため、チェックイン前のお荷物・スノーボード・宅配便の受け取り・お預かりには対応しておりません。',
+             'active', 'manual', 'owner_sent_replies_2026', 'verified', 'migration-v17', datetime('now')
+      FROM properties p
+      WHERE p.code = 'TOKINOMA'
+        AND NOT EXISTS (
+          SELECT 1 FROM kb_entries k WHERE k.property_id = p.id AND k.question = 'Ski Resort Shuttle Bus, Taxi, Laundry & Pre-Check-in Deliveries (Verified)'
+        );
+    `,
+  },
+  {
+    version: 18,
+    name: 'fill_live_booking_verified_specs_tokinoma_shirakaba_pier6',
+    sql: `
+      -- Fill verified live Booking.com specs for Tokinoma, Shirakaba, PIER6-101/103/202/203 (2026-12-07 audit)
+      UPDATE properties
+      SET specs_json = replace(
+            replace(
+              replace(specs_json, '"permitNo":"NA"', '"permitNo":"上富生第53-35号指令"'),
+              '"barrierFree":"NA"', '"barrierFree":"Yes"'
+            ),
+            '"kitchen":"Full"', '"kitchen":"Full (IH)"'
+          ),
+          updated_at = datetime('now')
+      WHERE code = 'TOKINOMA' AND specs_json LIKE '{%';
+
+      UPDATE properties
+      SET specs_json = '{"unitType":"House","floors":2,"unitFloor":"NA","access":"Ground","areaSqm":90,"maxGuests":12,"permitNo":"樽衛指令第92号","bedrooms":[{"name":"BR1","floor":"NA","doubles":2,"singles":0,"sofaBeds":0,"bunkBeds":0,"note":"Verify floor"},{"name":"BR2","floor":"NA","doubles":3,"singles":0,"sofaBeds":0,"bunkBeds":0,"note":"Verify 2 vs 3 doubles"},{"name":"BR3","floor":"NA","doubles":0,"singles":2,"sofaBeds":0,"bunkBeds":0,"note":"Verify floor"}],"toilets":[{"label":"Toilet 1","floor":"NA","washlet":"Yes"},{"label":"Toilet 2","floor":"NA","washlet":"Yes"}],"baths":[{"label":"Bath 1","floor":"NA","type":"Tub + Shower","barrierFree":"NA"},{"label":"Shower 1","floor":"NA","type":"Shower only","barrierFree":"NA"}],"kitchen":"Full","laundry":"Washer only","ac":"Yes","heating":"Yes","tvCount":1,"parkingSpaces":"0 (paid nearby)","skiStorage":"No","barrierFree":"NA","smoking":"No","pets":"No","babyCot":"On request","towels":"1 bath + 1 face / guest","condiments":"No"}',
+          updated_at = datetime('now')
+      WHERE code = 'SHIRAKABA' AND (specs_json IS NULL OR trim(specs_json) = '' OR trim(specs_json) = '{}');
+
+      UPDATE properties
+      SET specs_json = replace(specs_json, '"permitNo":"NA"', '"permitNo":"衛指令第４０号"'),
+          updated_at = datetime('now')
+      WHERE code IN ('PIER6-101', 'PIER6-103') AND specs_json LIKE '%"permitNo":"NA"%';
+
+      UPDATE properties
+      SET specs_json = '{"unitType":"Suite","floors":2,"unitFloor":"2F","access":"Stairs","areaSqm":56,"maxGuests":8,"permitNo":"衛指令第４０号","bedrooms":[{"name":"BR1","floor":"2F","doubles":2,"singles":0,"sofaBeds":0,"bunkBeds":1,"note":""},{"name":"BR2","floor":"2F","doubles":1,"singles":0,"sofaBeds":0,"bunkBeds":0,"note":""}],"toilets":[{"label":"Toilet 1","floor":"2F","washlet":"Yes"},{"label":"Toilet 2","floor":"2F","washlet":"Yes"}],"baths":[{"label":"Bath 1","floor":"2F","type":"Tub + Shower","barrierFree":"No"},{"label":"Bath 2","floor":"2F","type":"Tub + Shower","barrierFree":"No"}],"kitchen":"Kitchenette","laundry":"None","ac":"Yes","heating":"Yes","tvCount":1,"parkingSpaces":"2 (shared first-come)","skiStorage":"No","barrierFree":"No","smoking":"No","pets":"No","babyCot":"No","towels":"1 bath + 1 face / guest","condiments":"No"}',
+          updated_at = datetime('now')
+      WHERE code = 'PIER6-202' AND specs_json LIKE '%"bedrooms":[]%';
+
+      UPDATE properties
+      SET specs_json = '{"unitType":"Suite","floors":2,"unitFloor":"2F","access":"Stairs","areaSqm":38,"maxGuests":6,"permitNo":"衛指令第４０号","bedrooms":[{"name":"BR1","floor":"2F","doubles":2,"singles":0,"sofaBeds":0,"bunkBeds":1,"note":""}],"toilets":[{"label":"Toilet 1","floor":"2F","washlet":"Yes"}],"baths":[{"label":"Bath 1","floor":"2F","type":"Shower only","barrierFree":"No"}],"kitchen":"Kitchenette","laundry":"None","ac":"Yes","heating":"Yes","tvCount":1,"parkingSpaces":"2 (shared first-come)","skiStorage":"No","barrierFree":"No","smoking":"No","pets":"No","babyCot":"No","towels":"1 bath + 1 face / guest","condiments":"No"}',
+          updated_at = datetime('now')
+      WHERE code = 'PIER6-203' AND specs_json LIKE '%"bedrooms":[]%';
+
+      -- Add verified appliance & policy details from live Booking.com listings
+      INSERT INTO kb_entries (scope, region, property_id, category, question, answer_en, answer_ja, status, source_type, source_ref, evidence_status, updated_by, updated_at)
+      SELECT 'property', p.region, p.id, 'amenities',
+             'Full Kitchen Appliances & Permit (Booking.com Verified)',
+             '• Full kitchen includes stovetop, refrigerator, microwave, toaster, coffee machine, and electric kettle (no rice cooker, oven, or dishwasher listed).\n• Heating and cooling air-conditioning in every bedroom and living area.\n• Washing machine, drying rack, and iron provided (no clothes dryer).\n• Quiet hours: 22:00–08:00. Licence: 樽衛指令第92号.',
+             '• フルキッチン完備（コンロ・冷蔵庫・電子レンジ・トースター・コーヒーメーカー・電気ケトル。炊飯器・オーブン・食洗機なし）。\n• 各寝室・リビングに冷暖房エアコン完備。\n• 洗濯機・物干しラック・アイロンあり（衣類乾燥機なし）。\n• 静粛時間：22:00〜08:00。許可番号：樽衛指令第92号。',
+             'active', 'manual', 'https://www.booking.com/hotel/jp/shirakaba-otaru.en-gb.html', 'verified', 'migration-v18', datetime('now')
+      FROM properties p
+      WHERE p.code = 'SHIRAKABA'
+        AND NOT EXISTS (
+          SELECT 1 FROM kb_entries k WHERE k.property_id = p.id AND k.question = 'Full Kitchen Appliances & Permit (Booking.com Verified)'
+        );
+
+      INSERT INTO kb_entries (scope, region, property_id, category, question, answer_en, answer_ja, status, source_type, source_ref, evidence_status, updated_by, updated_at)
+      SELECT 'property', p.region, p.id, 'amenities',
+             'Kitchenette Appliances, Climate & Permit (Booking.com Verified)',
+             '• Kitchenette only: refrigerator, microwave, electric kettle, and dining table (NO stovetop, oven, toaster, or rice cooker).\n• Air conditioning, winter heating, and free high-speed Wi-Fi in all units.\n• Quiet hours: 22:00–07:00. Check-in 15:00–23:30 / Check-out until 10:00. Licence: 衛指令第４０号.',
+             '• 簡易キッチン（冷蔵庫・電子レンジ・電気ケトル・ダイニングテーブルのみ。コンロ・オーブン・トースター・炊飯器なし）。\n• 全室エアコン・冬季暖房・無料高速Wi-Fi完備。\n• 静粛時間：22:00〜07:00。チェックイン15:00〜23:30／チェックアウト10:00まで。許可番号：衛指令第４０号。',
+             'active', 'manual', 'https://www.booking.com/hotel/jp/pier-6.en-gb.html', 'verified', 'migration-v18', datetime('now')
+      FROM properties p
+      WHERE p.code IN ('PIER6-101', 'PIER6-103', 'PIER6-202', 'PIER6-203')
+        AND NOT EXISTS (
+          SELECT 1 FROM kb_entries k WHERE k.property_id = p.id AND k.question = 'Kitchenette Appliances, Climate & Permit (Booking.com Verified)'
+        );
+
+      INSERT INTO kb_entries (scope, region, property_id, category, question, answer_en, answer_ja, status, source_type, source_ref, evidence_status, updated_by, updated_at)
+      SELECT 'property', p.region, p.id, 'amenities',
+             'Full Kitchen Appliances, Barrier-Free Bath & Permit (Booking.com Verified)',
+             '• Full kitchen with island counter, induction cooktop, full-size fridge, microwave, rice cooker, toaster oven, coffee maker, kettle, full cookware, and children''s tableware (no seasonings/oil).\n• 1F barrier-free bathing area (bathtub + separate shower) + 2 ground-floor bedrooms + 3 modern washlet toilets.\n• Washer-dryer combo with built-in automatic detergent + drying rack.\n• Quiet hours: 22:00–07:00. Licence: 上富生第53-35号指令.',
+             '• アイランドキッチン完備（IHコンロ・大型冷蔵庫・電子レンジ・炊飯器・トースターオーブン・コーヒーメーカー・電気ケトル・調理器具・子ども用食器。調味料・油なし）。\n• 1階バリアフリー浴室（浴槽＋独立シャワールーム）・1階寝室2室・最新ウォシュレット付きトイレ3室。\n• 洗剤自動投入付き洗濯乾燥機・物干しラック完備。\n• 静粛時間：22:00〜07:00。許可番号：上富生第53-35号指令。',
+             'active', 'manual', 'https://www.booking.com/hotel/jp/tokinoma.en-gb.html', 'verified', 'migration-v18', datetime('now')
+      FROM properties p
+      WHERE p.code = 'TOKINOMA'
+        AND NOT EXISTS (
+          SELECT 1 FROM kb_entries k WHERE k.property_id = p.id AND k.question = 'Full Kitchen Appliances, Barrier-Free Bath & Permit (Booking.com Verified)'
+        );
+    `,
+  },
+  {
+    version: 19,
+    name: 'fix_otaru_actual_clean_costs',
+    sql: `
+      -- Correct the 5 Otaru units' property_economics.clean_cost from assumed (guest_fee * 0.845)
+      -- to verified actual cleaner invoice costs matching M_Var act_clean:
+      -- SHIRAKABA 22000, PIER6-101 12000, PIER6-103 6600, PIER6-202 13000, PIER6-203 10500.
+      UPDATE property_economics
+      SET clean_cost = 22000,
+          clean_cost_note = 'Verified actual cleaner cost',
+          updated_by = 'migration-v19',
+          updated_at = datetime('now')
+      WHERE property_id = (SELECT id FROM properties WHERE code = 'SHIRAKABA');
+
+      UPDATE property_economics
+      SET clean_cost = 12000,
+          clean_cost_note = 'Verified actual cleaner cost',
+          updated_by = 'migration-v19',
+          updated_at = datetime('now')
+      WHERE property_id = (SELECT id FROM properties WHERE code = 'PIER6-101');
+
+      UPDATE property_economics
+      SET clean_cost = 6600,
+          clean_cost_note = 'Verified actual cleaner cost',
+          updated_by = 'migration-v19',
+          updated_at = datetime('now')
+      WHERE property_id = (SELECT id FROM properties WHERE code = 'PIER6-103');
+
+      UPDATE property_economics
+      SET clean_cost = 13000,
+          clean_cost_note = 'Verified actual cleaner cost',
+          updated_by = 'migration-v19',
+          updated_at = datetime('now')
+      WHERE property_id = (SELECT id FROM properties WHERE code = 'PIER6-202');
+
+      UPDATE property_economics
+      SET clean_cost = 10500,
+          clean_cost_note = 'Verified actual cleaner cost',
+          updated_by = 'migration-v19',
+          updated_at = datetime('now')
+      WHERE property_id = (SELECT id FROM properties WHERE code = 'PIER6-203');
+
+      -- Retroactively fix synced reservations on those 5 Otaru units that still carry the old assumed clean cost
+      UPDATE reservations
+      SET act_clean = (SELECT e.clean_cost FROM property_economics e WHERE e.property_id = reservations.property_id),
+          margin = CASE
+            WHEN payout IS NOT NULL THEN ROUND(
+              payout
+              - (SELECT e.clean_cost FROM property_economics e WHERE e.property_id = reservations.property_id)
+              - COALESCE(mgmt_fee, 0)
+            )
+            ELSE margin
+          END
+      WHERE (
+        (property_id = (SELECT id FROM properties WHERE code = 'SHIRAKABA') AND (act_clean IS NULL OR act_clean = 30251))
+        OR (property_id = (SELECT id FROM properties WHERE code = 'PIER6-101') AND (act_clean IS NULL OR act_clean = 18370))
+        OR (property_id = (SELECT id FROM properties WHERE code = 'PIER6-103') AND (act_clean IS NULL OR act_clean = 14196))
+        OR (property_id = (SELECT id FROM properties WHERE code = 'PIER6-202') AND (act_clean IS NULL OR act_clean = 20365))
+        OR (property_id = (SELECT id FROM properties WHERE code = 'PIER6-203') AND (act_clean IS NULL OR act_clean = 17880))
+      );
+    `,
+  },
 ];
 
 export function runMigrations(db: DatabaseSync): void {
