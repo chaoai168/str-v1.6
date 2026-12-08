@@ -131,6 +131,28 @@ test('getActiveFaqsForAi merges Property + Global FAQs with property override an
     assert.equal(laundry.body, 'Shirakaba has a washing machine only (no dryer).');
     assert.ok(luggage);
     assert.equal(luggage.body, 'Luggage drop-off available from 11:00.');
+
+    // Regression: saving zh-CN with a stale EN row id must NEVER overwrite the EN row
+    const enRow = upsertFaqTemplate(
+      db,
+      { propertyId: null, faqKey: 'early_will_test', title: 'Early Chk-in - Will', language: 'en', body: 'Dear Alex, ready by 12:00.' },
+      owner.email
+    );
+    const zhRow = upsertFaqTemplate(
+      db,
+      {
+        id: enRow.id, // stale EN id from UI language switch
+        propertyId: null,
+        faqKey: 'early_will_test',
+        title: 'Early Chk-in - Will',
+        language: 'zh-CN',
+        body: '亲爱的 Alex，12:00 准备就绪。',
+      },
+      owner.email
+    );
+    assert.notEqual(zhRow.id, enRow.id);
+    const enAfter = db.prepare('SELECT body FROM faq_templates WHERE id = ?').get(enRow.id) as { body: string };
+    assert.equal(enAfter.body, 'Dear Alex, ready by 12:00.');
   } finally {
     closeDbForTests();
     fs.rmSync(dir, { recursive: true, force: true });
