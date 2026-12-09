@@ -768,6 +768,10 @@ export function MessagesView({
 
   async function handleComposeAction(action: string) {
     if (!action || !selectedId) return;
+    if (action === 'reset_lock') {
+      await handleSendLockAction('reset');
+      return;
+    }
     if (action === 'clear') {
       setComposeForReservation(selectedId, { body: '', template: selectedTemplate });
       setComposeBody('');
@@ -1191,6 +1195,9 @@ export function MessagesView({
                   <option value="retire" disabled={activeRes.status !== 'enquiry'}>
                     Retire Enquiry
                   </option>
+                  <option value="reset_lock" disabled={!detail?.uncertainSendLock || lockBusy !== null}>
+                    Reset Lock
+                  </option>
                 </select>
 
                 <select
@@ -1272,45 +1279,6 @@ export function MessagesView({
                   <span className="truncate">{sending ? 'Sending…' : 'Send'}</span>
                 </button>
               </div>
-
-              {detail?.uncertainSendLock && (
-                <div
-                  className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl border text-xs"
-                  style={{
-                    backgroundColor: 'rgba(245, 158, 11, 0.10)',
-                    borderColor: 'rgba(245, 158, 11, 0.35)',
-                  }}
-                >
-                  <span
-                    className="font-medium truncate"
-                    style={{ color: '#f59e0b' }}
-                    title={detail.uncertainSendLock.errorDetail || 'Earlier send had an uncertain delivery outcome'}
-                  >
-                    Send lock active — verify or reset after checking OTA/B24
-                  </span>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      disabled={lockBusy !== null}
-                      onClick={() => void handleSendLockAction('verify')}
-                      title="Check Beds24 automatically to see if the message was delivered"
-                      className="apple-btn !min-h-[28px] h-7 px-2.5 text-xs"
-                    >
-                      {lockBusy === 'verify' ? 'Checking…' : 'Verify'}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={lockBusy !== null}
-                      onClick={() => void handleSendLockAction('reset')}
-                      title="Manually reset send lock after confirming on OTA or Beds24"
-                      className="apple-btn !min-h-[28px] h-7 px-2.5 text-xs"
-                      style={{ color: '#f59e0b' }}
-                    >
-                      {lockBusy === 'reset' ? 'Resetting…' : 'Reset Lock'}
-                    </button>
-                  </div>
-                </div>
-              )}
 
               <div
                 className="min-h-[18px] text-xs truncate"

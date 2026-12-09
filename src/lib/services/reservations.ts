@@ -752,7 +752,7 @@ export async function executeSendMessage(
     .prepare(`SELECT id FROM drafts WHERE reservation_id = ? AND state = 'check' LIMIT 1`)
     .get(input.reservationId) as { id: number } | undefined;
   if (uncertain) {
-    throw new Error('Earlier send has an uncertain outcome. Click Verify or Reset Lock below before sending again.');
+    throw new Error('Earlier send has an uncertain outcome. Check OTA/Beds24, then use Action → Reset Lock before sending again.');
   }
 
   const targetLabel = `${res.property_code} · ${res.guest_first}${input.templateKey ? ` (${input.templateKey.replace('_', ' ')})` : ''}`;
