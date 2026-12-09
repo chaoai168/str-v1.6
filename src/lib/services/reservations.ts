@@ -284,12 +284,30 @@ export function getReservationDetail(
     )?.body ||
     null;
 
+  const uncertainDraft = db
+    .prepare(
+      `SELECT id, template_key, error_detail, updated_at FROM drafts
+       WHERE reservation_id = ? AND state IN ('check', 'sending')
+       ORDER BY updated_at DESC LIMIT 1`
+    )
+    .get(reservationId) as
+    | { id: number; template_key: string | null; error_detail: string | null; updated_at: string }
+    | undefined;
+
   return {
     reservation: row,
     stages,
     messages,
     activeDraft: activeDraft ?? null,
     lastAiInstruction,
+    uncertainSendLock: uncertainDraft
+      ? {
+          draftId: uncertainDraft.id,
+          templateKey: uncertainDraft.template_key,
+          errorDetail: uncertainDraft.error_detail,
+          updatedAt: uncertainDraft.updated_at,
+        }
+      : null,
   };
 }
 
@@ -734,7 +752,7 @@ export async function executeSendMessage(
     .prepare(`SELECT id FROM drafts WHERE reservation_id = ? AND state = 'check' LIMIT 1`)
     .get(input.reservationId) as { id: number } | undefined;
   if (uncertain) {
-    throw new Error('Earlier send has an uncertain outcome. Run Verify in Status before sending again.');
+    throw new Error('Earlier send has an uncertain outcome. Click Verify or Reset Lock below before sending again.');
   }
 
   const targetLabel = `${res.property_code} · ${res.guest_first}${input.templateKey ? ` (${input.templateKey.replace('_', ' ')})` : ''}`;
@@ -950,4 +968,128 @@ export async function verifyJobOutcome(
     errorMessage: verification.detail,
   });
   return { job: updated, verifiedDelivered: false, detail: verification.detail };
+}
+
+/**
+ * Verifies any uncertain ('check'/'sending') send lock directly on a reservation against live Beds24.
+ * If delivered -> marks draft sent & stage Y_Sent; if not delivered -> clears lock so user can press Send.
+ */
+export async function verifyReservationSendLock(
+  db: DatabaseSync,
+  user: UserSessionInfo,
+  reservationId: number
+): Promise<{ verifiedDelivered: boolean; unlocked: boolean; detail: string }> {
+  const res = loadOwnedReservation(db, user, reservationId);
+  if (!res) throw new Error('Reservation not found');
+
+  const checkDraft = db
+    .prepare(
+      `SELECT * FROM drafts
+       WHERE reservation_id = ? AND state IN ('check', 'sending')
+       ORDER BY updated_at DESC LIMIT 1`
+    )
+    .get(res.id) as DraftRecord | undefined;
+
+  if (!checkDraft) {
+    return { verifiedDelivered: false, unlocked: true, detail: 'No active send lock on this reservation.' };
+  }
+
+  const openJobs = db
+    .prepare(
+      `SELECT id FROM jobs
+       WHERE reservation_id = ? AND action = 'send_message' AND status IN ('check', 'running')`
+    )
+    .all(res.id) as Array<{ id: string }>;
+
+  const verification = await verifyUncertainMessageDelivery(db, {
+    reservationId: res.id,
+    beds24BookingId: res.beds24_ref,
+    expectedBody: checkDraft.body,
+  });
+
+  const now = new Date().toISOString();
+  if (verification.confirmedDelivered) {
+    db.prepare(
+      `UPDATE drafts SET state = 'sent', beds24_message_id = ?, error_detail = NULL, updated_at = ? WHERE id = ?`
+    ).run(verification.beds24MessageId, now, checkDraft.id);
+    if (checkDraft.template_key) {
+      db.prepare(
+        `UPDATE reservation_stages
+         SET status = 'Y_Sent', sent_at = COALESCE(sent_at, ?), updated_at = ?
+         WHERE reservation_id = ? AND stage_key = ?`
+      ).run(now, now, res.id, checkDraft.template_key);
+    }
+    for (const j of openJobs) {
+      completeJob(db, j.id, { status: 'completed', summary: `Verified delivered: ${verification.detail}` });
+    }
+    recordAudit(db, user.email, 'verify_send_lock', 'reservation', res.id, null, {
+      verifiedDelivered: true,
+      draftId: checkDraft.id,
+      detail: verification.detail,
+    });
+    emitAppEvent({ type: 'message_added', reservationId: res.id, propertyId: res.property_id });
+    return { verifiedDelivered: true, unlocked: true, detail: verification.detail };
+  }
+
+  db.prepare(
+    `UPDATE drafts SET state = 'draft', error_detail = NULL, updated_at = ?
+     WHERE reservation_id = ? AND state IN ('check', 'sending')`
+  ).run(now, res.id);
+  for (const j of openJobs) {
+    completeJob(db, j.id, {
+      status: 'failed',
+      summary: `Verified not delivered: ${verification.detail}`,
+      errorMessage: verification.detail,
+    });
+  }
+  recordAudit(db, user.email, 'verify_send_lock', 'reservation', res.id, null, {
+    verifiedDelivered: false,
+    draftId: checkDraft.id,
+    detail: verification.detail,
+  });
+  emitAppEvent({ type: 'reservation_updated', reservationId: res.id, propertyId: res.property_id });
+  return { verifiedDelivered: false, unlocked: true, detail: verification.detail };
+}
+
+/**
+ * Manual owner override after checking OTA / Beds24 directly:
+ * resets any 'check'/'sending' send lock back to editable 'draft' so Send can be pressed again.
+ */
+export function resetReservationSendLock(
+  db: DatabaseSync,
+  user: UserSessionInfo,
+  reservationId: number
+): { unlocked: boolean; clearedCount: number } {
+  const res = loadOwnedReservation(db, user, reservationId);
+  if (!res) throw new Error('Reservation not found');
+
+  const now = new Date().toISOString();
+  const upd = db
+    .prepare(
+      `UPDATE drafts
+       SET state = 'draft', error_detail = NULL, updated_at = ?
+       WHERE reservation_id = ? AND state IN ('check', 'sending')`
+    )
+    .run(now, res.id);
+
+  const openJobs = db
+    .prepare(
+      `SELECT id FROM jobs
+       WHERE reservation_id = ? AND action = 'send_message' AND status IN ('check', 'running')`
+    )
+    .all(res.id) as Array<{ id: string }>;
+  for (const j of openJobs) {
+    completeJob(db, j.id, {
+      status: 'failed',
+      summary: 'Send lock manually reset by user after checking OTA/Beds24.',
+      errorMessage: 'Send lock manually reset by user.',
+    });
+  }
+
+  recordAudit(db, user.email, 'reset_send_lock', 'reservation', res.id, null, {
+    clearedDrafts: Number(upd.changes || 0),
+    clearedJobs: openJobs.length,
+  });
+  emitAppEvent({ type: 'reservation_updated', reservationId: res.id, propertyId: res.property_id });
+  return { unlocked: true, clearedCount: Number(upd.changes || 0) };
 }

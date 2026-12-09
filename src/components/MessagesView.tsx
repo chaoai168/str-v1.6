@@ -58,6 +58,12 @@ interface ReservationDetailPayload {
   messages: MessageRecord[];
   activeDraft?: { body: string; template_key: string | null } | null;
   lastAiInstruction?: string | null;
+  uncertainSendLock?: {
+    draftId: number;
+    templateKey: string | null;
+    errorDetail: string | null;
+    updatedAt: string;
+  } | null;
 }
 
 function formatShortRange(checkin: string, checkout: string): string {
@@ -696,6 +702,9 @@ export function MessagesView({
       if (!res.ok) {
         sendIntentKeysRef.current.delete(targetId);
         showBrief(data.error || `Send failed (${targetGuest})`, true);
+        if (String(data.error || '').toLowerCase().includes('uncertain')) {
+          await loadDetail(targetId, true);
+        }
         return;
       }
       if (data.job?.status === 'completed') {
@@ -717,6 +726,43 @@ export function MessagesView({
       showBrief(`Send failed (${targetGuest}) — verify thread before retrying`, true);
     } finally {
       setSendingIds((prev) => prev.filter((id) => id !== targetId));
+    }
+  }
+
+  const [lockBusy, setLockBusy] = useState<'verify' | 'reset' | null>(null);
+
+  async function handleSendLockAction(action: 'verify' | 'reset') {
+    if (!selectedId || lockBusy) return;
+    const targetId = selectedId;
+    setLockBusy(action);
+    try {
+      const res = await fetch(`/api/reservations/${targetId}/verify-send`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        verifiedDelivered?: boolean;
+        detail?: string;
+        error?: string;
+      };
+      if (!res.ok) {
+        showBrief(data.error || 'Action failed', true);
+        return;
+      }
+      if (action === 'reset') {
+        showBrief('Send lock reset — ready to send');
+      } else if (data.verifiedDelivered) {
+        showBrief('Verified: already delivered to guest');
+      } else {
+        showBrief('Verified: not delivered — lock cleared, ready to send');
+      }
+      await Promise.all([loadList(), loadDetail(targetId, true)]);
+    } catch {
+      showBrief('Network error while checking send lock', true);
+    } finally {
+      setLockBusy(null);
     }
   }
 
@@ -1226,6 +1272,45 @@ export function MessagesView({
                   <span className="truncate">{sending ? 'Sending…' : 'Send'}</span>
                 </button>
               </div>
+
+              {detail?.uncertainSendLock && (
+                <div
+                  className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl border text-xs"
+                  style={{
+                    backgroundColor: 'rgba(245, 158, 11, 0.10)',
+                    borderColor: 'rgba(245, 158, 11, 0.35)',
+                  }}
+                >
+                  <span
+                    className="font-medium truncate"
+                    style={{ color: '#f59e0b' }}
+                    title={detail.uncertainSendLock.errorDetail || 'Earlier send had an uncertain delivery outcome'}
+                  >
+                    Send lock active — verify or reset after checking OTA/B24
+                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={lockBusy !== null}
+                      onClick={() => void handleSendLockAction('verify')}
+                      title="Check Beds24 automatically to see if the message was delivered"
+                      className="apple-btn !min-h-[28px] h-7 px-2.5 text-xs"
+                    >
+                      {lockBusy === 'verify' ? 'Checking…' : 'Verify'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={lockBusy !== null}
+                      onClick={() => void handleSendLockAction('reset')}
+                      title="Manually reset send lock after confirming on OTA or Beds24"
+                      className="apple-btn !min-h-[28px] h-7 px-2.5 text-xs"
+                      style={{ color: '#f59e0b' }}
+                    >
+                      {lockBusy === 'reset' ? 'Resetting…' : 'Reset Lock'}
+                    </button>
+                  </div>
+                </div>
+              )}
 
               <div
                 className="min-h-[18px] text-xs truncate"
