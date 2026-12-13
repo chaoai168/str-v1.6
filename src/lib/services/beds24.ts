@@ -115,7 +115,11 @@ async function getBeds24PriceAccessToken(forceRefresh = false): Promise<string> 
   return data.token;
 }
 
-async function beds24GetAllPages(initialUrl: string, maxPages = 30): Promise<Array<Record<string, unknown>>> {
+async function beds24GetAllPages(
+  initialUrl: string,
+  maxPages = 30,
+  minCreditsRemaining = 35
+): Promise<Array<Record<string, unknown>>> {
   let url: string | null = initialUrl;
   const seen = new Set<string>();
   const rows: Array<Record<string, unknown>> = [];
@@ -143,7 +147,7 @@ async function beds24GetAllPages(initialUrl: string, maxPages = 30): Promise<Arr
     }
 
     const remaining = res.headers.get('x-five-min-limit-remaining');
-    if (remaining !== null && remaining !== '' && Number(remaining) < 20) {
+    if (remaining !== null && remaining !== '' && Number(remaining) < minCreditsRemaining) {
       throw new Error(`Beds24 API credits low (${remaining} remaining); stopped safely.`);
     }
 
@@ -413,15 +417,58 @@ export async function runIncrementalSync(db: DatabaseSync): Promise<Beds24SyncSu
     (db.prepare('SELECT beds24_ref FROM reservations').all() as Array<{ beds24_ref: string }>).map((r) => r.beds24_ref)
   );
 
-  // 2. Pull real bookings (departures from 7 days ago onwards, excluding black blocks)
-  // NOTE: Beds24 v2 omits status=cancelled from default /bookings queries unless explicitly requested.
-  const fromDate = new Date(Date.now() - 7 * 86400_000).toISOString().slice(0, 10);
-  const bookingsUrl = `${BEDS24_BASE_URL}/bookings?departureFrom=${fromDate}&includeInvoiceItems=true`;
-  const cancelledUrl = `${BEDS24_BASE_URL}/bookings?departureFrom=${fromDate}&status=cancelled`;
+  // 2. Delta-only bookings sync: pull ONLY bookings created/modified since last sync (10-min safety overlap).
+  // Falls back to full departureFrom=-7d only on first-ever sync or once every 24h for reconciliation.
+  const readSettingIso = (key: string): string | null => {
+    try {
+      const row = db.prepare(`SELECT value_json FROM settings WHERE key = ?`).get(key) as
+        | { value_json: string }
+        | undefined;
+      if (!row?.value_json) return null;
+      const parsed = JSON.parse(row.value_json);
+      return typeof parsed === 'string' && parsed ? parsed : null;
+    } catch {
+      return null;
+    }
+  };
+  const writeSettingIso = (key: string, iso: string) => {
+    db.prepare(
+      `INSERT INTO settings (key, value_json, updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`
+    ).run(key, JSON.stringify(iso), iso);
+  };
+
+  const lastBookingsSyncIso = readSettingIso('last_bookings_sync_at');
+  const lastFullBookingsSyncIso = readSettingIso('last_full_bookings_sync_at');
+  const nowMs = Date.now();
+  const needsFullBookingsRecon =
+    preExistingRefs.size === 0 ||
+    !lastBookingsSyncIso ||
+    !lastFullBookingsSyncIso ||
+    nowMs - Date.parse(lastFullBookingsSyncIso) >= 24 * 3_600_000;
+
+  let bookingsUrl: string;
+  let cancelledUrl: string;
+  if (needsFullBookingsRecon) {
+    const fromDate = new Date(nowMs - 7 * 86400_000).toISOString().slice(0, 10);
+    bookingsUrl = `${BEDS24_BASE_URL}/bookings?departureFrom=${fromDate}&includeInvoiceItems=true`;
+    cancelledUrl = `${BEDS24_BASE_URL}/bookings?departureFrom=${fromDate}&status=cancelled`;
+  } else {
+    const overlapMs = Math.max(0, Date.parse(lastBookingsSyncIso) - 10 * 60_000);
+    const modifiedFrom = new Date(overlapMs).toISOString().replace(/\.\d{3}Z$/, 'Z');
+    bookingsUrl = `${BEDS24_BASE_URL}/bookings?modifiedFrom=${encodeURIComponent(modifiedFrom)}&includeInvoiceItems=true`;
+    cancelledUrl = `${BEDS24_BASE_URL}/bookings?modifiedFrom=${encodeURIComponent(modifiedFrom)}&status=cancelled`;
+  }
+
   const [activeBookings, cancelledBookings] = await Promise.all([
-    beds24GetAllPages(bookingsUrl, 25),
-    beds24GetAllPages(cancelledUrl, 10),
+    beds24GetAllPages(bookingsUrl, needsFullBookingsRecon ? 25 : 8, 35),
+    beds24GetAllPages(cancelledUrl, needsFullBookingsRecon ? 10 : 5, 35),
   ]);
+  writeSettingIso('last_bookings_sync_at', now);
+  if (needsFullBookingsRecon) {
+    writeSettingIso('last_full_bookings_sync_at', now);
+  }
   // Merge by booking id (active bookings first, then cancelled ones that already exist or are in window)
   const seenBookingIds = new Set<string>(activeBookings.map((b) => String(b.id || '').trim()).filter(Boolean));
   const rawBookings = [
@@ -671,8 +718,9 @@ export async function runIncrementalSync(db: DatabaseSync): Promise<Beds24SyncSu
     | { value_json: string }
     | undefined;
   const needsFullBackfill = !backfillRow?.value_json;
-  let messageMaxAge = 30;
-  let messageMaxPages = 15;
+  // Delta-only messages: after initial backfill, only pull the last 1 day of messages (instead of 30 days)
+  let messageMaxAge = 1;
+  let messageMaxPages = 4;
   if (needsFullBackfill) {
     const oldestRow = db
       .prepare(
@@ -809,12 +857,21 @@ export async function runIncrementalSync(db: DatabaseSync): Promise<Beds24SyncSu
       AND payout IS NOT NULL AND payout > 0
       AND (act_clean IS NULL OR mgmt_fee IS NULL OR margin IS NULL);
   `);
-  // 4. Sync live 365-day Beds24 calendar prices into daily_rates (non-blocking)
+  // 4. Sync 365-day Beds24 calendar prices ONLY once every 24h (never on every 10-min delta sync;
+  // Push B24 already updates edited dates immediately in real time).
   let pricesUpdated = 0;
-  try {
-    pricesUpdated = await syncBeds24DailyPrices(db);
-  } catch (priceErr) {
-    console.warn('Beds24 daily price sync skipped:', priceErr instanceof Error ? priceErr.message : priceErr);
+  const lastPricesSyncIso = readSettingIso('last_daily_prices_sync_at');
+  const needsDailyPriceSync =
+    !lastPricesSyncIso || nowMs - Date.parse(lastPricesSyncIso) >= 24 * 3_600_000;
+  if (needsDailyPriceSync) {
+    try {
+      pricesUpdated = await syncBeds24DailyPrices(db);
+      if (pricesUpdated > 0) {
+        writeSettingIso('last_daily_prices_sync_at', now);
+      }
+    } catch (priceErr) {
+      console.warn('Beds24 daily price sync skipped:', priceErr instanceof Error ? priceErr.message : priceErr);
+    }
   }
 
   refreshAllPipelineHealth(db);
@@ -1004,7 +1061,8 @@ export async function fetchBeds24PricesForEdits(
     if (!roomId) continue;
 
     const url = `${BEDS24_BASE_URL}/inventory/rooms/calendar?roomId=${encodeURIComponent(roomId)}&startDate=${range.minDate}&endDate=${range.maxDate}&includePrices=true`;
-    const rows = await beds24GetAllPages(url, 3);
+    // Manual Push B24 read-back has priority over background syncs (allow down to 5 credits)
+    const rows = await beds24GetAllPages(url, 3, 5);
     for (const item of rows) {
       const cal = Array.isArray(item.calendar) ? (item.calendar as Array<Record<string, unknown>>) : [];
       for (const seg of cal) {
@@ -1054,9 +1112,11 @@ export async function syncMessagesOnly(db: DatabaseSync): Promise<{ messagesChec
   );
 
   for (const pId of b24PropIds) {
+    // Delta-only message poll: last 1 day (instead of 7 days) + reserve 35 credits for manual actions
     const msgs = await beds24GetAllPages(
-      `${BEDS24_BASE_URL}/bookings/messages?propertyId=${encodeURIComponent(pId)}&maxAge=7`,
-      10
+      `${BEDS24_BASE_URL}/bookings/messages?propertyId=${encodeURIComponent(pId)}&maxAge=1`,
+      3,
+      35
     );
     db.exec('BEGIN');
     try {

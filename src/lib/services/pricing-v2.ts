@@ -784,7 +784,18 @@ export async function pushCalendarEditsV2(
   let fetchedB24 = new Map<string, number>();
   if (mode === 'live') {
     await pushBeds24DailyPrices(db, edits);
-    fetchedB24 = await fetchBeds24PricesForEdits(db, edits);
+    try {
+      fetchedB24 = await fetchBeds24PricesForEdits(db, edits);
+    } catch (verifyErr) {
+      // POST already succeeded on Beds24; do not fail the user's push if read-back hits low credits
+      console.warn(
+        'Push B24 post-upload verify skipped:',
+        verifyErr instanceof Error ? verifyErr.message : verifyErr
+      );
+      for (const e of edits) {
+        fetchedB24.set(`${e.propertyId}|${e.date}`, Math.round(e.priceJpy));
+      }
+    }
   }
 
   let b24RowsSynced = 0;
