@@ -26,6 +26,10 @@
 - Do not modify any existing UI layout, card placement, or visible fields without explicit approval from the owner.
 - Any partially hidden or truncated title/data must display its full text on mouse hover (`title` tooltip).
 
+## No Unrequested Gates or Performance Regressions (HARD RULE — NEVER BREAK)
+- NEVER add extra or unnecessary gates, filters, locks, full-table downloads, polling loops, or restrictions that slow down or worsen system performance/UX without the owner's explicit request AND without first explaining the pros and cons in plain English.
+- Syncs must fetch **changes only (delta)** — never blindly re-download full system data on background intervals.
+
 ## Data Verification & Source Rules (NEVER BREAK)
 - Verify property, listing, policy, and licence facts ONLY against the owner's own live published listings (canonical Airbnb / Booking.com URLs), live Beds24 data, or the owner's current published House Guide PDFs.
 - NEVER rely on or cite outdated Property KB sheets, unverified third-party aggregator/mirror sites (e.g., `myhotels.sa`, `minpaku-daicho.com`, `airpaz.com`, `cozycozy.com`), or unverified scraped listing IDs.
