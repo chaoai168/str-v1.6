@@ -3,6 +3,7 @@ import { getDb, recordAudit } from '../db';
 import type { MessageLang, PropertyRecord, ReservationStageRecord, StageKey } from '../types';
 import { dispatchGuestMessage, isBeds24Configured, runIncrementalSync, syncMessagesOnly } from './beds24';
 import { maybeRunDailyIntegrityCheck } from './integrity';
+import { maybeRunScheduledLocalBackup } from './mirror';
 import { maybeRunProactivePricingAlerts } from './proactive-pricing';
 import { readSettings } from './settings';
 import { computeScheduledIso, STAGE_RULES } from './staging';
@@ -195,6 +196,7 @@ export function rescheduleBackgroundTasks(): SchedulerStatus {
     try {
       const conn = getDb();
       maybeRunDailyIntegrityCheck(conn);
+      maybeRunScheduledLocalBackup(conn);
       maybeRunProactivePricingAlerts(conn);
       await runIncrementalSync(conn);
       st.lastSyncAt = new Date().toISOString();

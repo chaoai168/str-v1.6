@@ -23,9 +23,17 @@ export interface DiskStatus {
   lastMirrorAt: string | null;
 }
 
+const SHEET_MIRROR_MIN_INTERVAL_MS = 5 * 60_000;
+const SHEET_MIRROR_DEBOUNCE_MS = 10_000;
+const SCHEDULED_BACKUP_INTERVAL_MS = 60 * 60_000;
+
 const globalForMirror = globalThis as unknown as {
   __strMirrorTimer?: ReturnType<typeof setTimeout> | null;
   __strMirrorRunning?: boolean;
+  __strSheetMirrorInFlight?: boolean;
+  __strSheetMirrorPending?: boolean;
+  __strLastSheetMirrorAtMs?: number;
+  __strLastBackupAtMs?: number;
   __strLastMirrorAt?: string | null;
 };
 
@@ -96,7 +104,10 @@ function toCsv(rows: Array<Record<string, unknown>>): string {
   return [headers.join(','), ...rows.map((r) => headers.map((h) => escape(r[h])).join(','))].join('\n');
 }
 
-export function runReadOnlyMirrorAndBackup(db: DatabaseSync): {
+export function runReadOnlyMirrorAndBackup(
+  db: DatabaseSync,
+  options?: { skipIntegrityCheck?: boolean }
+): {
   exportDir: string;
   tabsExported: Record<string, number>;
   backupFile: string | null;
@@ -189,7 +200,9 @@ export function runReadOnlyMirrorAndBackup(db: DatabaseSync): {
   let prunedBackups = 0;
 
   if (dbPath !== ':memory:' && fs.existsSync(dbPath)) {
-    runDatabaseIntegrityCheck(db);
+    if (!options?.skipIntegrityCheck) {
+      runDatabaseIntegrityCheck(db);
+    }
     const backupDir = path.join(process.cwd(), 'data', 'backups');
     fs.mkdirSync(backupDir, { recursive: true, mode: 0o700 });
     const tmpSnap = path.join(backupDir, `.snap-${stamp}-${process.pid}.sqlite`);
@@ -228,52 +241,165 @@ export function runReadOnlyMirrorAndBackup(db: DatabaseSync): {
       .filter((f) => f.endsWith('.sqlite.gz'))
       .sort()
       .reverse();
-    while (remaining.length > 3) {
-      const status = getSystemDiskStatus(db, settings.disk_alert_gb);
-      if (status.totalAppMb <= settings.ssd_limit_mb) break;
-      const oldest = remaining.pop();
-      if (oldest) {
-        fs.unlinkSync(path.join(backupDir, oldest));
+    if (remaining.length > 3) {
+      let totalAppMb = getSystemDiskStatus(db, settings.disk_alert_gb).totalAppMb;
+      while (remaining.length > 3 && totalAppMb > settings.ssd_limit_mb) {
+        const oldest = remaining.pop();
+        if (!oldest) break;
+        const fullPath = path.join(backupDir, oldest);
+        let sizeMb = 0;
+        try {
+          sizeMb = fs.statSync(fullPath).size / (1024 * 1024);
+        } catch {
+          // ignore
+        }
+        fs.unlinkSync(fullPath);
+        totalAppMb = Math.max(0, totalAppMb - sizeMb);
         prunedBackups++;
       }
     }
+    globalForMirror.__strLastBackupAtMs = Date.now();
   }
 
   globalForMirror.__strLastMirrorAt = new Date().toISOString();
   return { exportDir, tabsExported, backupFile, prunedBackups };
 }
 
+function getLatestBackupMtimeMs(): number {
+  const backupDir = path.join(process.cwd(), 'data', 'backups');
+  if (!fs.existsSync(backupDir)) return 0;
+  let latest = 0;
+  for (const name of fs.readdirSync(backupDir)) {
+    if (!name.endsWith('.sqlite.gz')) continue;
+    try {
+      const mtime = fs.statSync(path.join(backupDir, name)).mtimeMs;
+      if (mtime > latest) latest = mtime;
+    } catch {
+      // ignore
+    }
+  }
+  return latest;
+}
+
 /**
- * Debounced instant background mirror push (coalesces rapid edits into 1 push every ~4s
- * so local UI clicks remain <50ms while Mirror CSVs stay immediately up to date).
+ * Calm scheduled local backup (at most once per hour by default).
+ * Replaces the old per-click VACUUM INTO + gzipSync storm so normal edits never
+ * freeze the server or burn through the 30-backup history ring.
  */
-export function scheduleInstantMirrorUpdate(db: DatabaseSync): void {
-  if (process.env.NODE_ENV === 'test' || process.env.STR_DB_PATH?.includes('str-unified-test-')) return;
+export function maybeRunScheduledLocalBackup(
+  db: DatabaseSync,
+  minIntervalMs = SCHEDULED_BACKUP_INTERVAL_MS,
+  nowMs = Date.now()
+): { ran: boolean; backupFile: string | null } {
+  if (globalForMirror.__strMirrorRunning) return { ran: false, backupFile: null };
+  const lastMs = Math.max(globalForMirror.__strLastBackupAtMs ?? 0, getLatestBackupMtimeMs());
+  if (lastMs > 0 && nowMs - lastMs < minIntervalMs) {
+    globalForMirror.__strLastBackupAtMs = lastMs;
+    return { ran: false, backupFile: null };
+  }
+  globalForMirror.__strMirrorRunning = true;
+  try {
+    const out = runReadOnlyMirrorAndBackup(db, { skipIntegrityCheck: true });
+    globalForMirror.__strLastBackupAtMs = nowMs;
+    return { ran: true, backupFile: out.backupFile };
+  } catch {
+    return { ran: false, backupFile: null };
+  } finally {
+    globalForMirror.__strMirrorRunning = false;
+  }
+}
+
+export interface SheetMirrorScheduleOptions {
+  allowInTest?: boolean;
+  minIntervalMs?: number;
+  debounceMs?: number;
+  uploader?: (sheetId: string, tabs: ReturnType<typeof buildMirrorTabPayloads>) => Promise<unknown>;
+  onAfterUpload?: () => Promise<unknown>;
+}
+
+/**
+ * Throttled, non-overlapping background Google Sheet mirror push.
+ * - Never runs VACUUM INTO, PRAGMA integrity_check, gzipSync, or local CSV dumps on user edits.
+ * - Coalesces rapid edits (10s debounce) and enforces at most 1 Sheet push per 5 minutes.
+ * - Guarantees at most 1 upload in flight at any time; if edits arrive mid-upload, queues 1 follow-up.
+ */
+export function scheduleInstantMirrorUpdate(db: DatabaseSync, options?: SheetMirrorScheduleOptions): void {
+  if (
+    !options?.allowInTest &&
+    (process.env.NODE_ENV === 'test' || process.env.STR_DB_PATH?.includes('str-unified-test-'))
+  ) {
+    return;
+  }
   const settings = readSettings(db);
   if (!settings.sheet_mirror_enabled || !settings.sheet_mirror_instant) return;
-  if (globalForMirror.__strMirrorTimer) clearTimeout(globalForMirror.__strMirrorTimer);
+
+  const allowPush =
+    Boolean(options?.uploader) || process.platform === 'linux' || process.env.STR_ALLOW_LOCAL_MIRROR === '1';
+  if (!allowPush) return;
+
+  if (globalForMirror.__strSheetMirrorInFlight) {
+    globalForMirror.__strSheetMirrorPending = true;
+    return;
+  }
+
+  // Already scheduled — let the existing throttled timer coalesce all edits in this window
+  if (globalForMirror.__strMirrorTimer) return;
+
+  const minIntervalMs = options?.minIntervalMs ?? SHEET_MIRROR_MIN_INTERVAL_MS;
+  const debounceMs = options?.debounceMs ?? SHEET_MIRROR_DEBOUNCE_MS;
+  const lastMs = globalForMirror.__strLastSheetMirrorAtMs ?? 0;
+  const remainingThrottleMs = lastMs > 0 ? Math.max(0, lastMs + minIntervalMs - Date.now()) : 0;
+  const delayMs = Math.max(debounceMs, remainingThrottleMs);
+
   globalForMirror.__strMirrorTimer = setTimeout(() => {
     globalForMirror.__strMirrorTimer = null;
-    if (globalForMirror.__strMirrorRunning) return;
-    globalForMirror.__strMirrorRunning = true;
-    try {
-      runReadOnlyMirrorAndBackup(db);
-      // Only push to live Google Sheet from Linux cloud VM (or when STR_ALLOW_LOCAL_MIRROR=1)
-      // so local MacBook preview never overwrites live production mirror data.
-      const allowPush = process.platform === 'linux' || process.env.STR_ALLOW_LOCAL_MIRROR === '1';
-      if (allowPush) {
-        const sheetId = settings.sheet_mirror_spreadsheet_id || DEFAULT_MIRROR_SHEET_ID;
-        const tabs = buildMirrorTabPayloads(db);
-        void uploadSheetsTabs(sheetId, tabs)
-          .then(() => maybeAutoUploadFirstOfMonthTax(db))
-          .catch(() => {
-            // non-fatal
-          });
-      }
-    } catch {
-      // mirror failure must never interrupt operator work
-    } finally {
-      globalForMirror.__strMirrorRunning = false;
+    if (globalForMirror.__strSheetMirrorInFlight) {
+      globalForMirror.__strSheetMirrorPending = true;
+      return;
     }
-  }, 4000);
+    globalForMirror.__strSheetMirrorInFlight = true;
+    globalForMirror.__strSheetMirrorPending = false;
+
+    void (async () => {
+      try {
+        const latestSettings = readSettings(db);
+        if (!latestSettings.sheet_mirror_enabled || !latestSettings.sheet_mirror_instant) return;
+        const sheetId = latestSettings.sheet_mirror_spreadsheet_id || DEFAULT_MIRROR_SHEET_ID;
+        const tabs = buildMirrorTabPayloads(db);
+        const uploadFn = options?.uploader ?? uploadSheetsTabs;
+        await uploadFn(sheetId, tabs);
+        if (options?.onAfterUpload) {
+          await options.onAfterUpload();
+        } else {
+          await maybeAutoUploadFirstOfMonthTax(db);
+        }
+        globalForMirror.__strLastSheetMirrorAtMs = Date.now();
+        globalForMirror.__strLastMirrorAt = new Date().toISOString();
+      } catch {
+        // mirror failure must never interrupt operator work
+      } finally {
+        globalForMirror.__strSheetMirrorInFlight = false;
+        if (globalForMirror.__strSheetMirrorPending) {
+          globalForMirror.__strSheetMirrorPending = false;
+          scheduleInstantMirrorUpdate(db, options);
+        }
+      }
+    })();
+  }, delayMs);
+  if (typeof globalForMirror.__strMirrorTimer.unref === 'function') {
+    globalForMirror.__strMirrorTimer.unref();
+  }
+}
+
+export function resetMirrorStateForTest(): void {
+  if (globalForMirror.__strMirrorTimer) {
+    clearTimeout(globalForMirror.__strMirrorTimer);
+    globalForMirror.__strMirrorTimer = null;
+  }
+  globalForMirror.__strMirrorRunning = false;
+  globalForMirror.__strSheetMirrorInFlight = false;
+  globalForMirror.__strSheetMirrorPending = false;
+  globalForMirror.__strLastSheetMirrorAtMs = 0;
+  globalForMirror.__strLastBackupAtMs = 0;
+  globalForMirror.__strLastMirrorAt = null;
 }
