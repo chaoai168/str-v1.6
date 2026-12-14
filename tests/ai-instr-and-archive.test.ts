@@ -84,6 +84,15 @@ test('extractAiInstructionFromCompose captures plain instructions in default Mes
     extractAiInstructionFromCompose('Dear Guest,\n\nExisting AI draft', 'AI_Draft'),
     undefined
   );
+  // Plain instruction typed while dropdown is still on AI_Draft / Saved / R_Cfm MUST be captured
+  assert.equal(
+    extractAiInstructionFromCompose('draft a reply to thank for contacting us and ask preferred time', 'AI_Draft'),
+    'draft a reply to thank for contacting us and ask preferred time'
+  );
+  assert.equal(
+    extractAiInstructionFromCompose('Offer 1pm early check-in free', 'Saved'),
+    'Offer 1pm early check-in free'
+  );
 });
 
 test('getActiveFaqsForAi merges Property + Global FAQs with property override and language priority', () => {

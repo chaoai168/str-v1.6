@@ -600,7 +600,8 @@ export function MessagesView({
             : prev
         );
         const modelLabel = data.model ? `${data.model}${data.effort ? ` · ${data.effort}` : ''}` : 'AI';
-        showBrief(data.warning || `Drafted via ${modelLabel} (${data.usedKbIds?.length || 0} KB)`);
+        const instrSuffix = instruction ? ' · used your instruction' : '';
+        showBrief(data.warning || `Drafted via ${modelLabel} (${data.usedKbIds?.length || 0} KB)${instrSuffix}`);
       } else {
         showBrief(`AI draft ready for ${targetGuest} — saved to their thread`);
       }
@@ -773,8 +774,9 @@ export function MessagesView({
       return;
     }
     if (action === 'clear') {
-      setComposeForReservation(selectedId, { body: '', template: selectedTemplate });
+      setComposeForReservation(selectedId, { body: '', template: '' });
       setComposeBody('');
+      setSelectedTemplate('');
       showBrief('Cleared');
       return;
     }
