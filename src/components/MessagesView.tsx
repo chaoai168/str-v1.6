@@ -667,11 +667,6 @@ export function MessagesView({
 
   async function handleConfirmSend() {
     if (!selectedId || !composeBody.trim() || readOnly || sendingIds.includes(selectedId)) return;
-    if (selectedTemplate === 'AI_Instr') {
-      setConfirmSendOpen(false);
-      showBrief('Click AI Draft to generate a guest reply first', true);
-      return;
-    }
     const targetId = selectedId;
     const targetGuest = detail?.reservation?.id === targetId ? detail.reservation.guest_first : 'guest';
     const bodyToSend = composeBody;
@@ -692,7 +687,12 @@ export function MessagesView({
           language: langToSend,
           templateKey:
             templateToSend && !['Saved', 'AI_Draft', 'AI_Instr'].includes(templateToSend) ? templateToSend : null,
-          origin: templateToSend === 'AI_Draft' ? 'ai' : templateToSend ? 'template' : 'manual',
+          origin:
+            templateToSend === 'AI_Draft'
+              ? 'ai'
+              : templateToSend && !['Saved', 'AI_Instr'].includes(templateToSend)
+                ? 'template'
+                : 'manual',
           idempotencyKey: key,
         }),
       });
