@@ -1,7 +1,7 @@
 'use client';
 
 import { Camera } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CleaningOtaruRow, CleaningScheduleResponse, CleaningTokinomaRow } from '@/lib/services/ops';
 import type { UiLang, UserSessionInfo } from '@/lib/types';
 
@@ -159,14 +159,18 @@ export function OpsView({
     setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 2200);
   }, []);
 
-  const loadSchedule = useCallback(async (target: string) => {
+  const lastMonthLoadedRef = useRef<string | null>(null);
+
+  const loadSchedule = useCallback(async (target: string, resetCutoffs: boolean) => {
     try {
       const res = await fetch(`/api/ops?month=${encodeURIComponent(target)}`, { cache: 'no-store' });
       if (res.ok) {
         const json = (await res.json()) as CleaningScheduleResponse;
         setData(json);
-        setTokCutoff(json.tokinoma.remainingFromIso || json.todayIso);
-        setOtaruCutoff(json.otaru.remainingFromIso || json.todayIso);
+        if (resetCutoffs) {
+          setTokCutoff(json.tokinoma.remainingFromIso || json.todayIso);
+          setOtaruCutoff(json.otaru.remainingFromIso || json.todayIso);
+        }
       }
     } catch {
       // ignore transient error
@@ -174,7 +178,9 @@ export function OpsView({
   }, []);
 
   useEffect(() => {
-    void loadSchedule(monthParam);
+    const monthChanged = lastMonthLoadedRef.current !== monthParam;
+    lastMonthLoadedRef.current = monthParam;
+    void loadSchedule(monthParam, monthChanged);
   }, [monthParam, sseTick, loadSchedule]);
 
   const tokCutRows = useMemo(() => {

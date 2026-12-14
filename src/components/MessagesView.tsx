@@ -289,7 +289,10 @@ export function MessagesView({
 
   useEffect(() => {
     loadList();
-  }, [loadList, sseTick]);
+    if (sseTick > 0 && selectedIdRef.current !== null) {
+      void loadDetail(selectedIdRef.current, true);
+    }
+  }, [loadList, loadDetail, sseTick]);
 
   useEffect(() => {
     selectedIdRef.current = selectedId;

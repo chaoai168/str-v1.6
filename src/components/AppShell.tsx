@@ -12,8 +12,9 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { SystemHealthOverview } from '@/lib/services/health';
+import { routeSseEventToDomains, type SseDomain } from '@/lib/sse-routing';
 import type { SendMode, UiLang, UserSessionInfo } from '@/lib/types';
 import { HomeView } from './HomeView';
 import { MessagesView } from './MessagesView';
@@ -48,10 +49,22 @@ export function AppShell({
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('health');
   const [lang, setLang] = useState<UiLang>(initialUser.uiLang);
   const [sendMode, setSendMode] = useState<SendMode>(initialSendMode);
-  const [sseTick, setSseTick] = useState(0);
+  const [sseTicks, setSseTicks] = useState<Record<SseDomain, number>>({
+    home: 0,
+    messages: 0,
+    ops: 0,
+    pricing: 0,
+    reviews: 0,
+    reports: 0,
+    properties: 0,
+    health: 0,
+  });
+  const pendingDomainsRef = useRef<Set<SseDomain>>(new Set());
+  const flushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [health, setHealth] = useState<SystemHealthOverview | null>(null);
 
   const loadHealth = useCallback(async () => {
+    if (!isAdmin) return;
     try {
       const res = await fetch('/api/health');
       if (res.ok) {
@@ -61,16 +74,40 @@ export function AppShell({
     } catch {
       // ignore transient network glitches
     }
-  }, []);
+  }, [isAdmin]);
 
   useEffect(() => {
+    if (!isAdmin) return;
     void loadHealth();
-  }, [loadHealth, sseTick]);
+  }, [isAdmin, loadHealth, sseTicks.health]);
 
   useEffect(() => {
     const source = new EventSource('/api/events');
-    source.onmessage = () => setSseTick((n) => n + 1);
-    return () => source.close();
+    source.onmessage = (ev) => {
+      const domains = routeSseEventToDomains(ev.data);
+      if (domains.length === 0) return;
+      for (const d of domains) pendingDomainsRef.current.add(d);
+      if (flushTimerRef.current) return;
+      flushTimerRef.current = setTimeout(() => {
+        flushTimerRef.current = null;
+        const batch = Array.from(pendingDomainsRef.current);
+        pendingDomainsRef.current.clear();
+        if (batch.length === 0) return;
+        setSseTicks((prev) => {
+          const next = { ...prev };
+          for (const d of batch) next[d] = prev[d] + 1;
+          return next;
+        });
+      }, 300);
+    };
+    return () => {
+      source.close();
+      if (flushTimerRef.current) {
+        clearTimeout(flushTimerRef.current);
+        flushTimerRef.current = null;
+      }
+      pendingDomainsRef.current.clear();
+    };
   }, []);
 
   async function handleSignOut() {
@@ -129,12 +166,12 @@ export function AppShell({
             onSignOut={handleSignOut}
           />
         ) : activeTab === 'properties' ? (
-          <PropertiesView user={initialUser} lang={lang} sseTick={sseTick} />
+          <PropertiesView user={initialUser} lang={lang} sseTick={sseTicks.properties} />
         ) : activeTab === 'pricing' ? (
           <PricingView
             user={initialUser}
             lang={lang}
-            sseTick={sseTick}
+            sseTick={sseTicks.pricing}
             initialGroupId={focusPricing?.groupId}
             initialFocusDate={focusPricing?.focusDate}
             initialFocusNonce={focusPricing?.nonce}
@@ -144,7 +181,7 @@ export function AppShell({
           <HomeView
             user={initialUser}
             lang={lang}
-            sseTick={sseTick}
+            sseTick={sseTicks.home}
             onViewReservation={(resId) => {
               setFocusReservationId(resId);
               setActiveTab('messages');
@@ -159,14 +196,14 @@ export function AppShell({
             }}
           />
         ) : activeTab === 'ops' ? (
-          <OpsView user={initialUser} lang={lang} sseTick={sseTick} initialMonth={focusOpsMonth} />
+          <OpsView user={initialUser} lang={lang} sseTick={sseTicks.ops} initialMonth={focusOpsMonth} />
         ) : activeTab === 'reviews' ? (
-          <ReviewsView user={initialUser} lang={lang} sseTick={sseTick} />
+          <ReviewsView user={initialUser} lang={lang} sseTick={sseTicks.reviews} />
         ) : activeTab === 'reports' ? (
           <ReportsView
             user={initialUser}
             lang={lang}
-            sseTick={sseTick}
+            sseTick={sseTicks.reports}
             onOpenTaxSettings={() => openSettingsAt('tax')}
           />
         ) : (
@@ -174,7 +211,7 @@ export function AppShell({
             user={initialUser}
             lang={lang}
             sendMode={sendMode}
-            sseTick={sseTick}
+            sseTick={sseTicks.messages}
             readOnly={sendMode === 'SHADOW_SAFE'}
             initialReservationId={focusReservationId}
           />

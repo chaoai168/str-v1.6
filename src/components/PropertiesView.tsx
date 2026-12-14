@@ -554,11 +554,22 @@ export function PropertiesView({
     [economicsMap, selectedProp]
   );
 
+  const econDirtyRef = useRef(false);
+  const econPropIdRef = useRef<number | null>(null);
+
   useEffect(() => {
     if (!currentEcon) {
+      econDirtyRef.current = false;
+      econPropIdRef.current = null;
       setEconDraft(null);
       return;
     }
+    const switchedProp = econPropIdRef.current !== currentEcon.property_id;
+    if (!switchedProp && econDirtyRef.current) {
+      return;
+    }
+    econPropIdRef.current = currentEcon.property_id;
+    econDirtyRef.current = false;
     setEconDraft({
       capacity: String(currentEcon.capacity),
       base_guests: String(currentEcon.base_guests),
@@ -767,6 +778,7 @@ export function PropertiesView({
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Save failed');
+      econDirtyRef.current = false;
       showToast(recalcFloors ? 'Recalculated floors & synced across Pricing, Messages, Reports' : 'Saved costs & synced across Pricing, Messages, Reports');
       await loadFullPropertiesAndEconomics();
     } catch (e) {
@@ -2647,7 +2659,10 @@ export function PropertiesView({
                               <input
                                 type="number"
                                 value={econDraft[key]}
-                                onChange={(e) => setEconDraft((d) => (d ? { ...d, [key]: e.target.value } : d))}
+                                onChange={(e) => {
+                                  econDirtyRef.current = true;
+                                  setEconDraft((d) => (d ? { ...d, [key]: e.target.value } : d));
+                                }}
                                 className="apple-input w-full h-10 px-3 text-[14.5px] font-semibold tabular-nums"
                               />
                             </label>
@@ -2687,7 +2702,10 @@ export function PropertiesView({
                               <input
                                 type="number"
                                 value={econDraft[key]}
-                                onChange={(e) => setEconDraft((d) => (d ? { ...d, [key]: e.target.value } : d))}
+                                onChange={(e) => {
+                                  econDirtyRef.current = true;
+                                  setEconDraft((d) => (d ? { ...d, [key]: e.target.value } : d));
+                                }}
                                 className="apple-input w-full h-10 px-3 text-[14.5px] font-semibold tabular-nums"
                               />
                             </label>
