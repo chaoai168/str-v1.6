@@ -23,6 +23,7 @@ import { execFile, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { computeCompMinGapHours, evaluateScheduledCompRefresh } from '../src/lib/comp-schedule';
 
 const CHECKPOINT_PATH = path.resolve(process.cwd(), 'data/comp-refresh-checkpoint.json');
 const DB_PATH = path.resolve(process.cwd(), 'data/str-unified.sqlite');
@@ -558,13 +559,6 @@ async function scrapeAirbnbWithPlaywright(
   }
 }
 
-const TZ_OFFSETS_HOURS: Record<string, number> = {
-  JST: 9,
-  AEST: 10,
-  AEDT: 11,
-  UTC: 0,
-};
-
 interface RemoteCompRunnerState {
   hours: number;
   time: string;
@@ -694,32 +688,19 @@ async function main() {
   if (scheduled) {
     const sched = readRemoteScheduleSettings();
     cycleHours = Math.max(6, sched.hours || 24);
-    const isManualQueued =
-      sched.state === 'queued' ||
-      (Boolean(sched.manualRequestedAt) &&
-        (!sched.lastCompletedAt || Date.parse(sched.manualRequestedAt!) > Date.parse(sched.lastCompletedAt)));
-    if (isManualQueued) {
-      console.log(`[scheduled] Manual Comp Refresh requested at ${sched.manualRequestedAt} — smart-refreshing stale comps (> ${cycleHours}h) oldest-first!`);
-      reset = true;
-    } else {
-      const offsetH = TZ_OFFSETS_HOURS[sched.tz] ?? 9;
-      const localNow = new Date(Date.now() + offsetH * 3_600_000);
-      const currentHour = localNow.getUTCHours();
-      const targetHour = Number(sched.time.split(':')[0] || 1);
-      const hoursSinceLast = sched.lastCompletedAt
-        ? (Date.now() - Date.parse(sched.lastCompletedAt)) / 3_600_000
-        : Infinity;
-      if (currentHour !== targetHour) {
-        console.log(`[scheduled] Skipping: current hour ${currentHour}:00 ${sched.tz} != target ${sched.time} ${sched.tz}`);
-        process.exit(0);
-      }
-      if (hoursSinceLast < Math.max(1, cycleHours - 0.5)) {
-        console.log(`[scheduled] Skipping: last completed ${Math.round(hoursSinceLast)}h ago < ${cycleHours}h interval`);
-        process.exit(0);
-      }
-      console.log(`[scheduled] Starting automatic comp refresh (${cycleHours}h, ${sched.time} ${sched.tz})`);
-      reset = true;
+    const decision = evaluateScheduledCompRefresh({
+      tz: sched.tz,
+      targetTime: sched.time,
+      cycleHours,
+      lastCompletedAt: sched.lastCompletedAt,
+      manualRequestedAt: sched.manualRequestedAt,
+      state: sched.state,
+    });
+    console.log(`[scheduled] ${decision.reason}`);
+    if (!decision.shouldRun) {
+      process.exit(0);
     }
+    reset = true;
   }
 
   if (!fs.existsSync(DB_PATH)) {
@@ -765,7 +746,7 @@ async function main() {
   targets.sort((a, b) => ageOf(b) - ageOf(a));
 
   const state = loadCheckpoint(reset || Boolean(onlyArg));
-  const freshThresholdH = Math.max(1, cycleHours - 0.5);
+  const freshThresholdH = computeCompMinGapHours(cycleHours);
 
   let skipped = 0;
   let completed = 0;
