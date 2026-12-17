@@ -12,6 +12,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { extractAiInstructionFromCompose } from '@/lib/ai-instruction';
 import { t } from '@/lib/i18n';
+import { formatReceivedJst } from '@/lib/date-jst';
 import {
   CLEAN_VALUES,
   TEMPLATE_KEYS,
@@ -1357,7 +1358,7 @@ export function MessagesView({
 
                 <dt style={{ color: 'var(--text-secondary)' }}>Received</dt>
                 <dd className="m-0 font-medium tabular-nums">
-                  {(activeRes.received_at || activeRes.modified_at || '').slice(0, 16).replace('T', ' ') || '—'}
+                  {formatReceivedJst(activeRes.received_at || activeRes.modified_at)}
                 </dd>
 
                 <dt style={{ color: 'var(--text-secondary)' }}>Property</dt>
