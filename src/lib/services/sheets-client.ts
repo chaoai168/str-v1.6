@@ -149,7 +149,7 @@ export function buildMirrorTabPayloads(db: DatabaseSync): Array<{ title: string;
   ];
 }
 
-function resolveServiceAccountPath(): string | null {
+export function resolveServiceAccountPath(): string | null {
   const candidates = [
     process.env.GOOGLE_SHEETS_SA_KEY_PATH,
     path.resolve(process.cwd(), 'data/google-sheets-sa.json'),
@@ -160,7 +160,7 @@ function resolveServiceAccountPath(): string | null {
   return null;
 }
 
-async function getServiceAccountAccessToken(saPath: string): Promise<string> {
+export async function getServiceAccountAccessToken(saPath: string): Promise<string> {
   const sa = JSON.parse(fs.readFileSync(saPath, 'utf8')) as {
     client_email: string;
     private_key: string;

@@ -21,6 +21,7 @@ import { emitAppEvent } from './events';
 import { completeJob, createJob, markJobRunning, runSerializedForReservation } from './jobs';
 import { maybeCreateKbProposalFromHostReply } from './kb';
 import { scheduleInstantMirrorUpdate } from './mirror';
+import { maybeSyncPier6ResLookup } from './pier6-lookup';
 import { readSettings } from './settings';
 import {
   applyStageDependencyRules,
@@ -685,6 +686,9 @@ export function updateReservationEditableFields(
   });
   emitAppEvent({ type: 'reservation_updated', reservationId, propertyId: res.property_id });
   scheduleInstantMirrorUpdate(db);
+  if (patch.actTtl !== undefined) {
+    void maybeSyncPier6ResLookup(db, { force: true });
+  }
   return { reRenderedDrafts };
 }
 

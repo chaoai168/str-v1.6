@@ -4,6 +4,7 @@ import type { MessageLang, PropertyRecord, ReservationStageRecord, StageKey } fr
 import { dispatchGuestMessage, isBeds24Configured, runIncrementalSync, syncMessagesOnly } from './beds24';
 import { maybeRunDailyIntegrityCheck } from './integrity';
 import { maybeRunScheduledLocalBackup } from './mirror';
+import { maybeSyncPier6ResLookup } from './pier6-lookup';
 import { maybeRunProactivePricingAlerts } from './proactive-pricing';
 import { readSettings } from './settings';
 import { computeScheduledIso, STAGE_RULES } from './staging';
@@ -199,6 +200,7 @@ export function rescheduleBackgroundTasks(): SchedulerStatus {
       maybeRunScheduledLocalBackup(conn);
       maybeRunProactivePricingAlerts(conn);
       await runIncrementalSync(conn);
+      void maybeSyncPier6ResLookup(conn);
       st.lastSyncAt = new Date().toISOString();
       const sent = await processScheduledAutoSends(conn);
       if (sent > 0) st.lastAutoSendAt = new Date().toISOString();

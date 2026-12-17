@@ -4,6 +4,7 @@ import { emitAppEvent } from './events';
 import { refreshAllPipelineHealth } from './health';
 import { consolidateCanonicalProperties } from './import-legacy';
 import { scheduleInstantMirrorUpdate } from './mirror';
+import { maybeSyncPier6ResLookup } from './pier6-lookup';
 import { isCleaningTrackedProperty, recordHomeFeedEvent } from './ops';
 import { readSettings } from './settings';
 import {
@@ -879,6 +880,9 @@ export async function runIncrementalSync(db: DatabaseSync): Promise<Beds24SyncSu
   if (updated > 0 || messagesChecked > 0 || pricesUpdated > 0) {
     emitAppEvent({ type: 'sync_completed' });
     scheduleInstantMirrorUpdate(db);
+  }
+  if (updated > 0) {
+    void maybeSyncPier6ResLookup(db, { force: true });
   }
 
   return {
