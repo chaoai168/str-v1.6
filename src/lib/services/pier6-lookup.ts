@@ -16,11 +16,16 @@ const globalForPier6Lookup = globalThis as unknown as {
 export type Pier6LookupRow = [string, number];
 
 /**
- * Builds privacy-minimal [ReservationNo, GuestCount] rows for active confirmed PIER6 bookings
- * whose checkout >= today (JST). Strictly Columns A & B only — zero PII.
+ * Builds privacy-minimal [ReservationNo, GuestCount] rows for active confirmed PIER6 bookings.
+ * Keeps bookings until 10:00 AM JST on their checkout date; at/after 10:00 AM JST on checkout
+ * date they are excluded (`checkout > todayJst`). Strictly Columns A & B only — zero PII.
  */
 export function buildPier6ResLookupRows(db: DatabaseSync, nowMs = Date.now()): Pier6LookupRow[] {
-  const todayJst = new Date(nowMs + JST_OFFSET_MS).toISOString().slice(0, 10);
+  const jstNow = new Date(nowMs + JST_OFFSET_MS);
+  const todayJst = jstNow.toISOString().slice(0, 10);
+  const pastCheckoutCutoff = jstNow.getUTCHours() >= 10;
+  const checkoutCond = pastCheckoutCutoff ? 'r.checkout > ?' : 'r.checkout >= ?';
+
   const rawRows = db
     .prepare(
       `SELECT r.reservation_no, r.beds24_ref, r.adults, r.children, r.act_ttl
@@ -28,7 +33,7 @@ export function buildPier6ResLookupRows(db: DatabaseSync, nowMs = Date.now()): P
        JOIN properties p ON p.id = r.property_id
        WHERE upper(p.code) LIKE 'PIER6%'
          AND r.status = 'confirmed'
-         AND r.checkout >= ?
+         AND ${checkoutCond}
        ORDER BY r.checkin ASC, r.id ASC`
     )
     .all(todayJst) as Array<{

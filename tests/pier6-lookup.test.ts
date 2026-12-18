@@ -40,10 +40,12 @@ describe('PIER6 Res_Lookup Auto-Sync', () => {
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'en', ?, ?, ?)`
       );
 
-      // Fixed test time: 2026-12-17 18:00 JST (2026-12-17T09:00:00Z) -> todayJst = '2026-12-17'
-      const nowMs = Date.parse('2026-12-17T09:00:00Z');
+      // Before 10:00 AM JST (09:59 JST = 00:59 UTC): checkout today ('2026-12-17') is still INCLUDED
+      const before10amMs = Date.parse('2026-12-17T00:59:00Z');
+      // At/after 10:00 AM JST (10:00 JST = 01:00 UTC): checkout today ('2026-12-17') is EXCLUDED
+      const at10amMs = Date.parse('2026-12-17T01:00:00Z');
 
-      // 1. Active confirmed PIER6 Airbnb booking (checkout today JST -> INCLUDED)
+      // 1. Active confirmed PIER6 Airbnb booking (checkout today JST -> included before 10am, excluded at/after 10am)
       insertRes.run('B24-1', '  HMRJQBN8A3  ', pier101.id, 'confirmed', 'ABB', '2026-12-15', '2026-12-17', 2, 'Walter', 'Ruiz', 2, 2, null);
       // 2. Upcoming confirmed PIER6 Booking.com with host-edited act_ttl=5 (INCLUDED, uses act_ttl)
       insertRes.run('B24-2', '6249246943', pier203.id, 'confirmed', 'BKG', '2026-12-28', '2027-01-04', 7, 'Hiromichi', 'Kobayashi', 3, 1, 5);
@@ -58,15 +60,21 @@ describe('PIER6 Res_Lookup Auto-Sync', () => {
       // 7. Confirmed Tokinoma booking (non-PIER6 -> EXCLUDED)
       insertRes.run('B24-6', 'HMTOKI001', tokinoma.id, 'confirmed', 'ABB', '2026-12-20', '2026-12-23', 3, 'Toki', 'Guest', 6, 0, null);
 
-      const rows = buildPier6ResLookupRows(db, nowMs);
-      assert.deepEqual(rows, [
+      const rowsBefore10 = buildPier6ResLookupRows(db, before10amMs);
+      assert.deepEqual(rowsBefore10, [
         ['HMRJQBN8A3', 4],
         ['B24-DIRECT-99', 1],
         ['6249246943', 5],
       ]);
 
+      const rowsAt10 = buildPier6ResLookupRows(db, at10amMs);
+      assert.deepEqual(rowsAt10, [
+        ['B24-DIRECT-99', 1],
+        ['6249246943', 5],
+      ]);
+
       // Verify strictly 2 columns (no PII)
-      for (const row of rows) {
+      for (const row of rowsAt10) {
         assert.equal(row.length, 2);
         assert.equal(typeof row[0], 'string');
         assert.equal(typeof row[1], 'number');
@@ -75,14 +83,14 @@ describe('PIER6 Res_Lookup Auto-Sync', () => {
       // Verify writer receives exact rows cleanly
       let written: Array<[string, number]> = [];
       const res = await syncPier6ResLookupSheet(db, {
-        nowMs,
+        nowMs: at10amMs,
         writer: async (r) => {
           written = r;
         },
       });
       assert.equal(res.synced, true);
-      assert.equal(res.rowCount, 3);
-      assert.deepEqual(written, rows);
+      assert.equal(res.rowCount, 2);
+      assert.deepEqual(written, rowsAt10);
     } finally {
       env.cleanup();
     }
