@@ -57,7 +57,8 @@ interface ReservationDetailPayload {
   };
   stages: EvaluatedStageItem[];
   messages: MessageRecord[];
-  activeDraft?: { body: string; template_key: string | null } | null;
+  activeDraft?: { body: string; template_key: string | null; updated_at?: string } | null;
+  lastAiDraft?: { body: string; updated_at: string } | null;
   lastAiInstruction?: string | null;
   uncertainSendLock?: {
     draftId: number;
@@ -160,7 +161,7 @@ export function MessagesView({
   const [draftingIds, setDraftingIds] = useState<number[]>([]);
   const draftingAi = selectedId !== null && draftingIds.includes(selectedId);
   const selectedIdRef = useRef<number | null>(null);
-  const composeByResRef = useRef<Map<number, { body: string; template: string }>>(new Map());
+  const composeByResRef = useRef<Map<number, { body: string; template: string; updatedAt: number }>>(new Map());
   const prevSelectedIdRef = useRef<number | null>(null);
   const [savingIds, setSavingIds] = useState<number[]>([]);
   const savingDraft = selectedId !== null && savingIds.includes(selectedId);
@@ -172,7 +173,7 @@ export function MessagesView({
 
   const persistComposeMap = useCallback(() => {
     try {
-      const obj: Record<string, { body: string; template: string }> = {};
+      const obj: Record<string, { body: string; template: string; updatedAt: number }> = {};
       for (const [resId, entry] of composeByResRef.current.entries()) {
         if (entry.body || entry.template) obj[String(resId)] = entry;
       }
@@ -183,11 +184,15 @@ export function MessagesView({
   }, [user.id]);
 
   const setComposeForReservation = useCallback(
-    (resId: number, entry: { body: string; template: string } | null) => {
+    (resId: number, entry: { body: string; template: string; updatedAt?: number } | null) => {
       if (!entry || (!entry.body && !entry.template)) {
         composeByResRef.current.delete(resId);
       } else {
-        composeByResRef.current.set(resId, entry);
+        composeByResRef.current.set(resId, {
+          body: entry.body,
+          template: entry.template,
+          updatedAt: entry.updatedAt ?? Date.now(),
+        });
       }
       persistComposeMap();
     },
@@ -229,11 +234,15 @@ export function MessagesView({
     try {
       const rawWip = sessionStorage.getItem(`str_compose_wip_${user.id}`);
       if (rawWip) {
-        const parsed = JSON.parse(rawWip) as Record<string, { body?: string; template?: string }>;
+        const parsed = JSON.parse(rawWip) as Record<string, { body?: string; template?: string; updatedAt?: number }>;
         for (const [k, v] of Object.entries(parsed)) {
           const id = Number(k);
           if (Number.isFinite(id) && v && (v.body || v.template)) {
-            composeByResRef.current.set(id, { body: v.body || '', template: v.template || '' });
+            composeByResRef.current.set(id, {
+              body: v.body || '',
+              template: v.template || '',
+              updatedAt: typeof v.updatedAt === 'number' ? v.updatedAt : 0,
+            });
           }
         }
       }
@@ -259,7 +268,7 @@ export function MessagesView({
   }, []);
 
   const loadDetail = useCallback(
-    async (id: number, background = false) => {
+    async (id: number, background = false): Promise<ReservationDetailPayload | null> => {
       const cached = detailCacheRef.current.get(id);
       if (cached && !background) {
         setDetail(cached);
@@ -267,25 +276,52 @@ export function MessagesView({
       }
 
       try {
-        const res = await fetch(`/api/reservations/${id}`);
-        if (!res.ok) return;
+        const res = await fetch(`/api/reservations/${id}`, { cache: 'no-store' });
+        if (!res.ok) return null;
         const fresh = (await res.json()) as ReservationDetailPayload;
         detailCacheRef.current.set(id, fresh);
         // Never overwrite another reservation's active view if user already switched away
-        if (selectedIdRef.current !== id) return;
+        if (selectedIdRef.current !== id) return fresh;
         setDetail(fresh);
-        if (!background) {
-          syncEditFieldsFromDetail(fresh);
-          if (!composeByResRef.current.has(id) && fresh.activeDraft?.body) {
-            setComposeBody((cur) => (cur ? cur : fresh.activeDraft?.body || ''));
-            setSelectedTemplate((cur) => (cur ? cur : fresh.activeDraft?.template_key || 'Saved'));
+
+        const localWip = composeByResRef.current.get(id);
+        const localWipMs = localWip?.updatedAt ?? 0;
+        const serverDraftMs = fresh.activeDraft?.updated_at ? Date.parse(fresh.activeDraft.updated_at) : 0;
+        let latestHostMsgMs = 0;
+        for (const m of fresh.messages || []) {
+          if (m.direction === 'host' && m.sent_at) {
+            const ms = Date.parse(m.sent_at);
+            if (Number.isFinite(ms) && ms > latestHostMsgMs) latestHostMsgMs = ms;
           }
         }
+
+        if (!background) {
+          syncEditFieldsFromDetail(fresh);
+        }
+
+        // Cross-device reconciliation:
+        // 1. If a host reply was sent from another device AFTER our local cached draft (and no newer draft exists), clear stale WIP.
+        if (localWip && latestHostMsgMs > localWipMs && serverDraftMs <= latestHostMsgMs) {
+          setComposeForReservation(id, null);
+          setComposeBody('');
+          setSelectedTemplate('');
+        } else if (fresh.activeDraft?.body && (!localWip || (Number.isFinite(serverDraftMs) && serverDraftMs > localWipMs))) {
+          // 2. If another device generated/saved a newer draft on the server, load it cleanly.
+          const nextTpl = fresh.activeDraft.template_key || 'Saved';
+          setComposeForReservation(id, {
+            body: fresh.activeDraft.body,
+            template: nextTpl,
+            updatedAt: Number.isFinite(serverDraftMs) && serverDraftMs > 0 ? serverDraftMs : Date.now(),
+          });
+          setComposeBody(fresh.activeDraft.body);
+          setSelectedTemplate(nextTpl);
+        }
+        return fresh;
       } catch {
-        // retain cache
+        return null;
       }
     },
-    [syncEditFieldsFromDetail]
+    [syncEditFieldsFromDetail, setComposeForReservation]
   );
 
   useEffect(() => {
@@ -582,12 +618,14 @@ export function MessagesView({
         return;
       }
       // Always bind the completed AI draft strictly to targetId — never overwrite another reservation's compose box
-      setComposeForReservation(targetId, { body: data.draft, template: 'AI_Draft' });
+      const nowIso = new Date().toISOString();
+      setComposeForReservation(targetId, { body: data.draft, template: 'AI_Draft', updatedAt: Date.now() });
       const cachedTarget = detailCacheRef.current.get(targetId);
       if (cachedTarget) {
         detailCacheRef.current.set(targetId, {
           ...cachedTarget,
-          activeDraft: { body: data.draft, template_key: 'AI_Draft' },
+          activeDraft: { body: data.draft, template_key: 'AI_Draft', updated_at: nowIso },
+          lastAiDraft: { body: data.draft, updated_at: nowIso },
           ...(instruction ? { lastAiInstruction: instruction } : {}),
         });
       }
@@ -598,7 +636,8 @@ export function MessagesView({
           prev && prev.reservation.id === targetId
             ? {
                 ...prev,
-                activeDraft: { body: data.draft!, template_key: 'AI_Draft' },
+                activeDraft: { body: data.draft!, template_key: 'AI_Draft', updated_at: nowIso },
+                lastAiDraft: { body: data.draft!, updated_at: nowIso },
                 ...(instruction ? { lastAiInstruction: instruction } : {}),
               }
             : prev
@@ -639,7 +678,9 @@ export function MessagesView({
         return;
       }
       const trimmedBody = bodyToSave.trim();
+      const nowIso = new Date().toISOString();
       const cached = detailCacheRef.current.get(targetId);
+      setComposeForReservation(targetId, { body: bodyToSave, template: templateToSave, updatedAt: Date.now() });
       if (templateToSave === 'AI_Instr') {
         if (cached) {
           detailCacheRef.current.set(targetId, { ...cached, lastAiInstruction: trimmedBody });
@@ -649,16 +690,19 @@ export function MessagesView({
         }
         showBrief('AI instruction saved');
       } else {
+        const nextActive = { body: bodyToSave, template_key: templateToSave || null, updated_at: nowIso };
+        const aiPatch = templateToSave === 'AI_Draft' ? { lastAiDraft: { body: bodyToSave, updated_at: nowIso } } : {};
         if (cached) {
           detailCacheRef.current.set(targetId, {
             ...cached,
-            activeDraft: { body: bodyToSave, template_key: templateToSave || null },
+            activeDraft: nextActive,
+            ...aiPatch,
           });
         }
         if (selectedIdRef.current === targetId) {
           setDetail((prev) =>
             prev && prev.reservation.id === targetId
-              ? { ...prev, activeDraft: { body: bodyToSave, template_key: templateToSave || null } }
+              ? { ...prev, activeDraft: nextActive, ...aiPatch }
               : prev
           );
         }
@@ -785,25 +829,44 @@ export function MessagesView({
       return;
     }
     if (action === 'load') {
-      if (selectedTemplate === 'Saved' || selectedTemplate === 'AI_Draft') {
-        if (detail?.activeDraft?.body) {
-          setComposeBody(detail.activeDraft.body);
-          showBrief(selectedTemplate === 'AI_Draft' ? 'AI draft loaded' : 'Saved draft loaded');
-        } else {
-          showBrief(selectedTemplate === 'AI_Draft' ? 'No saved AI draft found' : 'No saved draft found', true);
+      if (selectedTemplate === 'Saved' || selectedTemplate === 'AI_Draft' || selectedTemplate === 'AI_Instr') {
+        // Always fetch fresh from server so drafts generated/saved on another device load immediately
+        const fresh = (await loadDetail(selectedId, true)) ?? detail;
+        if (selectedTemplate === 'AI_Draft') {
+          const aiBody =
+            fresh?.lastAiDraft?.body ||
+            (fresh?.activeDraft?.template_key === 'AI_Draft' ? fresh.activeDraft.body : null);
+          if (aiBody) {
+            setComposeBody(aiBody);
+            setComposeForReservation(selectedId, { body: aiBody, template: 'AI_Draft', updatedAt: Date.now() });
+            showBrief('AI draft loaded');
+          } else {
+            showBrief('No saved AI draft found', true);
+          }
+          return;
         }
-        return;
-      }
-      if (selectedTemplate === 'AI_Instr') {
-        if (detail?.lastAiInstruction) {
-          setComposeBody(detail.lastAiInstruction);
-          showBrief('Last AI instruction loaded');
-        } else {
-          showBrief('No saved AI instruction yet', true);
+        if (selectedTemplate === 'Saved') {
+          if (fresh?.activeDraft?.body) {
+            setComposeBody(fresh.activeDraft.body);
+            setComposeForReservation(selectedId, { body: fresh.activeDraft.body, template: 'Saved', updatedAt: Date.now() });
+            showBrief('Saved draft loaded');
+          } else {
+            showBrief('No saved draft found', true);
+          }
+          return;
         }
-        return;
+        if (selectedTemplate === 'AI_Instr') {
+          if (fresh?.lastAiInstruction) {
+            setComposeBody(fresh.lastAiInstruction);
+            setComposeForReservation(selectedId, { body: fresh.lastAiInstruction, template: 'AI_Instr', updatedAt: Date.now() });
+            showBrief('AI instruction loaded');
+          } else {
+            showBrief('No saved AI instruction yet', true);
+          }
+          return;
+        }
       }
-      if (!selectedTemplate || selectedTemplate === 'AI_Draft') {
+      if (!selectedTemplate) {
         showBrief('Choose a template first', true);
         return;
       }

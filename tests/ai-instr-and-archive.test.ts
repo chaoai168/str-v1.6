@@ -53,7 +53,30 @@ test('AI_Instr survives saving AI_Draft without being overwritten', () => {
     const detail = getReservationDetail(db, owner, res.id)!;
     assert.equal(detail.lastAiInstruction, 'Offer early check-in at 14:00 free of charge.');
     assert.equal(detail.activeDraft?.template_key, 'AI_Draft');
+    assert.equal(detail.lastAiDraft?.body, 'Dear Guest, we are happy to offer early check-in at 14:00!');
     assert.ok(detail.activeDraft?.body.includes('14:00'));
+
+    // Manual Saved draft must NOT overwrite AI_Draft or AI_Instr
+    saveReservationDraft(db, owner, res.id, {
+      templateKey: 'Saved',
+      origin: 'manual',
+      language: 'en',
+      body: 'Custom manual saved reply.',
+    });
+    const detailAfterManual = getReservationDetail(db, owner, res.id)!;
+    assert.equal(detailAfterManual.lastAiInstruction, 'Offer early check-in at 14:00 free of charge.');
+    assert.equal(detailAfterManual.lastAiDraft?.body, 'Dear Guest, we are happy to offer early check-in at 14:00!');
+    assert.equal(detailAfterManual.activeDraft?.body, 'Custom manual saved reply.');
+
+    // Strict per-reservation isolation: another reservation must NEVER inherit res.id's AI_Instr or AI_Draft
+    const otherRes = db
+      .prepare(`SELECT id FROM reservations WHERE id != ? LIMIT 1`)
+      .get(res.id) as { id: number } | undefined;
+    if (otherRes) {
+      const otherDetail = getReservationDetail(db, owner, otherRes.id)!;
+      assert.equal(otherDetail.lastAiInstruction, null, 'AI_Instr must NEVER leak across reservations');
+      assert.equal(otherDetail.lastAiDraft, null, 'AI_Draft must NEVER leak across reservations');
+    }
   } finally {
     closeDbForTests();
     fs.rmSync(dir, { recursive: true, force: true });

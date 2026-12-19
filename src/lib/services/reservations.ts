@@ -270,20 +270,18 @@ export function getReservationDetail(
     )
     .get(reservationId) as { body: string } | undefined;
 
-  const lastAiInstruction =
-    resInstr?.body ||
-    (
-      db
-        .prepare(
-          `SELECT d.body FROM drafts d
-           JOIN reservations r ON r.id = d.reservation_id
-           WHERE d.template_key = 'AI_Instr'
-             ${user.role === 'owner' ? '' : user.allowedPropertyIds.length ? `AND r.property_id IN (${user.allowedPropertyIds.map(() => '?').join(',')})` : 'AND 1 = 0'}
-           ORDER BY d.updated_at DESC LIMIT 1`
-        )
-        .get(...(user.role === 'owner' ? [] : user.allowedPropertyIds)) as { body: string } | undefined
-    )?.body ||
-    null;
+  // Strictly per-reservation only — NEVER fall back to another guest's AI_Instr!
+  const lastAiInstruction = resInstr?.body ?? null;
+
+  // Preserve the latest AI-generated draft for THIS reservation even after manual saves or sends
+  const lastAiDraftRow = db
+    .prepare(
+      `SELECT body, updated_at FROM drafts
+       WHERE reservation_id = ?
+         AND (template_key = 'AI_Draft' OR origin = 'ai')
+       ORDER BY updated_at DESC, id DESC LIMIT 1`
+    )
+    .get(reservationId) as { body: string; updated_at: string } | undefined;
 
   const uncertainDraft = db
     .prepare(
@@ -300,6 +298,7 @@ export function getReservationDetail(
     stages,
     messages,
     activeDraft: activeDraft ?? null,
+    lastAiDraft: lastAiDraftRow ? { body: lastAiDraftRow.body, updated_at: lastAiDraftRow.updated_at } : null,
     lastAiInstruction,
     uncertainSendLock: uncertainDraft
       ? {
@@ -423,6 +422,7 @@ export function saveReservationDraft(
 
   const now = new Date().toISOString();
   const isAiInstr = input.templateKey === 'AI_Instr';
+  const isAiDraft = input.templateKey === 'AI_Draft';
   const existing = (
     isAiInstr
       ? db
@@ -432,15 +432,23 @@ export function saveReservationDraft(
              ORDER BY updated_at DESC LIMIT 1`
           )
           .get(reservationId)
-      : db
-          .prepare(
-            `SELECT * FROM drafts
-             WHERE reservation_id = ?
-               AND state IN ('draft', 'failed')
-               AND COALESCE(template_key, '') != 'AI_Instr'
-             ORDER BY updated_at DESC LIMIT 1`
-          )
-          .get(reservationId)
+      : isAiDraft
+        ? db
+            .prepare(
+              `SELECT * FROM drafts
+               WHERE reservation_id = ? AND template_key = 'AI_Draft'
+               ORDER BY updated_at DESC LIMIT 1`
+            )
+            .get(reservationId)
+        : db
+            .prepare(
+              `SELECT * FROM drafts
+               WHERE reservation_id = ?
+                 AND state IN ('draft', 'failed')
+                 AND COALESCE(template_key, '') NOT IN ('AI_Instr', 'AI_Draft')
+               ORDER BY updated_at DESC LIMIT 1`
+            )
+            .get(reservationId)
   ) as DraftRecord | undefined;
 
   // Determine true origin cleanly: never conflate edited text with raw template text
@@ -811,9 +819,12 @@ export async function executeSendMessage(
         `UPDATE drafts SET state = 'sent', beds24_message_id = ?, error_detail = NULL, updated_at = ? WHERE id = ?`
       ).run(delivery.beds24MessageId, sentIso, draftId);
 
-      // Clear any lingering working draft row on this reservation (preserve saved AI_Instr)
+      // Clear lingering working draft rows on this reservation (preserve AI_Instr, and archive AI_Draft as sent so Load message still finds it)
       db.prepare(
-        `DELETE FROM drafts WHERE reservation_id = ? AND state = 'draft' AND COALESCE(template_key, '') != 'AI_Instr'`
+        `UPDATE drafts SET state = 'sent', updated_at = ? WHERE reservation_id = ? AND state = 'draft' AND template_key = 'AI_Draft'`
+      ).run(sentIso, res.id);
+      db.prepare(
+        `DELETE FROM drafts WHERE reservation_id = ? AND state = 'draft' AND COALESCE(template_key, '') NOT IN ('AI_Instr', 'AI_Draft')`
       ).run(res.id);
 
       const msgIns = db
