@@ -27,11 +27,18 @@ export function runSerializedForReservation<T>(
   const chains = getReservationChains();
   const prev = chains.get(reservationId) ?? Promise.resolve();
   const next = prev.catch(() => undefined).then(() => fn());
-  const tracked = next.finally(() => {
-    if (chains.get(reservationId) === tracked) {
-      chains.delete(reservationId);
-    }
-  });
+  // Absorb rejection on the internal cleanup handle so Node 22+ never terminates with
+  // UnhandledPromiseRejection while `next` still rejects normally to its caller.
+  const tracked = next
+    .then(
+      () => undefined,
+      () => undefined
+    )
+    .finally(() => {
+      if (chains.get(reservationId) === tracked) {
+        chains.delete(reservationId);
+      }
+    });
   chains.set(reservationId, tracked);
   return next;
 }

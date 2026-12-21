@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { recordAudit } from '../db';
+import { getDb, recordAudit } from '../db';
 import {
   STAGE_KEYS,
   type CleanStatus,
@@ -18,7 +18,7 @@ import {
 import { assertPropertyAccess } from './auth';
 import { dispatchGuestMessage, verifyUncertainMessageDelivery } from './beds24';
 import { emitAppEvent } from './events';
-import { completeJob, createJob, markJobRunning, runSerializedForReservation } from './jobs';
+import { completeJob, createJob, findJobByIdempotencyKey, markJobRunning, runSerializedForReservation } from './jobs';
 import { maybeCreateKbProposalFromHostReply } from './kb';
 import { scheduleInstantMirrorUpdate } from './mirror';
 import { maybeSyncPier6ResLookup } from './pier6-lookup';
@@ -719,12 +719,18 @@ export function updateManualNotes(
   scheduleInstantMirrorUpdate(db);
 }
 
+function mapTemplateKeyToStage(templateKey: string | null | undefined): StageKey | null {
+  if (!templateKey) return null;
+  if (templateKey === 'Review_ABB' || templateKey === 'Review_BKG') return 'Review';
+  return STAGE_KEYS.includes(templateKey as StageKey) ? (templateKey as StageKey) : null;
+}
+
 /**
  * Idempotent, per-reservation serialized message send.
- * - Immediately creates/returns the job & claims 'sending' state.
- * - Never sends twice for the same idempotencyKey.
- * - Never sends while an earlier 'check' (uncertain outcome) exists on the same reservation.
- * - On delivery success, automatically triggers the closed-loop KB learner!
+ * - Executes idempotency, 5-min duplicate, and active 'check'/'sending' lock guards atomically
+ *   inside `runSerializedForReservation` so concurrent requests can never race or double-send.
+ * - Uses `INSERT OR IGNORE` on `messages` so concurrent Beds24 message polling never crashes delivery.
+ * - Runs the closed-loop AI KB learner asynchronously in the background so Send returns immediately.
  */
 export async function executeSendMessage(
   db: DatabaseSync,
@@ -746,136 +752,170 @@ export async function executeSendMessage(
   const body = input.body.trim();
   if (!body) throw new Error('Message body cannot be empty');
 
-  // Guard: block identical host message sent to the same booking within the last 5 minutes
-  const fiveMinAgo = new Date(Date.now() - 5 * 60_000).toISOString();
-  const recentDup = db
-    .prepare(
-      `SELECT id FROM messages
-       WHERE reservation_id = ? AND direction = 'host' AND trim(body_original) = trim(?) AND sent_at >= ?
-       LIMIT 1`
-    )
-    .get(input.reservationId, body, fiveMinAgo) as { id: number } | undefined;
-  if (recentDup) {
-    throw new Error('Identical message was already delivered to this guest moments ago.');
-  }
-
-  // Guard: refuse a new send if an earlier uncertain 'check' send has not been verified yet
-  const uncertain = db
-    .prepare(`SELECT id FROM drafts WHERE reservation_id = ? AND state = 'check' LIMIT 1`)
-    .get(input.reservationId) as { id: number } | undefined;
-  if (uncertain) {
-    throw new Error('Earlier send has an uncertain outcome. Check OTA/Beds24, then use Action → Reset Lock before sending again.');
-  }
-
-  const targetLabel = `${res.property_code} · ${res.guest_first}${input.templateKey ? ` (${input.templateKey.replace('_', ' ')})` : ''}`;
-  const { job, deduplicated } = createJob(db, {
-    lane: 'fast',
-    action: 'send_message',
-    targetLabel,
-    reservationId: res.id,
-    propertyId: res.property_id,
-    idempotencyKey: input.idempotencyKey,
-    createdBy: user.email,
-  });
-
-  if (deduplicated) {
-    return { job, deduplicated: true, kbProposalCreated: false };
-  }
-
   return runSerializedForReservation(res.id, async () => {
-    markJobRunning(db, job.id);
-    const now = new Date().toISOString();
+    // 1. Idempotency check FIRST inside lock so retries of an in-flight or finished send deduplicate cleanly
+    const existingJob = findJobByIdempotencyKey(db, input.idempotencyKey);
+    if (existingJob) {
+      return { job: existingJob, deduplicated: true, kbProposalCreated: false };
+    }
 
-    // Atomic claim in drafts table
-    const draftIns = db
+    // 2. Guard: block identical host message sent to the same booking within the last 5 minutes
+    const fiveMinAgo = new Date(Date.now() - 5 * 60_000).toISOString();
+    const recentDup = db
       .prepare(
-        `INSERT INTO drafts (
-           reservation_id, template_key, origin, language, body, body_ja, state,
-           idempotency_key, updated_by, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, 'sending', ?, ?, ?)`
+        `SELECT id FROM messages
+         WHERE reservation_id = ? AND direction = 'host' AND trim(body_original) = trim(?) AND sent_at >= ?
+         LIMIT 1`
       )
-      .run(
-        res.id,
-        input.templateKey ?? null,
-        normalizeDraftOrigin(input.origin),
-        input.language,
-        body,
-        input.bodyJa ?? null,
-        input.idempotencyKey,
-        user.email,
-        now
-      );
-    const draftId = Number(draftIns.lastInsertRowid);
+      .get(res.id, body, fiveMinAgo) as { id: number } | undefined;
+    if (recentDup) {
+      throw new Error('Identical message was already delivered to this guest moments ago.');
+    }
 
-    const delivery = await dispatchGuestMessage(db, {
-      beds24BookingId: res.beds24_ref,
-      body,
+    // 3. Guard: refuse a new send if an earlier 'sending' or uncertain 'check' send has not resolved
+    const locked = db
+      .prepare(`SELECT id, state FROM drafts WHERE reservation_id = ? AND state IN ('check', 'sending') LIMIT 1`)
+      .get(res.id) as { id: number; state: string } | undefined;
+    if (locked) {
+      throw new Error(
+        locked.state === 'sending'
+          ? 'Another message send is already in progress for this guest. Please wait a moment.'
+          : 'Earlier send has an uncertain outcome. Check OTA/Beds24, then use Action → Reset Lock before sending again.'
+      );
+    }
+
+    const targetLabel = `${res.property_code} · ${res.guest_first}${input.templateKey ? ` (${input.templateKey.replace('_', ' ')})` : ''}`;
+    const { job, deduplicated } = createJob(db, {
+      lane: 'fast',
+      action: 'send_message',
+      targetLabel,
+      reservationId: res.id,
+      propertyId: res.property_id,
       idempotencyKey: input.idempotencyKey,
+      createdBy: user.email,
     });
 
-    if (delivery.status === 'sent') {
-      const sentIso = new Date().toISOString();
-      db.prepare(
-        `UPDATE drafts SET state = 'sent', beds24_message_id = ?, error_detail = NULL, updated_at = ? WHERE id = ?`
-      ).run(delivery.beds24MessageId, sentIso, draftId);
+    if (deduplicated) {
+      return { job, deduplicated: true, kbProposalCreated: false };
+    }
 
-      // Clear lingering working draft rows on this reservation (preserve AI_Instr, and archive AI_Draft as sent so Load message still finds it)
-      db.prepare(
-        `UPDATE drafts SET state = 'sent', updated_at = ? WHERE reservation_id = ? AND state = 'draft' AND template_key = 'AI_Draft'`
-      ).run(sentIso, res.id);
-      db.prepare(
-        `DELETE FROM drafts WHERE reservation_id = ? AND state = 'draft' AND COALESCE(template_key, '') NOT IN ('AI_Instr', 'AI_Draft')`
-      ).run(res.id);
+    markJobRunning(db, job.id);
+    const now = new Date().toISOString();
+    let draftId: number | null = null;
+    let dispatchAttempted = false;
 
-      const msgIns = db
+    try {
+      // Atomic claim in drafts table
+      const draftIns = db
         .prepare(
-          `INSERT INTO messages (beds24_message_id, reservation_id, direction, source, sent_at, body_original, body_ja, source_lang, translation_status)
-           VALUES (?, ?, 'host', ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO drafts (
+             reservation_id, template_key, origin, language, body, body_ja, state,
+             idempotency_key, updated_by, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, 'sending', ?, ?, ?)`
         )
         .run(
-          delivery.beds24MessageId,
           res.id,
-          delivery.mode === 'SHADOW_SAFE' ? 'shadow_safe' : 'beds24',
-          sentIso,
-          body,
-          input.bodyJa ?? (input.language === 'ja' ? body : null),
+          input.templateKey ?? null,
+          normalizeDraftOrigin(input.origin),
           input.language,
-          input.bodyJa || input.language === 'ja' ? 'done' : 'none'
+          body,
+          input.bodyJa ?? null,
+          input.idempotencyKey,
+          user.email,
+          now
         );
-      const insertedMsgId = Number(msgIns.lastInsertRowid);
+      draftId = Number(draftIns.lastInsertRowid);
 
-      db.prepare(`UPDATE reservations SET needs_reply = 0, reply_not_required = 0, modified_at = ? WHERE id = ?`).run(
-        sentIso,
-        res.id
-      );
+      dispatchAttempted = true;
+      const delivery = await dispatchGuestMessage(db, {
+        beds24BookingId: res.beds24_ref,
+        body,
+        idempotencyKey: input.idempotencyKey,
+      });
 
-      // Mark corresponding stage Sent if a template was used
-      if (input.templateKey) {
-        const mappedStage: StageKey | null =
-          input.templateKey === 'Review_ABB' || input.templateKey === 'Review_BKG'
-            ? 'Review'
-            : STAGE_KEYS.includes(input.templateKey as StageKey)
-              ? (input.templateKey as StageKey)
-              : null;
+      if (delivery.status === 'sent') {
+        const sentIso = new Date().toISOString();
+        db.prepare(
+          `UPDATE drafts SET state = 'sent', beds24_message_id = ?, error_detail = NULL, updated_at = ? WHERE id = ?`
+        ).run(delivery.beds24MessageId, sentIso, draftId);
+
+        // Clear lingering working draft rows on this reservation (preserve AI_Instr, and archive AI_Draft as sent so Load message still finds it)
+        db.prepare(
+          `UPDATE drafts SET state = 'sent', updated_at = ? WHERE reservation_id = ? AND state = 'draft' AND template_key = 'AI_Draft'`
+        ).run(sentIso, res.id);
+        db.prepare(
+          `DELETE FROM drafts WHERE reservation_id = ? AND state = 'draft' AND COALESCE(template_key, '') NOT IN ('AI_Instr', 'AI_Draft')`
+        ).run(res.id);
+
+        const bodyJaValue = input.bodyJa ?? (input.language === 'ja' ? body : null);
+        const translationStatus = input.bodyJa || input.language === 'ja' ? 'done' : 'none';
+        const msgIns = db
+          .prepare(
+            `INSERT OR IGNORE INTO messages (beds24_message_id, reservation_id, direction, source, sent_at, body_original, body_ja, source_lang, translation_status)
+             VALUES (?, ?, 'host', ?, ?, ?, ?, ?, ?)`
+          )
+          .run(
+            delivery.beds24MessageId,
+            res.id,
+            delivery.mode === 'SHADOW_SAFE' ? 'shadow_safe' : 'beds24',
+            sentIso,
+            body,
+            bodyJaValue,
+            input.language,
+            translationStatus
+          );
+        let insertedMsgId = Number(msgIns.changes) > 0 ? Number(msgIns.lastInsertRowid) : 0;
+        if (!insertedMsgId && delivery.beds24MessageId) {
+          const existingMsg = db
+            .prepare(`SELECT id FROM messages WHERE beds24_message_id = ?`)
+            .get(delivery.beds24MessageId) as { id: number } | undefined;
+          if (existingMsg) {
+            insertedMsgId = existingMsg.id;
+            if (bodyJaValue) {
+              db.prepare(
+                `UPDATE messages SET body_ja = COALESCE(body_ja, ?), source_lang = COALESCE(source_lang, ?), translation_status = CASE WHEN translation_status = 'none' THEN ? ELSE translation_status END WHERE id = ?`
+              ).run(bodyJaValue, input.language, translationStatus, insertedMsgId);
+            }
+          }
+        }
+
+        db.prepare(`UPDATE reservations SET needs_reply = 0, reply_not_required = 0, modified_at = ? WHERE id = ?`).run(
+          sentIso,
+          res.id
+        );
+
+        // Mark corresponding stage Sent if a template was used
+        const mappedStage = mapTemplateKeyToStage(input.templateKey);
         if (mappedStage) {
           updateStageState(db, user, res.id, mappedStage, 'Y_Sent');
         }
-      }
 
-      // Closed reinforcing KB loop: inspect latest guest question + this host reply
-      let kbProposalCreated = false;
-      if (input.origin !== 'template') {
-        const lastGuest = db
-          .prepare(
-            `SELECT body_original FROM messages
-             WHERE reservation_id = ? AND direction = 'guest'
-             ORDER BY sent_at DESC LIMIT 1`
-          )
-          .get(res.id) as { body_original: string } | undefined;
+        const finalJob = completeJob(db, job.id, {
+          status: 'completed',
+          summary: delivery.detail,
+          detail: { mode: delivery.mode, beds24MessageId: delivery.beds24MessageId, kbProposalCreated: false },
+        });
 
-        if (lastGuest) {
-          try {
-            const prop = await maybeCreateKbProposalFromHostReply(db, {
+        recordAudit(db, user.email, 'send_message', 'reservation', res.id, null, {
+          mode: delivery.mode,
+          beds24MessageId: delivery.beds24MessageId,
+          templateKey: input.templateKey ?? null,
+        });
+        emitAppEvent({ type: 'message_added', reservationId: res.id, propertyId: res.property_id });
+
+        // Closed reinforcing KB loop: run asynchronously off the Send hot path so Send returns immediately
+        const isTest = process.env.NODE_ENV === 'test' || Boolean(process.env.STR_DB_PATH?.includes('str-unified-test-'));
+        if (!isTest && input.origin !== 'template' && insertedMsgId > 0) {
+          const lastGuest = db
+            .prepare(
+              `SELECT body_original FROM messages
+               WHERE reservation_id = ? AND direction = 'guest'
+               ORDER BY sent_at DESC LIMIT 1`
+            )
+            .get(res.id) as { body_original: string } | undefined;
+
+          if (lastGuest?.body_original) {
+            const bgPayload = {
               reservationId: res.id,
               propertyId: res.property_id,
               propertyCode: res.property_code,
@@ -883,47 +923,61 @@ export async function executeSendMessage(
               guestMessage: lastGuest.body_original,
               hostReply: body,
               sourceMessageId: insertedMsgId,
+            };
+            setImmediate(() => {
+              void maybeCreateKbProposalFromHostReply(getDb(), bgPayload).catch(() => {
+                // Background KB learning failure must never affect a delivered message
+              });
             });
-            kbProposalCreated = Boolean(prop);
-          } catch {
-            // KB learning failure must never roll back a delivered message
           }
         }
+
+        return { job: finalJob, deduplicated: false, kbProposalCreated: false };
       }
 
+      // Either 'check' (uncertain) or 'failed' (rejected before delivery)
+      db.prepare(`UPDATE drafts SET state = ?, error_detail = ?, updated_at = ? WHERE id = ?`).run(
+        delivery.status,
+        delivery.detail,
+        new Date().toISOString(),
+        draftId
+      );
+
       const finalJob = completeJob(db, job.id, {
-        status: 'completed',
+        status: delivery.status,
         summary: delivery.detail,
-        detail: { mode: delivery.mode, beds24MessageId: delivery.beds24MessageId, kbProposalCreated },
+        errorMessage: delivery.detail,
+        detail: { draftId, mode: delivery.mode },
       });
 
-      recordAudit(db, user.email, 'send_message', 'reservation', res.id, null, {
-        mode: delivery.mode,
-        beds24MessageId: delivery.beds24MessageId,
-        templateKey: input.templateKey ?? null,
-        kbProposalCreated,
-      });
-      emitAppEvent({ type: 'message_added', reservationId: res.id, propertyId: res.property_id });
-      return { job: finalJob, deduplicated: false, kbProposalCreated };
+      emitAppEvent({ type: 'reservation_updated', reservationId: res.id, propertyId: res.property_id });
+      return { job: finalJob, deduplicated: false, kbProposalCreated: false };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unexpected send error';
+      const fallbackState = dispatchAttempted ? 'check' : 'failed';
+      if (draftId !== null) {
+        try {
+          db.prepare(`UPDATE drafts SET state = ?, error_detail = ?, updated_at = ? WHERE id = ?`).run(
+            fallbackState,
+            msg,
+            new Date().toISOString(),
+            draftId
+          );
+        } catch {
+          // ignore secondary cleanup error
+        }
+      }
+      try {
+        completeJob(db, job.id, {
+          status: fallbackState,
+          summary: msg,
+          errorMessage: msg,
+        });
+      } catch {
+        // ignore secondary cleanup error
+      }
+      throw err;
     }
-
-    // Either 'check' (uncertain) or 'failed' (rejected before delivery)
-    db.prepare(`UPDATE drafts SET state = ?, error_detail = ?, updated_at = ? WHERE id = ?`).run(
-      delivery.status,
-      delivery.detail,
-      new Date().toISOString(),
-      draftId
-    );
-
-    const finalJob = completeJob(db, job.id, {
-      status: delivery.status,
-      summary: delivery.detail,
-      errorMessage: delivery.detail,
-      detail: { draftId, mode: delivery.mode },
-    });
-
-    emitAppEvent({ type: 'reservation_updated', reservationId: res.id, propertyId: res.property_id });
-    return { job: finalJob, deduplicated: false, kbProposalCreated: false };
   });
 }
 
@@ -955,6 +1009,7 @@ export async function verifyJobOutcome(
     reservationId: res.id,
     beds24BookingId: res.beds24_ref,
     expectedBody: checkDraft.body,
+    sinceIso: checkDraft.updated_at,
   });
 
   const now = new Date().toISOString();
@@ -964,6 +1019,10 @@ export async function verifyJobOutcome(
       now,
       checkDraft.id
     );
+    const mappedStage = mapTemplateKeyToStage(checkDraft.template_key);
+    if (mappedStage) {
+      updateStageState(db, user, res.id, mappedStage, 'Y_Sent');
+    }
     const updated = completeJob(db, job.id, {
       status: 'completed',
       summary: `Verified delivered: ${verification.detail}`,
@@ -1020,6 +1079,7 @@ export async function verifyReservationSendLock(
     reservationId: res.id,
     beds24BookingId: res.beds24_ref,
     expectedBody: checkDraft.body,
+    sinceIso: checkDraft.updated_at,
   });
 
   const now = new Date().toISOString();
@@ -1027,12 +1087,20 @@ export async function verifyReservationSendLock(
     db.prepare(
       `UPDATE drafts SET state = 'sent', beds24_message_id = ?, error_detail = NULL, updated_at = ? WHERE id = ?`
     ).run(verification.beds24MessageId, now, checkDraft.id);
-    if (checkDraft.template_key) {
-      db.prepare(
-        `UPDATE reservation_stages
-         SET status = 'Y_Sent', sent_at = COALESCE(sent_at, ?), updated_at = ?
-         WHERE reservation_id = ? AND stage_key = ?`
-      ).run(now, now, res.id, checkDraft.template_key);
+    // Clear any leftover secondary lock rows on this reservation so the thread unlocks cleanly
+    db.prepare(
+      `UPDATE drafts SET state = 'sent', error_detail = NULL, updated_at = ?
+       WHERE reservation_id = ? AND id != ? AND state IN ('check', 'sending')`
+    ).run(now, res.id, checkDraft.id);
+
+    db.prepare(`UPDATE reservations SET needs_reply = 0, reply_not_required = 0, modified_at = ? WHERE id = ?`).run(
+      now,
+      res.id
+    );
+
+    const mappedStage = mapTemplateKeyToStage(checkDraft.template_key);
+    if (mappedStage) {
+      updateStageState(db, user, res.id, mappedStage, 'Y_Sent');
     }
     for (const j of openJobs) {
       completeJob(db, j.id, { status: 'completed', summary: `Verified delivered: ${verification.detail}` });

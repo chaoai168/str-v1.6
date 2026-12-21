@@ -167,8 +167,16 @@ export function MessagesView({
   const savingDraft = selectedId !== null && savingIds.includes(selectedId);
   const [sendingIds, setSendingIds] = useState<number[]>([]);
   const sending = selectedId !== null && sendingIds.includes(selectedId);
-  const [confirmSendOpen, setConfirmSendOpen] = useState(false);
-  const sendIntentKeysRef = useRef<Map<number, string>>(new Map());
+  const [pendingSend, setPendingSend] = useState<{
+    reservationId: number;
+    guestLabel: string;
+    guestFirst: string;
+    propertyName: string;
+    body: string;
+    language: MessageLang;
+    template: string;
+  } | null>(null);
+  const sendIntentKeysRef = useRef<Map<number, { key: string; body: string }>>(new Map());
   const [propertyFaqs, setPropertyFaqs] = useState<Array<{ faq_key: string; title: string; needs_review: number }>>([]);
 
   const persistComposeMap = useCallback(() => {
@@ -339,7 +347,7 @@ export function MessagesView({
     }
     if (selectedId !== prevId) {
       prevSelectedIdRef.current = selectedId;
-      setConfirmSendOpen(false);
+      setPendingSend(null);
       if (selectedId !== null) {
         const saved = composeByResRef.current.get(selectedId);
         const cached = detailCacheRef.current.get(selectedId);
@@ -411,11 +419,12 @@ export function MessagesView({
   }, [detail?.reservation?.property_id, detail?.reservation?.guest_lang, sseTick]);
 
   async function handleSelectFaq(faqKey: string) {
-    if (!faqKey || !detail?.reservation) return;
-    const targetId = detail.reservation.id;
+    if (!faqKey || !selectedId || !detail?.reservation || detail.reservation.id !== selectedId) return;
+    const targetId = selectedId;
+    const targetLang = detail.reservation.guest_lang || 'en';
     try {
       const res = await fetch(
-        `/api/faqs?reservationId=${targetId}&faqKey=${encodeURIComponent(faqKey)}&language=${encodeURIComponent(detail.reservation.guest_lang)}`
+        `/api/faqs?reservationId=${targetId}&faqKey=${encodeURIComponent(faqKey)}&language=${encodeURIComponent(targetLang)}`
       );
       if (!res.ok) {
         if (selectedIdRef.current === targetId) showBrief('FAQ not found for this property', true);
@@ -511,7 +520,7 @@ export function MessagesView({
         showBrief(data.error || 'Sync failed', true);
       } else {
         await loadList();
-        if (selectedId) await loadDetail(selectedId, true);
+        if (selectedIdRef.current) await loadDetail(selectedIdRef.current, true);
         showBrief(data.summary?.detail || 'Sync completed');
       }
     } catch {
@@ -523,27 +532,33 @@ export function MessagesView({
 
   async function loadTemplateIntoCompose(templateKey: string, languageOverride?: MessageLang) {
     if (!selectedId || !templateKey) return;
+    const matched = detail?.reservation?.id === selectedId ? detail.reservation : null;
+    if (!matched && !languageOverride) return;
     const targetId = selectedId;
-    const useLang = (languageOverride || detail?.reservation.guest_lang || 'en') as MessageLang;
-    const res = await fetch(`/api/reservations/${targetId}/render-template`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ templateKey, language: useLang }),
-    });
-    if (!res.ok) {
+    const useLang = (languageOverride || matched?.guest_lang || 'en') as MessageLang;
+    try {
+      const res = await fetch(`/api/reservations/${targetId}/render-template`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ templateKey, language: useLang }),
+      });
+      if (!res.ok) {
+        if (selectedIdRef.current === targetId) showBrief('Template unavailable', true);
+        return;
+      }
+      const data = (await res.json()) as { rendered: string };
+      setComposeForReservation(targetId, { body: data.rendered, template: templateKey });
+      if (selectedIdRef.current !== targetId) return;
+      setSelectedTemplate(templateKey);
+      setComposeBody(data.rendered);
+      showBrief(`${templateKey.replace('_', ' ')} loaded`);
+    } catch {
       if (selectedIdRef.current === targetId) showBrief('Template unavailable', true);
-      return;
     }
-    const data = (await res.json()) as { rendered: string };
-    setComposeForReservation(targetId, { body: data.rendered, template: templateKey });
-    if (selectedIdRef.current !== targetId) return;
-    setSelectedTemplate(templateKey);
-    setComposeBody(data.rendered);
-    showBrief(`${templateKey.replace('_', ' ')} loaded`);
   }
 
   async function patchReservation(patch: Record<string, unknown>, okMsg: string, reloadTemplateLang?: MessageLang) {
-    if (!selectedId) return;
+    if (!selectedId || !detail?.reservation || detail.reservation.id !== selectedId) return;
     const targetId = selectedId;
     const templateAtStart = selectedTemplate;
     try {
@@ -656,11 +671,11 @@ export function MessagesView({
   }
 
   async function handleSaveDraft() {
-    if (!selectedId || !composeBody.trim() || savingIds.includes(selectedId)) return;
+    if (!selectedId || !detail?.reservation || detail.reservation.id !== selectedId || !composeBody.trim() || savingIds.includes(selectedId)) return;
     const targetId = selectedId;
     const bodyToSave = composeBody;
     const templateToSave = selectedTemplate;
-    const langToSave = (detail?.reservation.guest_lang || 'en') as MessageLang;
+    const langToSave = (detail.reservation.guest_lang || 'en') as MessageLang;
     setSavingIds((prev) => (prev.includes(targetId) ? prev : [...prev, targetId]));
     try {
       const res = await fetch(`/api/reservations/${targetId}/draft`, {
@@ -708,24 +723,31 @@ export function MessagesView({
         }
         showBrief('Draft saved');
       }
+    } catch {
+      showBrief('Save failed', true);
     } finally {
       setSavingIds((prev) => prev.filter((id) => id !== targetId));
     }
   }
 
-  async function handleConfirmSend() {
-    if (!selectedId || !composeBody.trim() || readOnly || sendingIds.includes(selectedId)) return;
-    const targetId = selectedId;
-    const targetGuest = detail?.reservation?.id === targetId ? detail.reservation.guest_first : 'guest';
-    const bodyToSend = composeBody;
-    const templateToSend = selectedTemplate;
-    const langToSend = (detail?.reservation.guest_lang || 'en') as MessageLang;
-    setConfirmSendOpen(false);
+  async function handleConfirmSend(snapshot: NonNullable<typeof pendingSend>) {
+    if (readOnly || !snapshot.body.trim() || sendingIds.includes(snapshot.reservationId)) return;
+    const targetId = snapshot.reservationId;
+    const targetGuest = snapshot.guestFirst || 'guest';
+    const bodyToSend = snapshot.body;
+    const templateToSend = snapshot.template;
+    const langToSend = snapshot.language;
+    setPendingSend(null);
     setSendingIds((prev) => (prev.includes(targetId) ? prev : [...prev, targetId]));
+
+    // Reuse the same idempotency key when retrying the exact same message after a timeout/5xx
+    const existingIntent = sendIntentKeysRef.current.get(targetId);
     const key =
-      sendIntentKeysRef.current.get(targetId) ||
-      `${targetId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    sendIntentKeysRef.current.set(targetId, key);
+      existingIntent && existingIntent.body === bodyToSend
+        ? existingIntent.key
+        : `${targetId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    sendIntentKeysRef.current.set(targetId, { key, body: bodyToSend });
+
     try {
       const res = await fetch(`/api/reservations/${targetId}/send`, {
         method: 'POST',
@@ -744,12 +766,15 @@ export function MessagesView({
           idempotencyKey: key,
         }),
       });
-      const data = (await res.json()) as {
+      const data = (await res.json().catch(() => ({}))) as {
         job?: { status?: string; error_message?: string | null; summary?: string | null };
         error?: string;
       };
       if (!res.ok) {
-        sendIntentKeysRef.current.delete(targetId);
+        // Only clear idempotency key on explicit 4xx rejection; keep it on 5xx so retries deduplicate
+        if (res.status >= 400 && res.status < 500) {
+          sendIntentKeysRef.current.delete(targetId);
+        }
         showBrief(data.error || `Send failed (${targetGuest})`, true);
         if (String(data.error || '').toLowerCase().includes('uncertain')) {
           await loadDetail(targetId, true);
@@ -763,7 +788,7 @@ export function MessagesView({
         showBrief(selectedIdRef.current === targetId ? 'Sent to guest' : `Sent to ${targetGuest}`);
         await Promise.all([loadList(), loadDetail(targetId, true)]);
       } else if (data.job?.status === 'check') {
-        sendIntentKeysRef.current.delete(targetId);
+        // Keep idempotency key while delivery outcome is uncertain
         showBrief(data.job.error_message || `Uncertain delivery (${targetGuest}) — verify before retrying`, true);
         await loadDetail(targetId, true);
       } else {
@@ -771,7 +796,7 @@ export function MessagesView({
         showBrief(data.job?.error_message || `Send failed (${targetGuest})`, true);
       }
     } catch {
-      sendIntentKeysRef.current.delete(targetId);
+      // Keep idempotency key across network timeout / dropped mobile connection so retry deduplicates safely
       showBrief(`Send failed (${targetGuest}) — verify thread before retrying`, true);
     } finally {
       setSendingIds((prev) => prev.filter((id) => id !== targetId));
@@ -801,10 +826,13 @@ export function MessagesView({
         return;
       }
       if (action === 'reset') {
+        sendIntentKeysRef.current.delete(targetId);
         showBrief('Send lock reset — ready to send');
       } else if (data.verifiedDelivered) {
+        sendIntentKeysRef.current.delete(targetId);
         showBrief('Verified: already delivered to guest');
       } else {
+        sendIntentKeysRef.current.delete(targetId);
         showBrief('Verified: not delivered — lock cleared, ready to send');
       }
       await Promise.all([loadList(), loadDetail(targetId, true)]);
@@ -817,48 +845,52 @@ export function MessagesView({
 
   async function handleComposeAction(action: string) {
     if (!action || !selectedId) return;
+    const targetId = selectedId;
+    const tplAtStart = selectedTemplate;
     if (action === 'reset_lock') {
       await handleSendLockAction('reset');
       return;
     }
     if (action === 'clear') {
-      setComposeForReservation(selectedId, { body: '', template: '' });
+      setComposeForReservation(targetId, { body: '', template: '' });
       setComposeBody('');
       setSelectedTemplate('');
       showBrief('Cleared');
       return;
     }
     if (action === 'load') {
-      if (selectedTemplate === 'Saved' || selectedTemplate === 'AI_Draft' || selectedTemplate === 'AI_Instr') {
+      if (tplAtStart === 'Saved' || tplAtStart === 'AI_Draft' || tplAtStart === 'AI_Instr') {
         // Always fetch fresh from server so drafts generated/saved on another device load immediately
-        const fresh = (await loadDetail(selectedId, true)) ?? detail;
-        if (selectedTemplate === 'AI_Draft') {
+        const fetched = await loadDetail(targetId, true);
+        if (selectedIdRef.current !== targetId) return;
+        const fresh = fetched ?? (detail?.reservation.id === targetId ? detail : null);
+        if (tplAtStart === 'AI_Draft') {
           const aiBody =
             fresh?.lastAiDraft?.body ||
             (fresh?.activeDraft?.template_key === 'AI_Draft' ? fresh.activeDraft.body : null);
           if (aiBody) {
             setComposeBody(aiBody);
-            setComposeForReservation(selectedId, { body: aiBody, template: 'AI_Draft', updatedAt: Date.now() });
+            setComposeForReservation(targetId, { body: aiBody, template: 'AI_Draft', updatedAt: Date.now() });
             showBrief('AI draft loaded');
           } else {
             showBrief('No saved AI draft found', true);
           }
           return;
         }
-        if (selectedTemplate === 'Saved') {
+        if (tplAtStart === 'Saved') {
           if (fresh?.activeDraft?.body) {
             setComposeBody(fresh.activeDraft.body);
-            setComposeForReservation(selectedId, { body: fresh.activeDraft.body, template: 'Saved', updatedAt: Date.now() });
+            setComposeForReservation(targetId, { body: fresh.activeDraft.body, template: 'Saved', updatedAt: Date.now() });
             showBrief('Saved draft loaded');
           } else {
             showBrief('No saved draft found', true);
           }
           return;
         }
-        if (selectedTemplate === 'AI_Instr') {
+        if (tplAtStart === 'AI_Instr') {
           if (fresh?.lastAiInstruction) {
             setComposeBody(fresh.lastAiInstruction);
-            setComposeForReservation(selectedId, { body: fresh.lastAiInstruction, template: 'AI_Instr', updatedAt: Date.now() });
+            setComposeForReservation(targetId, { body: fresh.lastAiInstruction, template: 'AI_Instr', updatedAt: Date.now() });
             showBrief('AI instruction loaded');
           } else {
             showBrief('No saved AI instruction yet', true);
@@ -866,21 +898,24 @@ export function MessagesView({
           return;
         }
       }
-      if (!selectedTemplate) {
+      if (!tplAtStart) {
         showBrief('Choose a template first', true);
         return;
       }
-      await loadTemplateIntoCompose(selectedTemplate);
+      await loadTemplateIntoCompose(tplAtStart);
       return;
     }
     if (action === 'retire') {
       await patchReservation({ retireEnquiry: true }, 'Enquiry retired');
-      setSelectedId(null);
-      setDetail(null);
+      if (selectedIdRef.current === targetId) {
+        setSelectedId(null);
+        setDetail(null);
+      }
     }
   }
 
-  const activeRes = detail?.reservation;
+  const matchedDetail = detail && selectedId !== null && detail.reservation.id === selectedId ? detail : null;
+  const activeRes = matchedDetail?.reservation ?? null;
   const activeSummary = items.find((i) => i.id === selectedId);
   const totalGuests = activeRes
     ? Math.max(1, (activeRes.adults || 0) + (activeRes.children || 0) + (activeRes.infants || 0))
@@ -888,10 +923,10 @@ export function MessagesView({
 
   return (
     <div className="flex-1 min-h-0 flex overflow-hidden relative">
-      {confirmSendOpen && activeRes && (
+      {pendingSend && (
         <div
           className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
-          onClick={() => setConfirmSendOpen(false)}
+          onClick={() => setPendingSend(null)}
         >
           <div
             className="w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl bg-[var(--surface)] border border-[var(--border-strong)] p-5 space-y-4 shadow-2xl"
@@ -902,12 +937,12 @@ export function MessagesView({
               <div className="min-w-0">
                 <h3 className="text-[17px] font-bold">Send to guest?</h3>
                 <p className="text-[12.5px] text-[var(--text-secondary)] truncate">
-                  {`${activeRes.guest_first || ''} ${activeRes.guest_last || ''}`.trim()} · {activeRes.property_name_en}
+                  {pendingSend.guestLabel} · {pendingSend.propertyName}
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => setConfirmSendOpen(false)}
+                onClick={() => setPendingSend(null)}
                 className="w-8 h-8 rounded-full bg-[var(--surface-2)] flex items-center justify-center cursor-pointer"
                 aria-label="Close"
               >
@@ -915,20 +950,20 @@ export function MessagesView({
               </button>
             </div>
             <div className="rounded-2xl bg-[var(--surface-2)]/70 p-3.5 max-h-48 overflow-y-auto text-[13px] whitespace-pre-wrap leading-relaxed">
-              {composeBody}
+              {pendingSend.body}
             </div>
             <div className="grid grid-cols-2 gap-2.5">
               <button
                 type="button"
-                onClick={() => setConfirmSendOpen(false)}
+                onClick={() => setPendingSend(null)}
                 className="apple-btn h-10 rounded-xl text-[13.5px] font-semibold"
               >
                 Cancel
               </button>
               <button
                 type="button"
-                disabled={sending}
-                onClick={() => void handleConfirmSend()}
+                disabled={sendingIds.includes(pendingSend.reservationId)}
+                onClick={() => void handleConfirmSend(pendingSend)}
                 className="apple-btn apple-btn-primary h-10 rounded-xl text-[13.5px] font-semibold"
               >
                 <Send className="w-3.5 h-3.5" />
@@ -1087,9 +1122,9 @@ export function MessagesView({
         } flex-1 flex-col min-w-0 min-h-0`}
         style={{ backgroundColor: 'var(--bg)' }}
       >
-        {!activeRes ? (
+        {!activeRes || !matchedDetail ? (
           <div className="flex-1 flex items-center justify-center text-sm" style={{ color: 'var(--text-secondary)' }}>
-            {t(lang, 'selectConversation')}
+            {selectedId !== null ? 'Loading conversation…' : t(lang, 'selectConversation')}
           </div>
         ) : (
           <>
@@ -1167,12 +1202,12 @@ export function MessagesView({
 
             {/* Message Thread (darker green host bubbles; NO JA translation on EN console; OTA images replaced cleanly) */}
             <div className="flex-1 overflow-y-auto px-4 py-4 space-y-3">
-              {detail.messages.length === 0 ? (
+              {matchedDetail.messages.length === 0 ? (
                 <div className="text-center text-xs py-8" style={{ color: 'var(--text-secondary)' }}>
                   No messages yet.
                 </div>
               ) : (
-                detail.messages.map((msg) => {
+                matchedDetail.messages.map((msg) => {
                   const isHost = msg.direction === 'host';
                   const displayBody = formatMessageBody(msg.body_original);
                   const showJa = lang === 'ja' && msg.body_ja && msg.body_ja.trim() !== msg.body_original.trim();
@@ -1340,7 +1375,17 @@ export function MessagesView({
                 <button
                   type="button"
                   disabled={readOnly || sending || !composeBody.trim()}
-                  onClick={() => setConfirmSendOpen(true)}
+                  onClick={() =>
+                    setPendingSend({
+                      reservationId: activeRes.id,
+                      guestLabel: `${activeRes.guest_first || ''} ${activeRes.guest_last || ''}`.trim() || 'Guest',
+                      guestFirst: activeRes.guest_first || 'guest',
+                      propertyName: activeRes.property_name_en,
+                      body: composeBody,
+                      language: (activeRes.guest_lang || 'en') as MessageLang,
+                      template: selectedTemplate,
+                    })
+                  }
                   title={readOnly ? 'Turn on Manual in Settings → Safety' : 'Send message to guest'}
                   className="apple-btn apple-btn-primary w-full min-w-0 !px-1.5 text-xs whitespace-nowrap"
                 >
@@ -1363,7 +1408,7 @@ export function MessagesView({
       </section>
 
       {/* RIGHT PANE: Title "Reservation" + exact approved fields + due-only stages + Clean at bottom */}
-      {showReservationPane && activeRes && (() => {
+      {showReservationPane && activeRes && matchedDetail && (() => {
         const ota = String(activeRes.ota || '').toUpperCase();
         const otaLabel = ota === 'BKG' ? 'BKG ID' : ota === 'ABB' ? 'ABB ID' : 'OTA ID';
         const fmtNum = (n: number | null | undefined) =>
@@ -1384,7 +1429,7 @@ export function MessagesView({
               ? `${fmtNum(activeRes.margin)} [${gmPct}]`
               : fmtNum(activeRes.margin);
 
-        const visibleStages = detail.stages.filter((s) => s.visible);
+        const visibleStages = matchedDetail.stages.filter((s) => s.visible);
 
         return (
           <aside

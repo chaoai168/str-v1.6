@@ -200,12 +200,12 @@ export async function dispatchGuestMessage(
     idempotencyKey: string;
   }
 ): Promise<Beds24SendResult> {
-  if (/\{\{[^}]+\}\}|\[(?:DOOR CODE|WIFI)\]/i.test(input.body)) {
+  if (/\{\{[^}]+\}\}|\[(?:DOOR CODE|WIFI)\]|\[HOST TO CONFIRM[^\]]*\]/i.test(input.body)) {
     return {
       status: 'failed',
       beds24MessageId: null,
       mode: 'SHADOW_SAFE',
-      detail: 'Blocked: message contains an unresolved template placeholder.',
+      detail: 'Blocked: message contains an unresolved template or [HOST TO CONFIRM] placeholder.',
     };
   }
 
@@ -340,27 +340,65 @@ export async function verifyUncertainMessageDelivery(
     reservationId: number;
     beds24BookingId: string;
     expectedBody: string;
+    sinceIso?: string | null;
   }
 ): Promise<Beds24VerifyResult> {
-  const localMatch = db
-    .prepare(
-      `SELECT beds24_message_id FROM messages
-       WHERE reservation_id = ? AND direction = 'host' AND trim(body_original) = trim(?)
-       ORDER BY sent_at DESC LIMIT 1`
-    )
-    .get(input.reservationId, input.expectedBody) as { beds24_message_id: string | null } | undefined;
+  const checkedLive = isBeds24Configured() && Boolean(input.beds24BookingId?.trim());
+  if (checkedLive) {
+    const bookingId = input.beds24BookingId.trim();
+    try {
+      // Manual verify has priority over background syncs (allow down to 5 credits remaining)
+      const liveMsgs = await beds24GetAllPages(
+        `${BEDS24_BASE_URL}/bookings/messages?bookingId=${encodeURIComponent(bookingId)}`,
+        5,
+        5
+      );
+      if (liveMsgs.length > 0) {
+        ingestBeds24MessageBatch(db, liveMsgs, {
+          nowIso: new Date().toISOString(),
+          b24BookingToLocalId: new Map([[bookingId, input.reservationId]]),
+          allowClearRnrOnRecentOnly: false,
+        });
+      }
+    } catch (err) {
+      throw new Error(
+        `Could not verify delivery with live Beds24 (${err instanceof Error ? err.message : 'network error'}). Keep lock or verify in Beds24 before using Reset Lock.`
+      );
+    }
+  }
 
-  if (localMatch) {
+  const candidates = db
+    .prepare(
+      `SELECT beds24_message_id, sent_at FROM messages
+       WHERE reservation_id = ? AND direction = 'host' AND trim(body_original) = trim(?)
+       ORDER BY sent_at DESC, id DESC LIMIT 10`
+    )
+    .all(input.reservationId, input.expectedBody) as Array<{ beds24_message_id: string | null; sent_at: string }>;
+
+  const sinceMs = input.sinceIso ? parseBeds24TimestampMs(input.sinceIso) : NaN;
+  const cutoffMs = Number.isFinite(sinceMs) ? sinceMs - 5 * 60_000 : null;
+
+  const match = candidates.find((row) => {
+    if (cutoffMs === null) return true;
+    const msgMs = parseBeds24TimestampMs(row.sent_at);
+    return !Number.isFinite(msgMs) || msgMs >= cutoffMs;
+  });
+
+  if (match) {
     return {
       confirmedDelivered: true,
-      beds24MessageId: localMatch.beds24_message_id,
-      detail: 'Found matching delivered host message in thread history.',
+      beds24MessageId: match.beds24_message_id,
+      detail: checkedLive
+        ? 'Confirmed delivered in live Beds24 message thread.'
+        : 'Found matching delivered host message in thread history.',
     };
   }
   return {
     confirmedDelivered: false,
     beds24MessageId: null,
-    detail: 'Read-only check found no delivered copy.',
+    detail: checkedLive
+      ? 'Checked live Beds24 thread — message was not delivered.'
+      : 'Read-only check found no delivered copy.',
   };
 }
 

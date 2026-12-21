@@ -2,6 +2,8 @@ import type { DatabaseSync } from 'node:sqlite';
 import { getDb, recordAudit } from '../db';
 import type { MessageLang, PropertyRecord, ReservationStageRecord, StageKey } from '../types';
 import { dispatchGuestMessage, isBeds24Configured, runIncrementalSync, syncMessagesOnly } from './beds24';
+import { emitAppEvent } from './events';
+import { runSerializedForReservation } from './jobs';
 import { maybeRunDailyIntegrityCheck } from './integrity';
 import { maybeRunScheduledLocalBackup } from './mirror';
 import { maybeSyncPier6ResLookup } from './pier6-lookup';
@@ -61,25 +63,33 @@ function isTestEnv(): boolean {
   return process.env.NODE_ENV === 'test' || Boolean(process.env.STR_DB_PATH?.includes('str-unified-test-'));
 }
 
+const AUTO_SEND_MAX_OVERDUE_MS = 48 * 3_600_000;
+
 /**
  * Scheduled Auto-Send processor (exact verified LIVE_AUTO rules):
  * - Runs ONLY when `write_on === true` AND `send_mode === 'LIVE_AUTO'`.
  * - Only processes `mode === 'auto'` stages (never ID_Ok, Mid_Stay, Review_ABB, or guest replies).
- * - Safety gates: confirmed booking only, prerequisite stage sent, stopIf not sent,
- *   no pending unanswered guest message, zero unresolved {{...}} placeholders.
- * - Routes through `dispatchGuestMessage` (respecting safe read-only lock until enabled).
+ * - Safety gates: active confirmed booking only (checkout >= yesterday JST, scheduled within last 48h),
+ *   prerequisite stage sent, stopIf not sent, no pending unanswered guest message,
+ *   no active 'check'/'sending' lock, zero unresolved {{...}} placeholders, serialized per reservation.
+ * - On uncertain ('check') delivery: records stage='Check' + draft='check' so polling NEVER loops retries.
  */
 export async function processScheduledAutoSends(db: DatabaseSync, nowMs = Date.now()): Promise<number> {
   const settings = readSettings(db);
   if (!settings.write_on || settings.send_mode !== 'LIVE_AUTO') return 0;
 
+  // Only consider active/recent stays (never blast old historical bookings if LIVE_AUTO is enabled)
+  const yesterdayJst = new Date(nowMs + 9 * 3_600_000 - 86_400_000).toISOString().slice(0, 10);
+
   const bookings = db
     .prepare(
       `SELECT r.*
        FROM reservations r
-       WHERE r.status = 'confirmed' AND (r.needs_reply = 0 OR r.reply_not_required = 1)`
+       WHERE r.status = 'confirmed'
+         AND r.checkout >= ?
+         AND (r.needs_reply = 0 OR r.reply_not_required = 1)`
     )
-    .all() as Array<{
+    .all(yesterdayJst) as Array<{
     id: number;
     beds24_ref: string;
     reservation_no: string;
@@ -121,6 +131,8 @@ export async function processScheduledAutoSends(db: DatabaseSync, nowMs = Date.n
 
       const scheduledMs = Date.parse(computeScheduledIso(rule, b));
       if (!Number.isFinite(scheduledMs) || scheduledMs > nowMs) continue;
+      // Never blast stages that became due more than 48h ago
+      if (nowMs - scheduledMs > AUTO_SEND_MAX_OVERDUE_MS) continue;
 
       const prop = db.prepare('SELECT * FROM properties WHERE id = ?').get(b.property_id) as unknown as PropertyRecord;
       if (!prop) continue;
@@ -137,33 +149,103 @@ export async function processScheduledAutoSends(db: DatabaseSync, nowMs = Date.n
           nights: b.nights,
           reservation_no: b.reservation_no,
           ota: b.ota,
-          adults: b.act_ttl ?? b.adults,
-          children: b.act_ttl ? 0 : b.children,
+          adults: b.act_ttl !== null && b.act_ttl !== undefined ? b.act_ttl : b.adults,
+          children: b.act_ttl !== null && b.act_ttl !== undefined ? 0 : b.children,
         },
         b.guest_lang || 'en'
       );
       const { rendered, unresolved } = renderTemplateBody(resolved.template.body, vars);
       if (unresolved.length > 0) continue;
 
-      const delivery = await dispatchGuestMessage(db, {
-        beds24BookingId: b.beds24_ref,
-        body: rendered,
-        idempotencyKey: `auto:${b.id}:${rule.stageKey}`,
-      });
-      attempted++;
+      const didAttempt = await runSerializedForReservation(b.id, async () => {
+        // Re-verify stage state and send locks atomically inside the per-reservation lock
+        const freshStage = db
+          .prepare('SELECT state FROM reservation_stages WHERE reservation_id = ? AND stage_key = ?')
+          .get(b.id, rule.stageKey) as { state: string } | undefined;
+        const freshState = freshStage?.state || 'N_Send';
+        if (!['N_Send', 'Draft', 'Queued'].includes(freshState)) return false;
 
-      if (delivery.status === 'sent') {
-        const sentIso = new Date().toISOString();
-        db.prepare(
-          `INSERT INTO reservation_stages (reservation_id, stage_key, state, sent_at, updated_at, updated_by)
-           VALUES (?, ?, 'Y_Sent', ?, ?, 'auto-scheduler')
-           ON CONFLICT(reservation_id, stage_key) DO UPDATE SET state = 'Y_Sent', sent_at = excluded.sent_at, updated_at = excluded.updated_at, updated_by = 'auto-scheduler'`
-        ).run(b.id, rule.stageKey, sentIso, sentIso);
-        recordAudit(db, 'auto-scheduler', 'auto_send_stage', 'reservation', b.id, null, {
-          stage: rule.stageKey,
-          beds24MessageId: delivery.beds24MessageId,
+        const activeLock = db
+          .prepare(`SELECT id FROM drafts WHERE reservation_id = ? AND state IN ('check', 'sending') LIMIT 1`)
+          .get(b.id) as { id: number } | undefined;
+        if (activeLock) return false;
+
+        const fiveMinAgo = new Date(Date.now() - 5 * 60_000).toISOString();
+        const recentDup = db
+          .prepare(
+            `SELECT id FROM messages
+             WHERE reservation_id = ? AND direction = 'host' AND trim(body_original) = trim(?) AND sent_at >= ?
+             LIMIT 1`
+          )
+          .get(b.id, rendered, fiveMinAgo) as { id: number } | undefined;
+        if (recentDup) return false;
+
+        const idempotencyKey = `auto:${b.id}:${rule.stageKey}:${Date.now()}`;
+        const delivery = await dispatchGuestMessage(db, {
+          beds24BookingId: b.beds24_ref,
+          body: rendered,
+          idempotencyKey,
         });
-      }
+
+        const nowIso = new Date().toISOString();
+        if (delivery.status === 'sent') {
+          db.prepare(
+            `INSERT OR IGNORE INTO messages (beds24_message_id, reservation_id, direction, source, sent_at, body_original, source_lang, translation_status)
+             VALUES (?, ?, 'host', 'beds24', ?, ?, ?, 'none')`
+          ).run(delivery.beds24MessageId, b.id, nowIso, rendered, b.guest_lang || 'en');
+
+          db.prepare(
+            `INSERT INTO reservation_stages (reservation_id, stage_key, state, sent_at, updated_at, updated_by)
+             VALUES (?, ?, 'Y_Sent', ?, ?, 'auto-scheduler')
+             ON CONFLICT(reservation_id, stage_key) DO UPDATE SET state = 'Y_Sent', sent_at = excluded.sent_at, updated_at = excluded.updated_at, updated_by = 'auto-scheduler'`
+          ).run(b.id, rule.stageKey, nowIso, nowIso);
+
+          db.prepare(`UPDATE reservations SET needs_reply = 0, modified_at = ? WHERE id = ?`).run(nowIso, b.id);
+          byStage.set(rule.stageKey, {
+            id: cur?.id || 0,
+            reservation_id: b.id,
+            stage_key: rule.stageKey,
+            state: 'Y_Sent',
+            sent_at: nowIso,
+            updated_at: nowIso,
+            updated_by: 'auto-scheduler',
+          });
+          recordAudit(db, 'auto-scheduler', 'auto_send_stage', 'reservation', b.id, null, {
+            stage: rule.stageKey,
+            beds24MessageId: delivery.beds24MessageId,
+          });
+          emitAppEvent({ type: 'message_added', reservationId: b.id, propertyId: b.property_id });
+        } else if (delivery.status === 'check') {
+          // Record uncertain delivery lock so the 3-min scheduler NEVER loops duplicate sends
+          db.prepare(
+            `INSERT INTO reservation_stages (reservation_id, stage_key, state, updated_at, updated_by)
+             VALUES (?, ?, 'Check', ?, 'auto-scheduler')
+             ON CONFLICT(reservation_id, stage_key) DO UPDATE SET state = 'Check', updated_at = excluded.updated_at, updated_by = 'auto-scheduler'`
+          ).run(b.id, rule.stageKey, nowIso);
+          db.prepare(
+            `INSERT INTO drafts (reservation_id, template_key, origin, language, body, state, idempotency_key, error_detail, updated_by, updated_at)
+             VALUES (?, ?, 'template', ?, ?, 'check', ?, ?, 'auto-scheduler', ?)`
+          ).run(b.id, rule.key, b.guest_lang || 'en', rendered, idempotencyKey, delivery.detail, nowIso);
+          byStage.set(rule.stageKey, {
+            id: cur?.id || 0,
+            reservation_id: b.id,
+            stage_key: rule.stageKey,
+            state: 'Check',
+            sent_at: null,
+            updated_at: nowIso,
+            updated_by: 'auto-scheduler',
+          });
+          recordAudit(db, 'auto-scheduler', 'auto_send_uncertain', 'reservation', b.id, null, {
+            stage: rule.stageKey,
+            detail: delivery.detail,
+          });
+          emitAppEvent({ type: 'reservation_updated', reservationId: b.id, propertyId: b.property_id });
+        }
+
+        return true;
+      });
+
+      if (didAttempt) attempted++;
     }
   }
 
