@@ -466,10 +466,6 @@ export async function runIncrementalSync(db: DatabaseSync): Promise<Beds24SyncSu
     beds24GetAllPages(bookingsUrl, needsFullBookingsRecon ? 25 : 8, 35),
     beds24GetAllPages(cancelledUrl, needsFullBookingsRecon ? 10 : 5, 35),
   ]);
-  writeSettingIso('last_bookings_sync_at', now);
-  if (needsFullBookingsRecon) {
-    writeSettingIso('last_full_bookings_sync_at', now);
-  }
   // Merge by booking id (active bookings first, then cancelled ones that already exist or are in window)
   const seenBookingIds = new Set<string>(activeBookings.map((b) => String(b.id || '').trim()).filter(Boolean));
   const rawBookings = [
@@ -534,6 +530,10 @@ export async function runIncrementalSync(db: DatabaseSync): Promise<Beds24SyncSu
   const insertStage = db.prepare(
     `INSERT OR IGNORE INTO reservation_stages (reservation_id, stage_key, state) VALUES (?, ?, 'N_Send')`
   );
+  const getPropInfo = db.prepare('SELECT code, name_en, region FROM properties WHERE id = ?');
+  const getPrevBooking = db.prepare('SELECT id, status, checkin, checkout FROM reservations WHERE beds24_ref = ?');
+  const getLocalId = db.prepare('SELECT id FROM reservations WHERE beds24_ref = ?');
+  const deleteCancelledDrafts = db.prepare(`DELETE FROM drafts WHERE reservation_id = ? AND state = 'draft'`);
 
   const b24BookingToLocalId = new Map<string, number>();
   const newlySeenOlderBookingRefs: string[] = [];
@@ -575,13 +575,13 @@ export async function runIncrementalSync(db: DatabaseSync): Promise<Beds24SyncSu
       });
       const fin = parseBeds24Financials(b);
 
-      const propInfo = db.prepare('SELECT code, name_en, region FROM properties WHERE id = ?').get(localPropId) as
+      const propInfo = getPropInfo.get(localPropId) as
         | { code: string; name_en: string; region: string }
         | undefined;
       const defaultClean = propInfo?.region === 'Sapporo' ? 'Skip' : 'N_Send';
-      const prevBooking = db
-        .prepare('SELECT id, status, checkin, checkout FROM reservations WHERE beds24_ref = ?')
-        .get(b24Ref) as { id: number; status: string; checkin: string; checkout: string } | undefined;
+      const prevBooking = getPrevBooking.get(b24Ref) as
+        | { id: number; status: string; checkin: string; checkout: string }
+        | undefined;
 
       const otaCode = mapOtaCode(b.channel, b.apiSource);
       const otaRefNo = String(b.apiReference || b24Ref);
@@ -625,7 +625,7 @@ export async function runIncrementalSync(db: DatabaseSync): Promise<Beds24SyncSu
         now
       );
 
-      const localRow = db.prepare('SELECT id FROM reservations WHERE beds24_ref = ?').get(b24Ref) as { id: number };
+      const localRow = getLocalId.get(b24Ref) as { id: number };
       b24BookingToLocalId.set(b24Ref, localRow.id);
 
       // Emit Home tab feed notifications for new bookings, cancellations, and Tokinoma/Otaru cleaning changes
@@ -696,10 +696,7 @@ export async function runIncrementalSync(db: DatabaseSync): Promise<Beds24SyncSu
         });
       }
       if (status === 'cancelled') {
-        db.prepare(`UPDATE drafts SET state = 'discarded', updated_at = ? WHERE reservation_id = ? AND state = 'draft'`).run(
-          now,
-          localRow.id
-        );
+        deleteCancelledDrafts.run(localRow.id);
       } else if (!preExistingRefs.has(b24Ref) && bookingTimeStr && Date.parse(bookingTimeStr) < olderCutoffMs) {
         newlySeenOlderBookingRefs.push(b24Ref);
       }
@@ -707,6 +704,11 @@ export async function runIncrementalSync(db: DatabaseSync): Promise<Beds24SyncSu
         insertStage.run(localRow.id, stage);
       }
       updated++;
+    }
+    // Advance sync watermarks atomically inside the booking transaction so a rollback never skips missed bookings
+    writeSettingIso('last_bookings_sync_at', now);
+    if (needsFullBookingsRecon) {
+      writeSettingIso('last_full_bookings_sync_at', now);
     }
     db.exec('COMMIT');
   } catch (err) {
@@ -734,102 +736,82 @@ export async function runIncrementalSync(db: DatabaseSync): Promise<Beds24SyncSu
   }
 
   let messagesChecked = 0;
-  const newGuestMsgResIds = new Set<number>();
-  const upsertMsg = db.prepare(
-    `INSERT OR IGNORE INTO messages (beds24_message_id, reservation_id, direction, source, sent_at, body_original)
-     VALUES (?, ?, ?, ?, ?, ?)`
-  );
+  let messagesInserted = 0;
 
-  const insertMessageBatch = (msgs: Array<Record<string, unknown>>, allowClearRnrOnRecentOnly: boolean) => {
-    const recentCutoffMs = Date.now() - 30 * 86_400_000;
-    db.exec('BEGIN');
-    try {
-      for (const m of msgs) {
-        const msgId = String(m.id || '').trim();
-        const bookingRef = String(m.bookingId || '').trim();
-        const body = String(m.message || '').trim();
-        if (!msgId || !bookingRef || !body) continue;
-
-        let localResId = b24BookingToLocalId.get(bookingRef);
-        if (!localResId) {
-          const found = db.prepare('SELECT id FROM reservations WHERE beds24_ref = ?').get(bookingRef) as
-            | { id: number }
-            | undefined;
-          localResId = found?.id;
-        }
-        if (!localResId) continue;
-
-        const source = String(m.source || 'guest').toLowerCase();
-        const direction = source === 'guest' ? 'guest' : 'host';
-        const sentAt = String(m.time || now);
-        const info = upsertMsg.run(msgId, localResId, direction, source, sentAt, body);
-        if (Number(info.changes) > 0 && direction === 'guest') {
-          if (!allowClearRnrOnRecentOnly || Date.parse(sentAt) >= recentCutoffMs) {
-            newGuestMsgResIds.add(localResId);
-          }
-        }
-        messagesChecked++;
-      }
-      db.exec('COMMIT');
-    } catch (err) {
-      db.exec('ROLLBACK');
-      throw err;
-    }
-  };
-
-  for (const pId of b24PropIds) {
-    const msgs = await beds24GetAllPages(
-      `${BEDS24_BASE_URL}/bookings/messages?propertyId=${encodeURIComponent(pId)}&maxAge=${messageMaxAge}`,
-      messageMaxPages
-    );
-    insertMessageBatch(msgs, needsFullBackfill);
-  }
-
-  if (needsFullBackfill) {
-    db.prepare(
-      `INSERT INTO settings (key, value_json, description, updated_by, updated_at)
-       VALUES ('messages_backfill_done_at', ?, 'Timestamp of last full historical Beds24 message backfill', 'system', ?)
-       ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`
-    ).run(JSON.stringify(now), now);
-  } else if (newlySeenOlderBookingRefs.length > 0) {
-    // Pull complete message thread for any newly seen booking made >25 days ago
-    for (const ref of newlySeenOlderBookingRefs.slice(0, 20)) {
+  try {
+    for (const pId of b24PropIds) {
       const msgs = await beds24GetAllPages(
-        `${BEDS24_BASE_URL}/bookings/messages?bookingId=${encodeURIComponent(ref)}`,
-        10
+        `${BEDS24_BASE_URL}/bookings/messages?propertyId=${encodeURIComponent(pId)}&maxAge=${messageMaxAge}`,
+        messageMaxPages
       );
-      insertMessageBatch(msgs, true);
+      const batch = ingestBeds24MessageBatch(db, msgs, {
+        nowIso: now,
+        b24BookingToLocalId,
+        allowClearRnrOnRecentOnly: needsFullBackfill,
+      });
+      messagesChecked += batch.checked;
+      messagesInserted += batch.inserted;
     }
+
+    if (needsFullBackfill) {
+      db.prepare(
+        `INSERT INTO settings (key, value_json, description, updated_by, updated_at)
+         VALUES ('messages_backfill_done_at', ?, 'Timestamp of last full historical Beds24 message backfill', 'system', ?)
+         ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`
+      ).run(JSON.stringify(now), now);
+    } else if (newlySeenOlderBookingRefs.length > 0) {
+      // Pull complete message thread for any newly seen booking made >25 days ago
+      for (const ref of newlySeenOlderBookingRefs.slice(0, 20)) {
+        const msgs = await beds24GetAllPages(
+          `${BEDS24_BASE_URL}/bookings/messages?bookingId=${encodeURIComponent(ref)}`,
+          10
+        );
+        const batch = ingestBeds24MessageBatch(db, msgs, {
+          nowIso: now,
+          b24BookingToLocalId,
+          allowClearRnrOnRecentOnly: true,
+        });
+        messagesChecked += batch.checked;
+        messagesInserted += batch.inserted;
+      }
+    }
+  } catch (err) {
+    // Even if message sync aborts mid-way (e.g. low Beds24 credits or timeout), notify open UI tabs
+    // of already-committed bookings/messages so nothing sits stale until the next poll.
+    if (updated > 0 || messagesInserted > 0) {
+      emitAppEvent({ type: 'sync_completed' });
+      scheduleInstantMirrorUpdate(db);
+    }
+    if (updated > 0) {
+      void maybeSyncPier6ResLookup(db, { force: true });
+    }
+    throw err;
   }
 
-  // Clear RNR / retired status whenever ANY brand-new guest message arrives (confirmed or enquiry)
-  if (newGuestMsgResIds.size > 0) {
-    const clearRnr = db.prepare(`UPDATE reservations SET reply_not_required = 0, retired_at = NULL WHERE id = ?`);
-    for (const rid of newGuestMsgResIds) clearRnr.run(rid);
+  // Full backfill reconciliation pass for any pre-existing threads
+  if (needsFullBackfill) {
+    db.exec(`
+      UPDATE reservations
+      SET retired_at = NULL, reply_not_required = 0
+      WHERE status = 'enquiry' AND retired_at IS NOT NULL
+        AND EXISTS (
+          SELECT 1 FROM messages m
+          WHERE m.reservation_id = reservations.id AND m.direction = 'guest' AND m.sent_at > reservations.retired_at
+        );
+
+      UPDATE reservations
+      SET needs_reply = CASE
+        WHEN reply_not_required = 1 THEN 0
+        WHEN (
+          SELECT direction FROM messages m
+          WHERE m.reservation_id = reservations.id
+          ORDER BY m.sent_at DESC, m.id DESC LIMIT 1
+        ) = 'guest' THEN 1
+        ELSE 0
+      END
+      WHERE status IN ('confirmed', 'enquiry');
+    `);
   }
-
-  // Recompute needs_reply accurately from newest message per booking & restore retired enquiries on fresh guest msg
-  db.exec(`
-    UPDATE reservations
-    SET retired_at = NULL, reply_not_required = 0
-    WHERE status = 'enquiry' AND retired_at IS NOT NULL
-      AND EXISTS (
-        SELECT 1 FROM messages m
-        WHERE m.reservation_id = reservations.id AND m.direction = 'guest' AND m.sent_at > reservations.retired_at
-      );
-
-    UPDATE reservations
-    SET needs_reply = CASE
-      WHEN reply_not_required = 1 THEN 0
-      WHEN (
-        SELECT direction FROM messages m
-        WHERE m.reservation_id = reservations.id
-        ORDER BY m.sent_at DESC, m.id DESC LIMIT 1
-      ) = 'guest' THEN 1
-      ELSE 0
-    END
-    WHERE status IN ('confirmed', 'enquiry');
-  `);
 
   retireStaleEnquiries(db);
   autoArchiveCompletedReservations(db);
@@ -1092,6 +1074,113 @@ export async function fetchBeds24PricesForEdits(
   return result;
 }
 
+function parseBeds24TimestampMs(raw: string): number {
+  const trimmed = raw.trim();
+  if (!trimmed) return NaN;
+  if (trimmed.includes('T')) {
+    return Date.parse(/[zZ]|[+-]\d{2}:?\d{2}$/.test(trimmed) ? trimmed : `${trimmed}Z`);
+  }
+  return Date.parse(`${trimmed.replace(' ', 'T')}Z`);
+}
+
+/**
+ * Inserts a batch of Beds24 messages and atomically updates `reply_not_required`,
+ * `retired_at`, and `needs_reply` for every touched reservation in the same transaction.
+ * Guarantees a partial multi-property sync failure can never leave unread guest messages buried.
+ */
+export function ingestBeds24MessageBatch(
+  db: DatabaseSync,
+  msgs: Array<Record<string, unknown>>,
+  opts: {
+    nowIso: string;
+    b24BookingToLocalId?: Map<string, number>;
+    allowClearRnrOnRecentOnly: boolean;
+  }
+): { checked: number; inserted: number } {
+  const recentCutoffMs = Date.now() - 30 * 86_400_000;
+  const upsertMsg = db.prepare(
+    `INSERT OR IGNORE INTO messages (beds24_message_id, reservation_id, direction, source, sent_at, body_original)
+     VALUES (?, ?, ?, ?, ?, ?)`
+  );
+  const findRes = db.prepare('SELECT id FROM reservations WHERE beds24_ref = ?');
+  const clearRnr = db.prepare(`UPDATE reservations SET reply_not_required = 0, retired_at = NULL WHERE id = ?`);
+  const restoreEnquiry = db.prepare(
+    `UPDATE reservations
+     SET retired_at = NULL, reply_not_required = 0
+     WHERE id = ? AND status = 'enquiry' AND retired_at IS NOT NULL
+       AND EXISTS (
+         SELECT 1 FROM messages m
+         WHERE m.reservation_id = reservations.id AND m.direction = 'guest' AND m.sent_at > reservations.retired_at
+       )`
+  );
+  const recomputeNeedsReply = db.prepare(
+    `UPDATE reservations
+     SET needs_reply = CASE
+       WHEN reply_not_required = 1 THEN 0
+       WHEN (
+         SELECT direction FROM messages m
+         WHERE m.reservation_id = reservations.id
+         ORDER BY m.sent_at DESC, m.id DESC LIMIT 1
+       ) = 'guest' THEN 1
+       ELSE 0
+     END
+     WHERE id = ? AND status IN ('confirmed', 'enquiry')`
+  );
+
+  let checked = 0;
+  let inserted = 0;
+  const newGuestMsgResIds = new Set<number>();
+  const touchedResIds = new Set<number>();
+
+  db.exec('BEGIN');
+  try {
+    for (const m of msgs) {
+      const msgId = String(m.id || '').trim();
+      const bookingRef = String(m.bookingId || '').trim();
+      const body = String(m.message || '').trim();
+      if (!msgId || !bookingRef || !body) continue;
+
+      let localResId = opts.b24BookingToLocalId?.get(bookingRef);
+      if (!localResId) {
+        const found = findRes.get(bookingRef) as { id: number } | undefined;
+        localResId = found?.id;
+      }
+      if (!localResId) continue;
+
+      const source = String(m.source || 'guest').toLowerCase();
+      const direction = source === 'guest' ? 'guest' : 'host';
+      const sentAt = String(m.time || opts.nowIso);
+      const info = upsertMsg.run(msgId, localResId, direction, source, sentAt, body);
+      if (Number(info.changes) > 0) {
+        inserted++;
+        touchedResIds.add(localResId);
+        if (direction === 'guest') {
+          const sentMs = parseBeds24TimestampMs(sentAt);
+          if (!opts.allowClearRnrOnRecentOnly || !Number.isFinite(sentMs) || sentMs >= recentCutoffMs) {
+            newGuestMsgResIds.add(localResId);
+          }
+        }
+      }
+      checked++;
+    }
+
+    for (const rid of newGuestMsgResIds) {
+      clearRnr.run(rid);
+    }
+    for (const rid of touchedResIds) {
+      restoreEnquiry.run(rid);
+      recomputeNeedsReply.run(rid);
+    }
+
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+
+  return { checked, inserted };
+}
+
 /**
  * Lightweight message-only read-only poll for fast background polling (default every 3 min).
  */
@@ -1109,83 +1198,35 @@ export async function syncMessagesOnly(db: DatabaseSync): Promise<{ messagesChec
 
   let messagesChecked = 0;
   let inserted = 0;
-  const newGuestMsgResIds = new Set<number>();
-  const upsertMsg = db.prepare(
-    `INSERT OR IGNORE INTO messages (beds24_message_id, reservation_id, direction, source, sent_at, body_original)
-     VALUES (?, ?, ?, ?, ?, ?)`
-  );
 
-  for (const pId of b24PropIds) {
-    // Delta-only message poll: last 1 day (instead of 7 days) + reserve 35 credits for manual actions
-    const msgs = await beds24GetAllPages(
-      `${BEDS24_BASE_URL}/bookings/messages?propertyId=${encodeURIComponent(pId)}&maxAge=1`,
-      3,
-      35
-    );
-    db.exec('BEGIN');
-    try {
-      for (const m of msgs) {
-        const msgId = String(m.id || '').trim();
-        const bookingRef = String(m.bookingId || '').trim();
-        const body = String(m.message || '').trim();
-        if (!msgId || !bookingRef || !body) continue;
-
-        const found = db.prepare('SELECT id FROM reservations WHERE beds24_ref = ?').get(bookingRef) as
-          | { id: number }
-          | undefined;
-        if (!found) continue;
-
-        const source = String(m.source || 'guest').toLowerCase();
-        const direction = source === 'guest' ? 'guest' : 'host';
-        const sentAt = String(m.time || now);
-        const info = upsertMsg.run(msgId, found.id, direction, source, sentAt, body);
-        if (Number(info.changes) > 0) {
-          inserted++;
-          if (direction === 'guest') newGuestMsgResIds.add(found.id);
-        }
-        messagesChecked++;
-      }
-      db.exec('COMMIT');
-    } catch (err) {
-      db.exec('ROLLBACK');
-      throw err;
+  try {
+    for (const pId of b24PropIds) {
+      // Delta-only message poll: last 1 day (instead of 7 days) + reserve 35 credits for manual actions
+      const msgs = await beds24GetAllPages(
+        `${BEDS24_BASE_URL}/bookings/messages?propertyId=${encodeURIComponent(pId)}&maxAge=1`,
+        3,
+        35
+      );
+      const batch = ingestBeds24MessageBatch(db, msgs, {
+        nowIso: now,
+        allowClearRnrOnRecentOnly: false,
+      });
+      messagesChecked += batch.checked;
+      inserted += batch.inserted;
     }
+  } catch (err) {
+    if (inserted > 0) {
+      emitAppEvent({ type: 'sync_completed' });
+      scheduleInstantMirrorUpdate(db);
+    }
+    throw err;
   }
 
-  if (newGuestMsgResIds.size > 0) {
-    const clearRnr = db.prepare(`UPDATE reservations SET reply_not_required = 0, retired_at = NULL WHERE id = ?`);
-    for (const rid of newGuestMsgResIds) clearRnr.run(rid);
-  }
-
-  if (inserted > 0) {
-    db.exec(`
-      UPDATE reservations
-      SET retired_at = NULL, reply_not_required = 0
-      WHERE status = 'enquiry' AND retired_at IS NOT NULL
-        AND EXISTS (
-          SELECT 1 FROM messages m
-          WHERE m.reservation_id = reservations.id AND m.direction = 'guest' AND m.sent_at > reservations.retired_at
-        );
-
-      UPDATE reservations
-      SET needs_reply = CASE
-        WHEN reply_not_required = 1 THEN 0
-        WHEN (
-          SELECT direction FROM messages m
-          WHERE m.reservation_id = reservations.id
-          ORDER BY m.sent_at DESC, m.id DESC LIMIT 1
-        ) = 'guest' THEN 1
-        ELSE 0
-      END
-      WHERE status IN ('confirmed', 'enquiry');
-    `);
-    retireStaleEnquiries(db);
+  retireStaleEnquiries(db);
   autoArchiveCompletedReservations(db);
+  if (inserted > 0) {
     emitAppEvent({ type: 'sync_completed' });
     scheduleInstantMirrorUpdate(db);
-  } else {
-    retireStaleEnquiries(db);
-  autoArchiveCompletedReservations(db);
   }
 
   return { messagesChecked, inserted };
