@@ -14,7 +14,7 @@ import {
   renderTemplateBody,
   resolveEffectiveTemplate,
 } from './templates';
-import { readSettings } from './settings';
+import { getPropertyMessageDefault, readSettings } from './settings';
 
 export interface StageRule {
   key: TemplateKey;
@@ -94,7 +94,8 @@ export function evaluateStagesForReservation(
   },
   stageRows: ReservationStageRecord[],
   nowMs = Date.now(),
-  dueWarningHours = AMBER_DUE_HOURS
+  dueWarningHours = AMBER_DUE_HOURS,
+  defaultSkipStages?: Partial<Record<TemplateKey, boolean>>
 ): EvaluatedStage[] {
   const byStage = new Map<string, ReservationStageRecord>(stageRows.map((s) => [s.stage_key, s]));
   const ota = String(booking.ota || '').toUpperCase();
@@ -109,6 +110,14 @@ export function evaluateStagesForReservation(
 
     const existing = byStage.get(rule.stageKey);
     let state = existing?.state || 'N_Send';
+
+    // Per-property default Skip rule (applies cleanly to untouched N_Send stages; respects manual overrides & reversible anytime)
+    const isManualOverride = Boolean(
+      existing?.updated_by && !['system', 'legacy_import', 'auto-scheduler'].includes(existing.updated_by)
+    );
+    if (defaultSkipStages?.[rule.key] && state === 'N_Send' && !isManualOverride) {
+      state = 'Skip';
+    }
 
     // Exact V1.3.4 skip rules
     if (booking.nights < rule.minNights && state !== 'Y_Sent') {
@@ -493,7 +502,7 @@ export function cleanArchiveCheck(db: DatabaseSync, reservationId: number, nowMs
   const row = db
     .prepare(
       `SELECT r.id, r.status, r.ota, r.nights, r.checkin, r.checkout, r.received_at, r.modified_at, r.clean_status,
-              p.checkout_time
+              p.code AS property_code, p.checkout_time
        FROM reservations r
        JOIN properties p ON p.id = r.property_id
        WHERE r.id = ?`
@@ -509,6 +518,7 @@ export function cleanArchiveCheck(db: DatabaseSync, reservationId: number, nowMs
         received_at: string | null;
         modified_at: string | null;
         clean_status: string;
+        property_code: string;
         checkout_time: string | null;
       }
     | undefined;
@@ -521,7 +531,8 @@ export function cleanArchiveCheck(db: DatabaseSync, reservationId: number, nowMs
   const stageRows = db
     .prepare('SELECT * FROM reservation_stages WHERE reservation_id = ? ORDER BY id ASC')
     .all(reservationId) as unknown as ReservationStageRecord[];
-  const evaluated = evaluateStagesForReservation(row, stageRows, nowMs);
+  const defaultSkip = getPropertyMessageDefault(readSettings(db), row.property_code).skipStages;
+  const evaluated = evaluateStagesForReservation(row, stageRows, nowMs, AMBER_DUE_HOURS, defaultSkip);
   const allStagesComplete = evaluated.every((s) => s.state === 'Y_Sent' || s.state === 'Skip');
   if (!allStagesComplete) return false;
 

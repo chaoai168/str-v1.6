@@ -11,10 +11,11 @@ import {
   ALLOWED_AI_EFFORTS,
   ALLOWED_AI_MODELS,
   readSettings,
+  updatePropertyMessageDefaults,
   updateSettings,
   type AppSettings,
 } from '@/lib/services/settings';
-import type { UiLang, UserRole } from '@/lib/types';
+import type { TemplateKey, UiLang, UserRole } from '@/lib/types';
 
 const USERNAME_RE = /^[a-z0-9._@-]{3,32}$/;
 
@@ -145,7 +146,14 @@ export async function POST(request: Request) {
     assertOwner(user);
     const db = getDb();
     const body = (await request.json()) as {
-      action?: 'test_gemini' | 'mirror_backup' | 'create_user' | 'update_user_access' | 'reset_password' | 'delete_user';
+      action?:
+        | 'test_gemini'
+        | 'mirror_backup'
+        | 'create_user'
+        | 'update_user_access'
+        | 'reset_password'
+        | 'delete_user'
+        | 'update_property_message_defaults';
       username?: string;
       email?: string;
       name?: string;
@@ -155,7 +163,21 @@ export async function POST(request: Request) {
       userId?: number;
       propertyIds?: number[];
       active?: boolean;
+      propertyDefaults?: Record<string, { skipStages?: Partial<Record<TemplateKey, boolean>>; defaultRnr?: boolean }>;
     };
+
+    if (body.action === 'update_property_message_defaults') {
+      if (!body.propertyDefaults || typeof body.propertyDefaults !== 'object' || Array.isArray(body.propertyDefaults)) {
+        return NextResponse.json({ error: 'propertyDefaults object is required.' }, { status: 400 });
+      }
+      const result = updatePropertyMessageDefaults(db, body.propertyDefaults, user.email);
+      scheduleInstantMirrorUpdate(db);
+      return NextResponse.json({
+        ok: true,
+        propertyMessageDefaults: result.propertyMessageDefaults,
+        updatedReservations: result.updatedReservations,
+      });
+    }
 
     if (body.action === 'test_gemini') {
       const settings = readSettings(db);

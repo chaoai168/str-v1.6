@@ -13,6 +13,7 @@ import {
   KeyRound,
   Landmark,
   LogOut,
+  MessageSquare,
   Plus,
   RefreshCw,
   Save,
@@ -23,18 +24,39 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { SystemHealthOverview } from '@/lib/services/health';
 import type { DiskStatus } from '@/lib/services/mirror';
 import type { TaxRuleRecord } from '@/lib/services/reports';
 import type { SchedulerStatus } from '@/lib/services/scheduler';
 import type { AiEffort, AppSettings } from '@/lib/services/settings';
-import type { SendMode, UiLang, UserSessionInfo } from '@/lib/types';
+import {
+  TEMPLATE_KEYS,
+  type PropertyMessageDefaultsMap,
+  type SendMode,
+  type TemplateKey,
+  type UiLang,
+  type UserSessionInfo,
+} from '@/lib/types';
 
-type SettingsSection = 'health' | 'operations' | 'ai' | 'team' | 'tax';
+type SettingsSection = 'health' | 'operations' | 'messages' | 'ai' | 'team' | 'tax';
+
+const STAGE_COLUMNS: Array<{ key: TemplateKey; short: string; label: string }> = [
+  { key: 'R_Cfm', short: 'R Cfm', label: 'Booking Confirmation (R_Cfm)' },
+  { key: 'ID_Chk', short: 'ID Chk', label: 'Guest ID Check (ID_Chk)' },
+  { key: 'ID_Remind', short: 'ID Rem', label: 'ID Reminder (ID_Remind)' },
+  { key: 'ID_Ok', short: 'ID Ok', label: 'ID Confirmed (ID_Ok)' },
+  { key: 'Chk_In', short: 'Chk In', label: 'Check-in Guide (Chk_In)' },
+  { key: 'Arr_Chk', short: 'Arr Chk', label: 'Arrival Check (Arr_Chk)' },
+  { key: 'Mid_Stay', short: 'Mid', label: 'Mid-Stay Check (Mid_Stay)' },
+  { key: 'Chk_Out', short: 'Chk Out', label: 'Check-out Reminder (Chk_Out)' },
+  { key: 'Review_ABB', short: 'Rev ABB', label: 'Airbnb Review (Review_ABB)' },
+  { key: 'Review_BKG', short: 'Rev BKG', label: 'Booking.com Review (Review_BKG)' },
+];
 
 interface SimpleProp {
   id: number;
+  code: string;
   name_en: string;
   region: string;
 }
@@ -278,6 +300,94 @@ export function SettingsView({
     }
   }
 
+  const msgSaveQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const pendingMsgOpsRef = useRef<number>(0);
+  const [savingMsgCount, setSavingMsgCount] = useState(0);
+
+  const msgDefaults: PropertyMessageDefaultsMap = useMemo(
+    () => settings?.property_message_defaults || {},
+    [settings?.property_message_defaults]
+  );
+
+  const activeMsgDefaultUnits = useMemo(() => {
+    let count = 0;
+    for (const p of properties) {
+      const cfg = msgDefaults[p.code];
+      if (!cfg) continue;
+      if (cfg.defaultRnr || Object.values(cfg.skipStages || {}).some(Boolean)) {
+        count += 1;
+      }
+    }
+    return count;
+  }, [properties, msgDefaults]);
+
+  const applyMessageDefaultPatch = useCallback(
+    (
+      updates: Record<string, { skipStages?: Partial<Record<TemplateKey, boolean>>; defaultRnr?: boolean }>,
+      toastText?: string
+    ) => {
+      const mergeIntoMap = (prevMap: PropertyMessageDefaultsMap): PropertyMessageDefaultsMap => {
+        const nextMap: PropertyMessageDefaultsMap = { ...prevMap };
+        for (const [code, patch] of Object.entries(updates)) {
+          const prev = nextMap[code] || { skipStages: {}, defaultRnr: false };
+          const nextSkip: Partial<Record<TemplateKey, boolean>> = { ...(prev.skipStages || {}) };
+          if (patch.skipStages) {
+            for (const [k, v] of Object.entries(patch.skipStages)) {
+              if (v === true) nextSkip[k as TemplateKey] = true;
+              else delete nextSkip[k as TemplateKey];
+            }
+          }
+          const nextRnr = patch.defaultRnr !== undefined ? patch.defaultRnr === true : prev.defaultRnr;
+          if (nextRnr || Object.keys(nextSkip).length > 0) {
+            nextMap[code] = { skipStages: nextSkip, defaultRnr: nextRnr };
+          } else {
+            delete nextMap[code];
+          }
+        }
+        return nextMap;
+      };
+
+      setSettings((prev) =>
+        prev ? { ...prev, property_message_defaults: mergeIntoMap(prev.property_message_defaults || {}) } : prev
+      );
+      setDraft((prev) =>
+        prev ? { ...prev, property_message_defaults: mergeIntoMap(prev.property_message_defaults || {}) } : prev
+      );
+
+      pendingMsgOpsRef.current += 1;
+      setSavingMsgCount(pendingMsgOpsRef.current);
+
+      msgSaveQueueRef.current = msgSaveQueueRef.current
+        .then(async () => {
+          const res = await fetch('/api/settings', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              action: 'update_property_message_defaults',
+              propertyDefaults: updates,
+            }),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || 'Could not save message defaults');
+          if (pendingMsgOpsRef.current <= 1 && data.propertyMessageDefaults) {
+            const authoritative = data.propertyMessageDefaults as PropertyMessageDefaultsMap;
+            setSettings((prev) => (prev ? { ...prev, property_message_defaults: authoritative } : prev));
+            setDraft((prev) => (prev ? { ...prev, property_message_defaults: authoritative } : prev));
+          }
+          if (toastText) showToast(toastText);
+        })
+        .catch(async (e) => {
+          showToast(e instanceof Error ? e.message : 'Save failed', 'err');
+          await loadAll();
+        })
+        .finally(() => {
+          pendingMsgOpsRef.current = Math.max(0, pendingMsgOpsRef.current - 1);
+          setSavingMsgCount(pendingMsgOpsRef.current);
+        });
+    },
+    [loadAll, showToast]
+  );
+
   const selectedUser = useMemo(() => users.find((u) => u.id === selectedUserId) || users[0] || null, [users, selectedUserId]);
   const propsByRegion = useMemo(() => {
     const map = new Map<string, SimpleProp[]>();
@@ -298,6 +408,13 @@ export function SettingsView({
       badgeColor: health?.errorCount ? 'bg-red-500/20 text-[var(--danger)]' : 'bg-amber-500/18 text-amber-600 dark:text-amber-400',
     },
     { key: 'operations', label: 'Safety', icon: Shield },
+    {
+      key: 'messages',
+      label: 'Messages',
+      icon: MessageSquare,
+      badge: activeMsgDefaultUnits || undefined,
+      badgeColor: 'bg-amber-500/18 text-amber-700 dark:text-amber-300',
+    },
     { key: 'ai', label: 'AI', icon: Cpu },
     { key: 'team', label: 'Team', icon: Users },
     { key: 'tax', label: 'Tax', icon: Landmark },
@@ -564,11 +681,13 @@ export function SettingsView({
                   ? 'bg-emerald-500 text-white'
                   : item.key === 'operations'
                     ? 'bg-blue-500 text-white'
-                    : item.key === 'ai'
-                      ? 'bg-violet-500 text-white'
-                      : item.key === 'team'
-                        ? 'bg-indigo-500 text-white'
-                        : 'bg-teal-500 text-white';
+                    : item.key === 'messages'
+                      ? 'bg-sky-500 text-white'
+                      : item.key === 'ai'
+                        ? 'bg-violet-500 text-white'
+                        : item.key === 'team'
+                          ? 'bg-indigo-500 text-white'
+                          : 'bg-teal-500 text-white';
               return (
                 <button
                   key={item.key}
@@ -587,7 +706,7 @@ export function SettingsView({
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
                     {item.badge ? (
-                      <span className={`w-2 h-2 rounded-full ${health?.errorCount ? 'bg-red-500' : 'bg-amber-400'}`} />
+                      <span className={`w-2 h-2 rounded-full ${item.key === 'health' && health?.errorCount ? 'bg-red-500' : 'bg-amber-400'}`} />
                     ) : null}
                     <ChevronRight className="w-4 h-4 text-[var(--text-secondary)]" />
                   </div>
@@ -639,7 +758,7 @@ export function SettingsView({
       <section className={`${mobileDetailOpen ? 'flex' : 'hidden md:flex'} flex-1 min-w-0 min-h-0 flex-col overflow-hidden`}>
         {/* Top Bar (iOS Back Nav on Mobile + Desktop Title & Auto-Heal / Save Bar) */}
         <header className="shrink-0 border-b border-[var(--border)] bg-[var(--surface)] px-4 md:px-6 py-3">
-          <div className="max-w-[1040px] mx-auto flex items-center justify-between gap-3">
+          <div className={`${section === 'messages' ? 'max-w-[1200px]' : 'max-w-[1040px]'} mx-auto flex items-center justify-between gap-3`}>
             <div className="md:hidden flex items-center gap-2 min-w-0">
               <button
                 type="button"
@@ -672,6 +791,27 @@ export function SettingsView({
                   <span>{healing ? 'Fixing...' : 'Fix All'}</span>
                 </button>
               )}
+              {section === 'messages' && (
+                <div className="flex items-center gap-2 text-[12px] font-semibold">
+                  <span
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                    title="Staged message starts as Skip by default"
+                  >
+                    <span className="w-2 h-2 rounded-full bg-amber-500" />
+                    <span>Skip</span>
+                  </span>
+                  <span
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                    title="Guest messages default to Reply Not Required (readable in Inbox)"
+                  >
+                    <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                    <span>RNR</span>
+                  </span>
+                  <span className="hidden sm:inline-flex px-2.5 py-1 rounded-full bg-[var(--surface-2)] text-[var(--text-secondary)] tabular-nums">
+                    {savingMsgCount > 0 ? 'Saving...' : `${activeMsgDefaultUnits}/${properties.length}`}
+                  </span>
+                </div>
+              )}
               {(section === 'operations' || section === 'ai') && isDirty && (
                 <button
                   type="button"
@@ -688,7 +828,7 @@ export function SettingsView({
         </header>
 
         <div className="flex-1 min-h-0 overflow-y-auto px-4 md:px-6 py-5">
-          <div className="max-w-[1040px] mx-auto pb-10">
+          <div className={`${section === 'messages' ? 'max-w-[1200px]' : 'max-w-[1040px]'} mx-auto pb-10`}>
             {section === 'health' ? (
               /* ====================== 1. SYSTEM HEALTH (1-SCREEN COCKPIT TILES) ====================== */
               <div className="space-y-5">
@@ -892,6 +1032,202 @@ export function SettingsView({
                       </button>
                     </div>
                   )}
+                </div>
+              </div>
+            ) : section === 'messages' ? (
+              /* ====================== 2.5 MESSAGES DEFAULTS (ALL 14 UNITS × 10 STAGES + RNR) ====================== */
+              <div className="space-y-4">
+                <div className="rounded-3xl bg-[var(--surface)] border border-[var(--border)] overflow-hidden">
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-[12.5px]">
+                      <thead>
+                        <tr className="border-b border-[var(--border)] bg-[var(--surface-2)]/70 text-[11px] uppercase tracking-wider text-[var(--text-secondary)]">
+                          <th
+                            className="py-2.5 pl-4 pr-3 font-semibold sticky left-0 z-20 bg-[var(--surface-2)] min-w-[144px]"
+                            title="Property name"
+                          >
+                            Unit
+                          </th>
+                          <th
+                            className="py-2.5 px-2 font-semibold text-center whitespace-nowrap"
+                            title="Toggle all 10 staged messages and default RNR for this property"
+                          >
+                            All
+                          </th>
+                          {STAGE_COLUMNS.map((col) => (
+                            <th
+                              key={col.key}
+                              className="py-2.5 px-1.5 font-semibold text-center whitespace-nowrap"
+                              title={`${col.label} — Skip by default`}
+                            >
+                              {col.short}
+                            </th>
+                          ))}
+                          <th
+                            className="py-2.5 pl-2.5 pr-3.5 font-semibold text-center whitespace-nowrap border-l border-[var(--border)]"
+                            title="Default guest messages to Reply Not Required (RNR) while keeping them readable in Inbox"
+                          >
+                            RNR
+                          </th>
+                        </tr>
+                      </thead>
+                      {propsByRegion.map(([region, list]) => {
+                        const regionAllOn =
+                          list.length > 0 &&
+                          list.every((p) => {
+                            const cfg = msgDefaults[p.code];
+                            return Boolean(cfg?.defaultRnr && TEMPLATE_KEYS.every((k) => cfg.skipStages?.[k] === true));
+                          });
+                        const regionAnyOn = list.some((p) => {
+                          const cfg = msgDefaults[p.code];
+                          return Boolean(cfg?.defaultRnr || TEMPLATE_KEYS.some((k) => cfg?.skipStages?.[k] === true));
+                        });
+                        const regionActiveCount = list.filter((p) => {
+                          const cfg = msgDefaults[p.code];
+                          return Boolean(cfg?.defaultRnr || TEMPLATE_KEYS.some((k) => cfg?.skipStages?.[k] === true));
+                        }).length;
+
+                        const toggleRegionAll = () => {
+                          const nextVal = !regionAllOn;
+                          const allSkip: Partial<Record<TemplateKey, boolean>> = {};
+                          for (const k of TEMPLATE_KEYS) allSkip[k] = nextVal;
+                          const updates: Record<string, { skipStages: Partial<Record<TemplateKey, boolean>>; defaultRnr: boolean }> = {};
+                          for (const p of list) {
+                            updates[p.code] = { skipStages: allSkip, defaultRnr: nextVal };
+                          }
+                          applyMessageDefaultPatch(
+                            updates,
+                            `${region}: ${nextVal ? 'All Skip + RNR on' : 'All defaults off'}`
+                          );
+                        };
+
+                        return (
+                          <tbody key={region} className="divide-y divide-[var(--border)]/70">
+                            <tr className="bg-[var(--surface-2)]/40 border-t border-[var(--border)]">
+                              <td className="py-1.5 pl-4 pr-3 sticky left-0 z-10 bg-[var(--surface-2)]/95">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                                    {region}
+                                  </span>
+                                  <span className="text-[11px] font-medium text-[var(--text-secondary)]/70 tabular-nums">
+                                    {list.length}
+                                  </span>
+                                </div>
+                              </td>
+                              <td className="py-1.5 px-2 text-center">
+                                <button
+                                  type="button"
+                                  onClick={toggleRegionAll}
+                                  title={`${regionAllOn ? 'Disable' : 'Enable'} Skip + RNR for all ${list.length} ${region} units`}
+                                  className={`h-6 min-w-[42px] px-2 rounded-md text-[10.5px] font-semibold transition-colors cursor-pointer tabular-nums ${
+                                    regionAllOn
+                                      ? 'bg-[var(--accent)] text-white'
+                                      : regionAnyOn
+                                        ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                                        : 'bg-[var(--surface)] text-[var(--text-secondary)] border border-[var(--border)] hover:text-[var(--text)]'
+                                  }`}
+                                >
+                                  {regionAllOn ? 'All' : regionAnyOn ? `${regionActiveCount}/${list.length}` : 'Off'}
+                                </button>
+                              </td>
+                              <td colSpan={STAGE_COLUMNS.length} />
+                              <td className="border-l border-[var(--border)]" />
+                            </tr>
+                            {list.map((prop) => {
+                              const cfg = msgDefaults[prop.code];
+                              const skipMap = cfg?.skipStages || {};
+                              const rnrOn = cfg?.defaultRnr === true;
+                              const onCount =
+                                TEMPLATE_KEYS.reduce((acc, k) => acc + (skipMap[k] === true ? 1 : 0), 0) + (rnrOn ? 1 : 0);
+                              const totalCols = TEMPLATE_KEYS.length + 1;
+                              const allOn = onCount === totalCols;
+
+                              const toggleRowAll = () => {
+                                const nextVal = !allOn;
+                                const allSkip: Partial<Record<TemplateKey, boolean>> = {};
+                                for (const k of TEMPLATE_KEYS) allSkip[k] = nextVal;
+                                applyMessageDefaultPatch(
+                                  { [prop.code]: { skipStages: allSkip, defaultRnr: nextVal } },
+                                  `${prop.name_en}: ${nextVal ? 'All Skip + RNR on' : 'All defaults off'}`
+                                );
+                              };
+
+                              return (
+                                <tr key={prop.id} className="hover:bg-[var(--surface-hover)]/45 transition-colors">
+                                  <td
+                                    className="py-2 pl-4 pr-3 font-semibold text-[var(--text)] sticky left-0 z-10 bg-[var(--surface)] whitespace-nowrap"
+                                    title={`${prop.name_en} (${prop.region})`}
+                                  >
+                                    <span className="block max-w-[140px] truncate">{prop.name_en}</span>
+                                  </td>
+                                  <td className="py-1.5 px-2 text-center">
+                                    <button
+                                      type="button"
+                                      onClick={toggleRowAll}
+                                      title={`${allOn ? 'Disable' : 'Enable'} all 10 staged messages + RNR for ${prop.name_en}`}
+                                      className={`h-7 min-w-[44px] px-2 rounded-lg text-[11px] font-semibold transition-all cursor-pointer tabular-nums ${
+                                        allOn
+                                          ? 'bg-[var(--accent)] text-white shadow-xs'
+                                          : onCount > 0
+                                            ? 'bg-[var(--accent-soft)] text-[var(--accent)] border border-[var(--accent)]/30'
+                                            : 'bg-[var(--surface-2)] text-[var(--text-secondary)] hover:text-[var(--text)]'
+                                      }`}
+                                    >
+                                      {allOn ? 'All' : onCount > 0 ? `${onCount}/${totalCols}` : 'Off'}
+                                    </button>
+                                  </td>
+                                  {STAGE_COLUMNS.map((col) => {
+                                    const isSkip = skipMap[col.key] === true;
+                                    return (
+                                      <td key={col.key} className="py-1.5 px-1 text-center">
+                                        <button
+                                          type="button"
+                                          aria-pressed={isSkip}
+                                          onClick={() =>
+                                            applyMessageDefaultPatch({
+                                              [prop.code]: { skipStages: { [col.key]: !isSkip } },
+                                            })
+                                          }
+                                          title={`${prop.name_en} · ${col.label}: ${isSkip ? 'Skip by default (click to disable)' : 'Normal (click to Skip by default)'}`}
+                                          className={`h-7 w-[44px] rounded-lg text-[11px] transition-all cursor-pointer ${
+                                            isSkip
+                                              ? 'bg-amber-500/18 text-amber-700 dark:text-amber-300 border border-amber-500/35 font-semibold'
+                                              : 'bg-transparent text-[var(--text-secondary)]/45 border border-transparent hover:border-[var(--border-strong)] hover:bg-[var(--surface-2)] hover:text-[var(--text-secondary)]'
+                                          }`}
+                                        >
+                                          {isSkip ? 'Skip' : '—'}
+                                        </button>
+                                      </td>
+                                    );
+                                  })}
+                                  <td className="py-1.5 pl-2.5 pr-3.5 text-center border-l border-[var(--border)]">
+                                    <button
+                                      type="button"
+                                      aria-pressed={rnrOn}
+                                      onClick={() =>
+                                        applyMessageDefaultPatch(
+                                          { [prop.code]: { defaultRnr: !rnrOn } },
+                                          `${prop.name_en}: RNR ${!rnrOn ? 'on' : 'off'}`
+                                        )
+                                      }
+                                      title={`${prop.name_en} · Guest Messages: ${rnrOn ? 'RNR by default (click to disable)' : 'Normal reply tracking (click for default RNR)'}`}
+                                      className={`h-7 w-[48px] rounded-lg text-[11px] transition-all cursor-pointer ${
+                                        rnrOn
+                                          ? 'bg-emerald-500/18 text-emerald-700 dark:text-emerald-300 border border-emerald-500/35 font-semibold'
+                                          : 'bg-transparent text-[var(--text-secondary)]/45 border border-transparent hover:border-[var(--border-strong)] hover:bg-[var(--surface-2)] hover:text-[var(--text-secondary)]'
+                                      }`}
+                                    >
+                                      {rnrOn ? 'RNR' : '—'}
+                                    </button>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        );
+                      })}
+                    </table>
+                  </div>
                 </div>
               </div>
             ) : section === 'ai' && draft ? (

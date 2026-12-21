@@ -22,7 +22,7 @@ import { completeJob, createJob, findJobByIdempotencyKey, markJobRunning, runSer
 import { maybeCreateKbProposalFromHostReply } from './kb';
 import { scheduleInstantMirrorUpdate } from './mirror';
 import { maybeSyncPier6ResLookup } from './pier6-lookup';
-import { readSettings } from './settings';
+import { getPropertyMessageDefault, readSettings } from './settings';
 import {
   applyStageDependencyRules,
   autoArchiveCompletedReservations,
@@ -111,15 +111,17 @@ export function listReservationsForUser(
 
   const today = todayJstDate();
   const nowMs = Date.now();
-  const dueWarningHours = readSettings(db).due_warning_hours;
+  const settings = readSettings(db);
+  const dueWarningHours = settings.due_warning_hours;
 
   const enriched: ReservationSummary[] = rows.map((row) => {
     const daysToCheckin = daysBetween(today, row.checkin);
     const daysToCheckout = daysBetween(today, row.checkout);
+    const defaultSkip = getPropertyMessageDefault(settings, row.property_code).skipStages;
     const evaluated =
       row.status === 'enquiry'
         ? []
-        : evaluateStagesForReservation(row, stagesByRes.get(row.id) || [], nowMs, dueWarningHours);
+        : evaluateStagesForReservation(row, stagesByRes.get(row.id) || [], nowMs, dueWarningHours, defaultSkip);
 
     const overdueStage = evaluated.find((s) => s.visible && s.urgency === 'red');
     const dueStage = evaluated.find((s) => s.visible && s.urgency === 'amber');
@@ -232,7 +234,9 @@ export function getReservationDetail(
     .prepare('SELECT * FROM reservation_stages WHERE reservation_id = ? ORDER BY id ASC')
     .all(reservationId) as unknown as ReservationStageRecord[];
 
-  const dueWarningHours = readSettings(db).due_warning_hours;
+  const settings = readSettings(db);
+  const dueWarningHours = settings.due_warning_hours;
+  const defaultSkip = getPropertyMessageDefault(settings, row.property_code).skipStages;
   const stages = evaluateStagesForReservation(
     row as unknown as {
       ota: string;
@@ -245,7 +249,8 @@ export function getReservationDetail(
     },
     stagesRaw,
     Date.now(),
-    dueWarningHours
+    dueWarningHours,
+    defaultSkip
   );
 
   const messages = db

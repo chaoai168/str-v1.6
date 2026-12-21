@@ -26,6 +26,13 @@ export const TEMPLATE_KEYS = [
 
 export type TemplateKey = (typeof TEMPLATE_KEYS)[number];
 
+export interface PropertyMessageDefault {
+  skipStages: Partial<Record<TemplateKey, boolean>>;
+  defaultRnr: boolean;
+}
+
+export type PropertyMessageDefaultsMap = Record<string, PropertyMessageDefault>;
+
 export const STAGE_KEYS = [
   'R_Cfm',
   'ID_Chk',

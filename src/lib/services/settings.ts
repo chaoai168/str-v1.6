@@ -1,6 +1,13 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { recordAudit } from '../db';
-import type { SendMode } from '../types';
+import {
+  TEMPLATE_KEYS,
+  type PropertyMessageDefault,
+  type PropertyMessageDefaultsMap,
+  type SendMode,
+  type TemplateKey,
+} from '../types';
+import { emitAppEvent } from './events';
 
 export type AiEffort = 'low' | 'medium' | 'high';
 
@@ -26,6 +33,7 @@ export interface AppSettings {
   sheet_mirror_spreadsheet_id: string;
   ssd_limit_mb: number;
   disk_alert_gb: number;
+  property_message_defaults: PropertyMessageDefaultsMap;
 }
 
 export const ALLOWED_AI_MODELS = [
@@ -66,6 +74,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   sheet_mirror_spreadsheet_id: '1D64F9-JiSecPqgdzoZ21ZVsb5YS9RxXUorQ7uAdUDjQ',
   ssd_limit_mb: 500,
   disk_alert_gb: 5,
+  property_message_defaults: {},
 };
 
 const DESCRIPTIONS: Record<keyof AppSettings, string> = {
@@ -90,7 +99,61 @@ const DESCRIPTIONS: Record<keyof AppSettings, string> = {
   sheet_mirror_spreadsheet_id: 'Target Google Spreadsheet ID for read-only mirror.',
   ssd_limit_mb: 'Max Mac SSD budget (MB) for DB, backups, and exports (100–5000).',
   disk_alert_gb: 'Warn when Mac SSD free space drops below this GB threshold.',
+  property_message_defaults: 'Per-property default Skip rules for staged messages and default RNR for guest messages.',
 };
+
+const TEMPLATE_KEY_SET = new Set<string>(TEMPLATE_KEYS);
+
+export function normalizePropertyMessageDefaults(raw: unknown): PropertyMessageDefaultsMap {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: PropertyMessageDefaultsMap = {};
+  for (const [code, val] of Object.entries(raw as Record<string, unknown>)) {
+    const cleanCode = code.trim();
+    if (!cleanCode || !val || typeof val !== 'object' || Array.isArray(val)) continue;
+    const obj = val as { skipStages?: unknown; defaultRnr?: unknown };
+    const skipStages: Partial<Record<TemplateKey, boolean>> = {};
+    if (obj.skipStages && typeof obj.skipStages === 'object' && !Array.isArray(obj.skipStages)) {
+      for (const [k, v] of Object.entries(obj.skipStages as Record<string, unknown>)) {
+        if (TEMPLATE_KEY_SET.has(k) && v === true) {
+          skipStages[k as TemplateKey] = true;
+        }
+      }
+    }
+    const defaultRnr = obj.defaultRnr === true;
+    if (defaultRnr || Object.keys(skipStages).length > 0) {
+      out[cleanCode] = { skipStages, defaultRnr };
+    }
+  }
+  return out;
+}
+
+export function getPropertyMessageDefault(
+  settingsOrMap: Pick<AppSettings, 'property_message_defaults'> | PropertyMessageDefaultsMap | null | undefined,
+  propertyCode: string | null | undefined
+): PropertyMessageDefault {
+  if (!propertyCode || !settingsOrMap) return { skipStages: {}, defaultRnr: false };
+  const map =
+    'property_message_defaults' in settingsOrMap
+      ? (settingsOrMap.property_message_defaults as PropertyMessageDefaultsMap | undefined)
+      : (settingsOrMap as PropertyMessageDefaultsMap);
+  const entry = map?.[propertyCode];
+  if (!entry) return { skipStages: {}, defaultRnr: false };
+  return {
+    skipStages: entry.skipStages || {},
+    defaultRnr: entry.defaultRnr === true,
+  };
+}
+
+export function getDefaultRnrPropertyIds(db: DatabaseSync): Set<number> {
+  const settings = readSettings(db);
+  const rnrCodes = Object.entries(settings.property_message_defaults || {})
+    .filter(([, cfg]) => cfg?.defaultRnr === true)
+    .map(([code]) => code);
+  if (rnrCodes.length === 0) return new Set();
+  const ph = rnrCodes.map(() => '?').join(',');
+  const rows = db.prepare(`SELECT id FROM properties WHERE code IN (${ph})`).all(...rnrCodes) as Array<{ id: number }>;
+  return new Set(rows.map((r) => r.id));
+}
 
 export function validateSettingsPatch(patch: Partial<AppSettings>): void {
   if (patch.send_mode !== undefined && !['SHADOW_SAFE', 'LIVE_MANUAL', 'LIVE_AUTO'].includes(patch.send_mode)) {
@@ -164,6 +227,15 @@ export function validateSettingsPatch(patch: Partial<AppSettings>): void {
       throw new Error('App SSD Limit must be between 100 MB and 5000 MB.');
     }
   }
+  if (patch.property_message_defaults !== undefined) {
+    if (
+      !patch.property_message_defaults ||
+      typeof patch.property_message_defaults !== 'object' ||
+      Array.isArray(patch.property_message_defaults)
+    ) {
+      throw new Error('Invalid property_message_defaults format.');
+    }
+  }
 }
 
 export function readSettings(db: DatabaseSync): AppSettings {
@@ -175,7 +247,9 @@ export function readSettings(db: DatabaseSync): AppSettings {
   for (const row of rows) {
     if (row.key in DEFAULT_SETTINGS) {
       try {
-        merged[row.key] = JSON.parse(row.value_json);
+        const parsed = JSON.parse(row.value_json);
+        merged[row.key] =
+          row.key === 'property_message_defaults' ? normalizePropertyMessageDefaults(parsed) : parsed;
       } catch {
         // keep default
       }
@@ -204,10 +278,91 @@ export function updateSettings(
   for (const [k, v] of Object.entries(patch)) {
     if (!(k in DEFAULT_SETTINGS) || v === undefined) continue;
     const key = k as keyof AppSettings;
-    stmt.run(key, JSON.stringify(v), DESCRIPTIONS[key], actorEmail, now);
+    const valueToSave =
+      key === 'property_message_defaults' ? normalizePropertyMessageDefaults(v) : v;
+    stmt.run(key, JSON.stringify(valueToSave), DESCRIPTIONS[key], actorEmail, now);
   }
 
   const after = readSettings(db);
   recordAudit(db, actorEmail, 'update_settings', 'settings', 'global', before, after);
   return after;
+}
+
+/**
+ * Updates per-property default Skip/RNR settings and immediately reconciles active stays
+ * for any property whose `defaultRnr` flag changed, keeping toggles instantly testable and reversible.
+ */
+export function updatePropertyMessageDefaults(
+  db: DatabaseSync,
+  updates: Record<string, { skipStages?: Partial<Record<TemplateKey, boolean>>; defaultRnr?: boolean }>,
+  actorEmail: string
+): { propertyMessageDefaults: PropertyMessageDefaultsMap; updatedReservations: number } {
+  const beforeMap = readSettings(db).property_message_defaults || {};
+  const mergedRaw: Record<string, PropertyMessageDefault> = {};
+  for (const [code, cfg] of Object.entries(beforeMap)) {
+    mergedRaw[code] = { skipStages: { ...(cfg.skipStages || {}) }, defaultRnr: cfg.defaultRnr === true };
+  }
+
+  const rnrChanged: Array<{ code: string; enabled: boolean }> = [];
+  for (const [rawCode, patch] of Object.entries(updates || {})) {
+    const code = rawCode.trim();
+    if (!code || !patch || typeof patch !== 'object') continue;
+    const prev = mergedRaw[code] || { skipStages: {}, defaultRnr: false };
+    const nextSkip: Partial<Record<TemplateKey, boolean>> = { ...prev.skipStages };
+    if (patch.skipStages && typeof patch.skipStages === 'object') {
+      for (const [k, v] of Object.entries(patch.skipStages)) {
+        if (!TEMPLATE_KEY_SET.has(k)) continue;
+        if (v === true) nextSkip[k as TemplateKey] = true;
+        else delete nextSkip[k as TemplateKey];
+      }
+    }
+    const nextRnr = patch.defaultRnr !== undefined ? patch.defaultRnr === true : prev.defaultRnr;
+    if (nextRnr !== prev.defaultRnr) {
+      rnrChanged.push({ code, enabled: nextRnr });
+    }
+    mergedRaw[code] = { skipStages: nextSkip, defaultRnr: nextRnr };
+  }
+
+  const nextMap = normalizePropertyMessageDefaults(mergedRaw);
+  updateSettings(db, { property_message_defaults: nextMap }, actorEmail);
+
+  let updatedReservations = 0;
+  if (rnrChanged.length > 0) {
+    const findProp = db.prepare('SELECT id FROM properties WHERE code = ?');
+    const enableRnr = db.prepare(
+      `UPDATE reservations
+       SET reply_not_required = 1, needs_reply = 0
+       WHERE property_id = ? AND status IN ('confirmed', 'enquiry') AND retired_at IS NULL`
+    );
+    const disableRnr = db.prepare(
+      `UPDATE reservations
+       SET reply_not_required = 0,
+           needs_reply = CASE
+             WHEN (
+               SELECT direction FROM messages m
+               WHERE m.reservation_id = reservations.id
+               ORDER BY m.sent_at DESC, m.id DESC LIMIT 1
+             ) = 'guest' THEN 1
+             ELSE 0
+           END
+       WHERE property_id = ? AND status IN ('confirmed', 'enquiry') AND retired_at IS NULL`
+    );
+
+    db.exec('BEGIN');
+    try {
+      for (const item of rnrChanged) {
+        const prop = findProp.get(item.code) as { id: number } | undefined;
+        if (!prop) continue;
+        const res = item.enabled ? enableRnr.run(prop.id) : disableRnr.run(prop.id);
+        updatedReservations += Number(res.changes || 0);
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  emitAppEvent({ type: 'reservation_updated' });
+  return { propertyMessageDefaults: nextMap, updatedReservations };
 }

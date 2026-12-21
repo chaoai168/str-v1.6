@@ -26,7 +26,7 @@ import { ReviewsView } from './ReviewsView';
 import { SettingsView } from './SettingsView';
 
 type TabKey = 'home' | 'messages' | 'ops' | 'properties' | 'pricing' | 'reviews' | 'reports' | 'settings';
-type SettingsSection = 'health' | 'operations' | 'ai' | 'team' | 'tax';
+type SettingsSection = 'health' | 'operations' | 'messages' | 'ai' | 'team' | 'tax';
 
 export function AppShell({
   initialUser,

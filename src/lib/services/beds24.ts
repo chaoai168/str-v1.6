@@ -6,7 +6,7 @@ import { consolidateCanonicalProperties } from './import-legacy';
 import { scheduleInstantMirrorUpdate } from './mirror';
 import { maybeSyncPier6ResLookup } from './pier6-lookup';
 import { isCleaningTrackedProperty, recordHomeFeedEvent } from './ops';
-import { readSettings } from './settings';
+import { getDefaultRnrPropertyIds, readSettings } from './settings';
 import {
   autoArchiveCompletedReservations,
   parseBeds24Financials,
@@ -514,12 +514,14 @@ export async function runIncrementalSync(db: DatabaseSync): Promise<Beds24SyncSu
     }),
   ];
 
+  const defaultRnrPropIds = getDefaultRnrPropertyIds(db);
+
   const upsertBooking = db.prepare(
     `INSERT INTO reservations (
        beds24_ref, reservation_no, property_id, status, ota, checkin, checkout, nights,
        guest_first, guest_last, guest_lang, lang_source, adults, children, act_ttl, phone, email, country,
-       subtotal, cleaning_fee, commission, payout, clean_status, received_at, cancelled_at, modified_at, synced_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       subtotal, cleaning_fee, commission, payout, clean_status, reply_not_required, received_at, cancelled_at, modified_at, synced_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(beds24_ref) DO UPDATE SET
        reservation_no = excluded.reservation_no,
        property_id = excluded.property_id,
@@ -617,6 +619,7 @@ export async function runIncrementalSync(db: DatabaseSync): Promise<Beds24SyncSu
         | { code: string; name_en: string; region: string }
         | undefined;
       const defaultClean = propInfo?.region === 'Sapporo' ? 'Skip' : 'N_Send';
+      const defaultRnr = defaultRnrPropIds.has(localPropId) ? 1 : 0;
       const prevBooking = getPrevBooking.get(b24Ref) as
         | { id: number; status: string; checkin: string; checkout: string }
         | undefined;
@@ -657,6 +660,7 @@ export async function runIncrementalSync(db: DatabaseSync): Promise<Beds24SyncSu
         fin.commission,
         fin.payout,
         defaultClean,
+        defaultRnr,
         bookingTimeStr,
         cancelTimeStr,
         String(b.modifiedTime || now),
@@ -786,6 +790,7 @@ export async function runIncrementalSync(db: DatabaseSync): Promise<Beds24SyncSu
         nowIso: now,
         b24BookingToLocalId,
         allowClearRnrOnRecentOnly: needsFullBackfill,
+        defaultRnrPropertyIds: defaultRnrPropIds,
       });
       messagesChecked += batch.checked;
       messagesInserted += batch.inserted;
@@ -808,6 +813,7 @@ export async function runIncrementalSync(db: DatabaseSync): Promise<Beds24SyncSu
           nowIso: now,
           b24BookingToLocalId,
           allowClearRnrOnRecentOnly: true,
+          defaultRnrPropertyIds: defaultRnrPropIds,
         });
         messagesChecked += batch.checked;
         messagesInserted += batch.inserted;
@@ -828,15 +834,31 @@ export async function runIncrementalSync(db: DatabaseSync): Promise<Beds24SyncSu
 
   // Full backfill reconciliation pass for any pre-existing threads
   if (needsFullBackfill) {
+    const rnrIdList = Array.from(defaultRnrPropIds);
+    if (rnrIdList.length > 0) {
+      const ph = rnrIdList.map(() => '?').join(',');
+      db.prepare(
+        `UPDATE reservations
+         SET retired_at = NULL,
+             reply_not_required = CASE WHEN property_id IN (${ph}) THEN 1 ELSE 0 END
+         WHERE status = 'enquiry' AND retired_at IS NOT NULL
+           AND EXISTS (
+             SELECT 1 FROM messages m
+             WHERE m.reservation_id = reservations.id AND m.direction = 'guest' AND m.sent_at > reservations.retired_at
+           )`
+      ).run(...rnrIdList);
+    } else {
+      db.exec(`
+        UPDATE reservations
+        SET retired_at = NULL, reply_not_required = 0
+        WHERE status = 'enquiry' AND retired_at IS NOT NULL
+          AND EXISTS (
+            SELECT 1 FROM messages m
+            WHERE m.reservation_id = reservations.id AND m.direction = 'guest' AND m.sent_at > reservations.retired_at
+          );
+      `);
+    }
     db.exec(`
-      UPDATE reservations
-      SET retired_at = NULL, reply_not_required = 0
-      WHERE status = 'enquiry' AND retired_at IS NOT NULL
-        AND EXISTS (
-          SELECT 1 FROM messages m
-          WHERE m.reservation_id = reservations.id AND m.direction = 'guest' AND m.sent_at > reservations.retired_at
-        );
-
       UPDATE reservations
       SET needs_reply = CASE
         WHEN reply_not_required = 1 THEN 0
@@ -1133,18 +1155,31 @@ export function ingestBeds24MessageBatch(
     nowIso: string;
     b24BookingToLocalId?: Map<string, number>;
     allowClearRnrOnRecentOnly: boolean;
+    defaultRnrPropertyIds?: Set<number>;
   }
 ): { checked: number; inserted: number } {
   const recentCutoffMs = Date.now() - 30 * 86_400_000;
+  const defaultRnrPropIds = opts.defaultRnrPropertyIds ?? getDefaultRnrPropertyIds(db);
   const upsertMsg = db.prepare(
     `INSERT OR IGNORE INTO messages (beds24_message_id, reservation_id, direction, source, sent_at, body_original)
      VALUES (?, ?, ?, ?, ?, ?)`
   );
   const findRes = db.prepare('SELECT id FROM reservations WHERE beds24_ref = ?');
+  const getResPropId = db.prepare('SELECT property_id FROM reservations WHERE id = ?');
   const clearRnr = db.prepare(`UPDATE reservations SET reply_not_required = 0, retired_at = NULL WHERE id = ?`);
+  const keepRnrActive = db.prepare(`UPDATE reservations SET reply_not_required = 1, retired_at = NULL WHERE id = ?`);
   const restoreEnquiry = db.prepare(
     `UPDATE reservations
      SET retired_at = NULL, reply_not_required = 0
+     WHERE id = ? AND status = 'enquiry' AND retired_at IS NOT NULL
+       AND EXISTS (
+         SELECT 1 FROM messages m
+         WHERE m.reservation_id = reservations.id AND m.direction = 'guest' AND m.sent_at > reservations.retired_at
+       )`
+  );
+  const restoreEnquiryKeepRnr = db.prepare(
+    `UPDATE reservations
+     SET retired_at = NULL, reply_not_required = 1
      WHERE id = ? AND status = 'enquiry' AND retired_at IS NOT NULL
        AND EXISTS (
          SELECT 1 FROM messages m
@@ -1202,11 +1237,25 @@ export function ingestBeds24MessageBatch(
       checked++;
     }
 
+    const isDefaultRnrRes = (rid: number): boolean => {
+      if (defaultRnrPropIds.size === 0) return false;
+      const row = getResPropId.get(rid) as { property_id: number } | undefined;
+      return Boolean(row && defaultRnrPropIds.has(row.property_id));
+    };
+
     for (const rid of newGuestMsgResIds) {
-      clearRnr.run(rid);
+      if (isDefaultRnrRes(rid)) {
+        keepRnrActive.run(rid);
+      } else {
+        clearRnr.run(rid);
+      }
     }
     for (const rid of touchedResIds) {
-      restoreEnquiry.run(rid);
+      if (isDefaultRnrRes(rid)) {
+        restoreEnquiryKeepRnr.run(rid);
+      } else {
+        restoreEnquiry.run(rid);
+      }
       recomputeNeedsReply.run(rid);
     }
 
@@ -1228,6 +1277,7 @@ export async function syncMessagesOnly(db: DatabaseSync): Promise<{ messagesChec
   }
 
   const now = new Date().toISOString();
+  const defaultRnrPropIds = getDefaultRnrPropertyIds(db);
   const b24PropIds = new Set<string>(
     (db.prepare('SELECT DISTINCT beds24_property_id FROM properties WHERE beds24_property_id IS NOT NULL').all() as Array<{
       beds24_property_id: string;
@@ -1248,6 +1298,7 @@ export async function syncMessagesOnly(db: DatabaseSync): Promise<{ messagesChec
       const batch = ingestBeds24MessageBatch(db, msgs, {
         nowIso: now,
         allowClearRnrOnRecentOnly: false,
+        defaultRnrPropertyIds: defaultRnrPropIds,
       });
       messagesChecked += batch.checked;
       inserted += batch.inserted;

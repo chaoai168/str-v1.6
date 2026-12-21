@@ -8,7 +8,7 @@ import { maybeRunDailyIntegrityCheck } from './integrity';
 import { maybeRunScheduledLocalBackup } from './mirror';
 import { maybeSyncPier6ResLookup } from './pier6-lookup';
 import { maybeRunProactivePricingAlerts } from './proactive-pricing';
-import { readSettings } from './settings';
+import { getPropertyMessageDefault, readSettings } from './settings';
 import { computeScheduledIso, STAGE_RULES } from './staging';
 import { buildReservationTemplateVars, renderTemplateBody, resolveEffectiveTemplate } from './templates';
 
@@ -112,6 +112,10 @@ export async function processScheduledAutoSends(db: DatabaseSync, nowMs = Date.n
   let attempted = 0;
   for (const b of bookings) {
     const ota = String(b.ota || '').toUpperCase();
+    const prop = db.prepare('SELECT * FROM properties WHERE id = ?').get(b.property_id) as unknown as PropertyRecord;
+    if (!prop) continue;
+    const defaultSkip = getPropertyMessageDefault(settings, prop.code).skipStages;
+
     const stages = db
       .prepare('SELECT * FROM reservation_stages WHERE reservation_id = ?')
       .all(b.id) as unknown as ReservationStageRecord[];
@@ -127,6 +131,10 @@ export async function processScheduledAutoSends(db: DatabaseSync, nowMs = Date.n
 
       const cur = byStage.get(rule.stageKey);
       const state = cur?.state || 'N_Send';
+      const isManualOverride = Boolean(
+        cur?.updated_by && !['system', 'legacy_import', 'auto-scheduler'].includes(cur.updated_by)
+      );
+      if (defaultSkip[rule.key] && state === 'N_Send' && !isManualOverride) continue;
       if (!['N_Send', 'Draft', 'Queued'].includes(state)) continue;
 
       const scheduledMs = Date.parse(computeScheduledIso(rule, b));
@@ -134,8 +142,6 @@ export async function processScheduledAutoSends(db: DatabaseSync, nowMs = Date.n
       // Never blast stages that became due more than 48h ago
       if (nowMs - scheduledMs > AUTO_SEND_MAX_OVERDUE_MS) continue;
 
-      const prop = db.prepare('SELECT * FROM properties WHERE id = ?').get(b.property_id) as unknown as PropertyRecord;
-      if (!prop) continue;
       const resolved = resolveEffectiveTemplate(db, prop.id, rule.key, b.guest_lang || 'en');
       if (!resolved) continue;
 
