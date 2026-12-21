@@ -1644,7 +1644,10 @@ export function MessagesView({
                         >
                           <button
                             type="button"
-                            onClick={() => loadTemplateIntoCompose(st.template_key)}
+                            onClick={() => {
+                              void loadTemplateIntoCompose(st.template_key);
+                              if (!canFitThreePanes) setShowReservationPane(false);
+                            }}
                             className="text-left font-medium hover:underline cursor-pointer"
                             style={{ color: 'var(--accent)' }}
                             title="Load message into compose box"
