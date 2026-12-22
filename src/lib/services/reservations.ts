@@ -18,7 +18,15 @@ import {
 import { assertPropertyAccess } from './auth';
 import { dispatchGuestMessage, verifyUncertainMessageDelivery } from './beds24';
 import { emitAppEvent } from './events';
-import { completeJob, createJob, findJobByIdempotencyKey, markJobRunning, runSerializedForReservation } from './jobs';
+import {
+  completeJob,
+  createJob,
+  findJobByIdempotencyKey,
+  getActiveAiDraftJobForReservation,
+  listActiveAiDraftStatuses,
+  markJobRunning,
+  runSerializedForReservation,
+} from './jobs';
 import { maybeCreateKbProposalFromHostReply } from './kb';
 import { scheduleInstantMirrorUpdate } from './mirror';
 import { maybeSyncPier6ResLookup } from './pier6-lookup';
@@ -113,6 +121,7 @@ export function listReservationsForUser(
   const nowMs = Date.now();
   const settings = readSettings(db);
   const dueWarningHours = settings.due_warning_hours;
+  const aiStatusByRes = listActiveAiDraftStatuses(db, nowMs);
 
   const enriched: ReservationSummary[] = rows.map((row) => {
     const daysToCheckin = daysBetween(today, row.checkin);
@@ -170,6 +179,7 @@ export function listReservationsForUser(
       due_stage: (overdueStage?.stage_key || dueStage?.stage_key || row.due_stage) as StageKey | null,
       urgency_group,
       urgency_badge,
+      ai_draft_status: aiStatusByRes.get(row.id) ?? null,
     };
   });
 
@@ -298,6 +308,8 @@ export function getReservationDetail(
     | { id: number; template_key: string | null; error_detail: string | null; updated_at: string }
     | undefined;
 
+  const activeAiJob = getActiveAiDraftJobForReservation(db, reservationId);
+
   return {
     reservation: row,
     stages,
@@ -305,6 +317,7 @@ export function getReservationDetail(
     activeDraft: activeDraft ?? null,
     lastAiDraft: lastAiDraftRow ? { body: lastAiDraftRow.body, updated_at: lastAiDraftRow.updated_at } : null,
     lastAiInstruction,
+    activeAiJob,
     uncertainSendLock: uncertainDraft
       ? {
           draftId: uncertainDraft.id,

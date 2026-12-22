@@ -62,6 +62,7 @@ function ageDotState(hours: number | null): string {
 
 export function PricingView({
   sseTick,
+  isActive = true,
   initialGroupId,
   initialFocusDate,
   initialFocusNonce,
@@ -69,6 +70,7 @@ export function PricingView({
   user: UserSessionInfo;
   lang: UiLang;
   sseTick: number;
+  isActive?: boolean;
   initialGroupId?: string | null;
   initialFocusDate?: string | null;
   initialFocusNonce?: number;
@@ -183,11 +185,11 @@ export function PricingView({
     }
   }, [data, initialGroupId, initialFocusDate, initialFocusNonce]);
 
-  // Silently poll every 5s while Comp Refresh popover is open or a refresh is queued/running
+  // Silently poll every 5s ONLY when Pricing tab is visible AND Comp Refresh popover is open or refresh is queued/running
   const isCompActive =
     data?.compRefreshStatus.state === 'running' || data?.compRefreshStatus.state === 'queued';
   useEffect(() => {
-    if (!showCompPopover && !isCompActive) return;
+    if (!isActive || (!showCompPopover && !isCompActive)) return;
     let cancelled = false;
     const poll = async () => {
       try {
@@ -206,7 +208,7 @@ export function PricingView({
       cancelled = true;
       clearInterval(timer);
     };
-  }, [showCompPopover, isCompActive, groupId]);
+  }, [isActive, showCompPopover, isCompActive, groupId]);
 
   // Compute Next Month & Month After jump buttons from tomorrowIso
   const monthJumps = useMemo(() => {

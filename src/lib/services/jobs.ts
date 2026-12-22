@@ -99,7 +99,15 @@ export function createJob(db: DatabaseSync, input: CreateJobInput): { job: JobRe
 export function markJobRunning(db: DatabaseSync, jobId: string): void {
   const now = new Date().toISOString();
   db.prepare(`UPDATE jobs SET status = 'running', started_at = ? WHERE id = ?`).run(now, jobId);
-  emitAppEvent({ type: 'job_updated', jobId });
+  const row = db
+    .prepare('SELECT reservation_id, property_id FROM jobs WHERE id = ?')
+    .get(jobId) as { reservation_id: number | null; property_id: number | null } | undefined;
+  emitAppEvent({
+    type: 'job_updated',
+    jobId,
+    reservationId: row?.reservation_id ?? undefined,
+    propertyId: row?.property_id ?? undefined,
+  });
 }
 
 export function completeJob(
@@ -215,4 +223,129 @@ export function dismissCompletedJobs(db: DatabaseSync, user: UserSessionInfo): n
     .run(now, ...user.allowedPropertyIds, user.email);
   emitAppEvent({ type: 'job_updated' });
   return Number(res.changes || 0);
+}
+
+const AI_JOB_STALE_MS = 5 * 60 * 1000;
+const AI_FAILED_DISPLAY_MS = 10 * 60 * 1000;
+
+export function toAiDraftJobInfo(row: JobRecord): import('../types').AiDraftJobInfo {
+  const status =
+    row.status === 'queued' || row.status === 'running' || row.status === 'completed' || row.status === 'failed'
+      ? row.status
+      : 'failed';
+  return {
+    id: row.id,
+    status,
+    summary: row.summary ?? null,
+    errorMessage: row.error_message ?? null,
+    createdAt: row.created_at,
+    startedAt: row.started_at ?? null,
+    finishedAt: row.finished_at ?? null,
+  };
+}
+
+export function expireStaleAiDraftJobs(db: DatabaseSync, nowMs = Date.now()): number {
+  const cutoffIso = new Date(nowMs - AI_JOB_STALE_MS).toISOString();
+  const nowIso = new Date(nowMs).toISOString();
+  const res = db
+    .prepare(
+      `UPDATE jobs
+       SET status = 'failed',
+           finished_at = ?,
+           error_message = COALESCE(error_message, 'AI draft timed out after 5 minutes. Please retry.')
+       WHERE action = 'ai_draft'
+         AND status IN ('queued', 'running')
+         AND created_at < ?`
+    )
+    .run(nowIso, cutoffIso);
+  return Number(res.changes || 0);
+}
+
+/**
+ * Returns the active (queued/running) ai_draft job for a reservation,
+ * or a recently failed job (last 10m) if no newer AI draft succeeded after it.
+ */
+export function getActiveAiDraftJobForReservation(
+  db: DatabaseSync,
+  reservationId: number,
+  nowMs = Date.now()
+): import('../types').AiDraftJobInfo | null {
+  expireStaleAiDraftJobs(db, nowMs);
+
+  const active = db
+    .prepare(
+      `SELECT * FROM jobs
+       WHERE action = 'ai_draft'
+         AND reservation_id = ?
+         AND status IN ('queued', 'running')
+       ORDER BY created_at DESC
+       LIMIT 1`
+    )
+    .get(reservationId) as JobRecord | undefined;
+
+  if (active) return toAiDraftJobInfo(active);
+
+  const failCutoffIso = new Date(nowMs - AI_FAILED_DISPLAY_MS).toISOString();
+  const latest = db
+    .prepare(
+      `SELECT * FROM jobs
+       WHERE action = 'ai_draft'
+         AND reservation_id = ?
+         AND created_at >= ?
+       ORDER BY created_at DESC
+       LIMIT 1`
+    )
+    .get(reservationId, failCutoffIso) as JobRecord | undefined;
+
+  if (!latest || latest.status !== 'failed') return null;
+
+  const failedAt = latest.finished_at || latest.created_at;
+  const newerDraft = db
+    .prepare(
+      `SELECT 1 FROM drafts
+       WHERE reservation_id = ?
+         AND template_key = 'AI_Draft'
+         AND updated_at > ?
+       LIMIT 1`
+    )
+    .get(reservationId, failedAt);
+  if (newerDraft) return null;
+
+  return toAiDraftJobInfo(latest);
+}
+
+/**
+ * Lightweight single-query map of active/recently-failed ai_draft statuses for Inbox list rows.
+ */
+export function listActiveAiDraftStatuses(
+  db: DatabaseSync,
+  nowMs = Date.now()
+): Map<number, 'queued' | 'running' | 'failed'> {
+  expireStaleAiDraftJobs(db, nowMs);
+  const map = new Map<number, 'queued' | 'running' | 'failed'>();
+  const failCutoffIso = new Date(nowMs - AI_FAILED_DISPLAY_MS).toISOString();
+
+  const rows = db
+    .prepare(
+      `SELECT reservation_id, status
+       FROM jobs
+       WHERE action = 'ai_draft'
+         AND reservation_id IS NOT NULL
+         AND (
+           status IN ('queued', 'running')
+           OR (status IN ('completed', 'failed') AND created_at >= ?)
+         )
+       ORDER BY created_at DESC`
+    )
+    .all(failCutoffIso) as Array<{ reservation_id: number; status: string }>;
+
+  const seen = new Set<number>();
+  for (const r of rows) {
+    if (seen.has(r.reservation_id)) continue;
+    seen.add(r.reservation_id);
+    if (r.status === 'queued' || r.status === 'running' || r.status === 'failed') {
+      map.set(r.reservation_id, r.status);
+    }
+  }
+  return map;
 }

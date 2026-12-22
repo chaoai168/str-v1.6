@@ -38,7 +38,10 @@ export function AppShell({
   const router = useRouter();
   const isAdmin = initialUser.role === 'owner';
   const [activeTab, setActiveTab] = useState<TabKey>('messages');
+  const [mountedTabs, setMountedTabs] = useState<TabKey[]>(['messages']);
+  const [activeAiDraftCount, setActiveAiDraftCount] = useState(0);
   const [focusReservationId, setFocusReservationId] = useState<number | null>(null);
+  const [focusReservationNonce, setFocusReservationNonce] = useState(0);
   const [focusOpsMonth, setFocusOpsMonth] = useState<string | null>(null);
   const [focusPricing, setFocusPricing] = useState<{
     groupId?: string;
@@ -62,6 +65,11 @@ export function AppShell({
   const pendingDomainsRef = useRef<Set<SseDomain>>(new Set());
   const flushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [health, setHealth] = useState<SystemHealthOverview | null>(null);
+
+  const selectTab = useCallback((tab: TabKey) => {
+    setActiveTab(tab);
+    setMountedTabs((prev) => (prev.includes(tab) ? prev : [...prev, tab]));
+  }, []);
 
   const loadHealth = useCallback(async () => {
     if (!isAdmin) return;
@@ -119,7 +127,7 @@ export function AppShell({
   function openSettingsAt(sec: SettingsSection) {
     if (!isAdmin) return;
     setSettingsSection(sec);
-    setActiveTab('settings');
+    selectTab('settings');
   }
 
   const healthDotColor =
@@ -135,9 +143,16 @@ export function AppShell({
     icon: typeof MessageSquare;
     hidden?: boolean;
     dot?: string;
+    pulseDot?: boolean;
   }> = [
     { key: 'home', label: lang === 'ja' ? 'ホーム' : 'Home', icon: Home },
-    { key: 'messages', label: lang === 'ja' ? '受信箱' : 'Inbox', icon: MessageSquare },
+    {
+      key: 'messages',
+      label: lang === 'ja' ? '受信箱' : 'Inbox',
+      icon: MessageSquare,
+      dot: activeAiDraftCount > 0 ? 'bg-sky-500' : undefined,
+      pulseDot: activeAiDraftCount > 0,
+    },
     { key: 'ops', label: lang === 'ja' ? '運営' : 'Ops', icon: ClipboardCheck },
     { key: 'pricing', label: lang === 'ja' ? '料金' : 'Price', icon: TrendingUp },
     { key: 'reviews', label: lang === 'ja' ? 'レビュー' : 'Reviews', icon: Star },
@@ -152,69 +167,100 @@ export function AppShell({
     },
   ];
 
+  const isMounted = (tab: TabKey) => mountedTabs.includes(tab);
+  const paneClass = (tab: TabKey) =>
+    activeTab === tab ? 'flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden' : 'hidden';
+
   return (
     <div className="h-dvh w-screen overflow-hidden flex flex-col bg-[var(--bg)]" suppressHydrationWarning>
       <main className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
-        {activeTab === 'settings' && isAdmin ? (
-          <SettingsView
-            user={initialUser}
-            lang={lang}
-            initialSection={settingsSection}
-            onLangChange={setLang}
-            onSendModeChange={setSendMode}
-            onNavigateTab={(tab) => setActiveTab(tab)}
-            onSignOut={handleSignOut}
-          />
-        ) : activeTab === 'properties' ? (
-          <PropertiesView user={initialUser} lang={lang} sseTick={sseTicks.properties} />
-        ) : activeTab === 'pricing' ? (
-          <PricingView
-            user={initialUser}
-            lang={lang}
-            sseTick={sseTicks.pricing}
-            initialGroupId={focusPricing?.groupId}
-            initialFocusDate={focusPricing?.focusDate}
-            initialFocusNonce={focusPricing?.nonce}
-            onOpenSettings={() => openSettingsAt('operations')}
-          />
-        ) : activeTab === 'home' ? (
-          <HomeView
-            user={initialUser}
-            lang={lang}
-            sseTick={sseTicks.home}
-            onViewReservation={(resId) => {
-              setFocusReservationId(resId);
-              setActiveTab('messages');
-            }}
-            onViewCleaningSchedule={(targetMonth) => {
-              setFocusOpsMonth(targetMonth || 'this');
-              setActiveTab('ops');
-            }}
-            onViewPricing={(target) => {
-              setFocusPricing(target ? { ...target, nonce: Date.now() } : null);
-              setActiveTab('pricing');
-            }}
-          />
-        ) : activeTab === 'ops' ? (
-          <OpsView user={initialUser} lang={lang} sseTick={sseTicks.ops} initialMonth={focusOpsMonth} />
-        ) : activeTab === 'reviews' ? (
-          <ReviewsView user={initialUser} lang={lang} sseTick={sseTicks.reviews} />
-        ) : activeTab === 'reports' ? (
-          <ReportsView
-            user={initialUser}
-            lang={lang}
-            sseTick={sseTicks.reports}
-            onOpenTaxSettings={() => openSettingsAt('tax')}
-          />
-        ) : (
-          <MessagesView
-            user={initialUser}
-            lang={lang}
-            sendMode={sendMode}
-            sseTick={sseTicks.messages}
-            readOnly={sendMode === 'SHADOW_SAFE'}
-            initialReservationId={focusReservationId}
-          />
+        {isMounted('messages') && (
+          <div className={paneClass('messages')}>
+            <MessagesView
+              user={initialUser}
+              lang={lang}
+              sendMode={sendMode}
+              sseTick={sseTicks.messages}
+              readOnly={sendMode === 'SHADOW_SAFE'}
+              initialReservationId={focusReservationId}
+              initialReservationNonce={focusReservationNonce}
+              onAiDraftCountChange={setActiveAiDraftCount}
+            />
+          </div>
+        )}
+        {isMounted('home') && (
+          <div className={paneClass('home')}>
+            <HomeView
+              user={initialUser}
+              lang={lang}
+              sseTick={sseTicks.home}
+              onViewReservation={(resId) => {
+                setFocusReservationId(resId);
+                setFocusReservationNonce((n) => n + 1);
+                selectTab('messages');
+              }}
+              onViewCleaningSchedule={(targetMonth) => {
+                setFocusOpsMonth(targetMonth || 'this');
+                selectTab('ops');
+              }}
+              onViewPricing={(target) => {
+                setFocusPricing(target ? { ...target, nonce: Date.now() } : null);
+                selectTab('pricing');
+              }}
+            />
+          </div>
+        )}
+        {isMounted('ops') && (
+          <div className={paneClass('ops')}>
+            <OpsView user={initialUser} lang={lang} sseTick={sseTicks.ops} initialMonth={focusOpsMonth} />
+          </div>
+        )}
+        {isMounted('pricing') && (
+          <div className={paneClass('pricing')}>
+            <PricingView
+              user={initialUser}
+              lang={lang}
+              sseTick={sseTicks.pricing}
+              isActive={activeTab === 'pricing'}
+              initialGroupId={focusPricing?.groupId}
+              initialFocusDate={focusPricing?.focusDate}
+              initialFocusNonce={focusPricing?.nonce}
+              onOpenSettings={() => openSettingsAt('operations')}
+            />
+          </div>
+        )}
+        {isMounted('reviews') && (
+          <div className={paneClass('reviews')}>
+            <ReviewsView user={initialUser} lang={lang} sseTick={sseTicks.reviews} />
+          </div>
+        )}
+        {isMounted('reports') && (
+          <div className={paneClass('reports')}>
+            <ReportsView
+              user={initialUser}
+              lang={lang}
+              sseTick={sseTicks.reports}
+              onOpenTaxSettings={() => openSettingsAt('tax')}
+            />
+          </div>
+        )}
+        {isMounted('properties') && (
+          <div className={paneClass('properties')}>
+            <PropertiesView user={initialUser} lang={lang} sseTick={sseTicks.properties} />
+          </div>
+        )}
+        {isAdmin && isMounted('settings') && (
+          <div className={paneClass('settings')}>
+            <SettingsView
+              user={initialUser}
+              lang={lang}
+              initialSection={settingsSection}
+              onLangChange={setLang}
+              onSendModeChange={setSendMode}
+              onNavigateTab={(tab) => selectTab(tab)}
+              onSignOut={handleSignOut}
+            />
+          </div>
         )}
       </main>
 
@@ -232,14 +278,16 @@ export function AppShell({
                 <button
                   key={btn.key}
                   type="button"
-                  onClick={() => setActiveTab(btn.key)}
+                  onClick={() => selectTab(btn.key)}
                   className="relative flex flex-col items-center justify-center py-0.5 px-1.5 sm:px-3 cursor-pointer transition-colors"
                   style={{ color: active ? 'var(--accent)' : 'var(--text-secondary)' }}
                 >
                   <Icon className="w-[19px] h-[19px] sm:w-5 sm:h-5" strokeWidth={1.85} />
                   <span className="text-[10.5px] sm:text-[12px] mt-0.5 font-medium leading-none">{btn.label}</span>
                   {btn.dot && (
-                    <span className={`absolute top-0 right-1.5 w-2 h-2 rounded-full ${btn.dot}`} />
+                    <span
+                      className={`absolute top-0 right-1.5 w-2 h-2 rounded-full ${btn.dot} ${btn.pulseDot ? 'animate-pulse' : ''}`}
+                    />
                   )}
                 </button>
               );

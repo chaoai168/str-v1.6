@@ -133,6 +133,17 @@ export interface ReservationSummary {
   due_stage: StageKey | null;
   urgency_group: 'action' | 'staying' | 'upcoming' | 'enquiry' | 'checked_out';
   urgency_badge: string;
+  ai_draft_status?: 'queued' | 'running' | 'failed' | null;
+}
+
+export interface AiDraftJobInfo {
+  id: string;
+  status: 'queued' | 'running' | 'completed' | 'failed';
+  summary: string | null;
+  errorMessage: string | null;
+  createdAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
 }
 
 export interface MessageRecord {

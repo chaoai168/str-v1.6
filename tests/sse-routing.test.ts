@@ -24,6 +24,14 @@ describe('SSE Event Routing', () => {
     ]);
   });
 
+  it('routes reservation-scoped job_updated to home and messages, and global job_updated to home only', () => {
+    assert.deepEqual(
+      routeSseEventToDomains(JSON.stringify({ type: 'job_updated', jobId: 'j1', reservationId: 42 })),
+      ['home', 'messages']
+    );
+    assert.deepEqual(routeSseEventToDomains(JSON.stringify({ type: 'job_updated', jobId: 'j2' })), ['home']);
+  });
+
   it('handles malformed or unknown payloads safely without throwing', () => {
     assert.deepEqual(routeSseEventToDomains(''), []);
     assert.deepEqual(routeSseEventToDomains('not-json'), []);

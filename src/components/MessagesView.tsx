@@ -16,6 +16,7 @@ import { formatReceivedJst } from '@/lib/date-jst';
 import {
   CLEAN_VALUES,
   TEMPLATE_KEYS,
+  type AiDraftJobInfo,
   type CleanStatus,
   type MessageLang,
   type MessageRecord,
@@ -60,6 +61,7 @@ interface ReservationDetailPayload {
   activeDraft?: { body: string; template_key: string | null; updated_at?: string } | null;
   lastAiDraft?: { body: string; updated_at: string } | null;
   lastAiInstruction?: string | null;
+  activeAiJob?: AiDraftJobInfo | null;
   uncertainSendLock?: {
     draftId: number;
     templateKey: string | null;
@@ -96,6 +98,8 @@ export function MessagesView({
   sseTick,
   readOnly = true,
   initialReservationId = null,
+  initialReservationNonce = 0,
+  onAiDraftCountChange,
 }: {
   user: UserSessionInfo;
   lang: UiLang;
@@ -103,6 +107,8 @@ export function MessagesView({
   sseTick: number;
   readOnly?: boolean;
   initialReservationId?: number | null;
+  initialReservationNonce?: number;
+  onAiDraftCountChange?: (count: number) => void;
 }) {
   const [items, setItems] = useState<ReservationSummary[]>([]);
   const [search, setSearch] = useState('');
@@ -114,7 +120,7 @@ export function MessagesView({
       setSelectedId(initialReservationId);
       setMobileShowThread(true);
     }
-  }, [initialReservationId]);
+  }, [initialReservationId, initialReservationNonce]);
   const [canFitThreePanes, setCanFitThreePanes] = useState(true);
   const [showReservationPane, setShowReservationPane] = useState(false);
   const [composeHeight, setComposeHeight] = useState(215);
@@ -159,7 +165,8 @@ export function MessagesView({
   const [selectedTemplate, setSelectedTemplate] = useState('');
   const [composeBody, setComposeBody] = useState('');
   const [draftingIds, setDraftingIds] = useState<number[]>([]);
-  const draftingAi = selectedId !== null && draftingIds.includes(selectedId);
+  const [aiDispatchErrorByRes, setAiDispatchErrorByRes] = useState<Record<number, string>>({});
+  const prevActiveAiIdsRef = useRef<Set<number>>(new Set());
   const selectedIdRef = useRef<number | null>(null);
   const composeByResRef = useRef<Map<number, { body: string; template: string; updatedAt: number }>>(new Map());
   const prevSelectedIdRef = useRef<number | null>(null);
@@ -196,10 +203,14 @@ export function MessagesView({
       if (!entry || (!entry.body && !entry.template)) {
         composeByResRef.current.delete(resId);
       } else {
+        const existing = composeByResRef.current.get(resId);
+        // Never overwrite updatedAt with Date.now() if the text & template haven't actually changed.
+        // Prevents restoring a saved raw instruction on remount/tab-switch from outranking a newer server AI_Draft.
+        const unchanged = existing && existing.body === entry.body && existing.template === entry.template;
         composeByResRef.current.set(resId, {
           body: entry.body,
           template: entry.template,
-          updatedAt: entry.updatedAt ?? Date.now(),
+          updatedAt: entry.updatedAt ?? (unchanged ? existing.updatedAt : Date.now()),
         });
       }
       persistComposeMap();
@@ -255,25 +266,34 @@ export function MessagesView({
         }
       }
       const savedSel = sessionStorage.getItem(`str_selected_${user.id}`);
-      if (savedSel) setSelectedId(Number(savedSel));
+      if (!initialReservationId && savedSel) setSelectedId(Number(savedSel));
     } catch {
       // ignore
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user.id]);
 
-  const loadList = useCallback(async () => {
-    try {
-      const res = await fetch('/api/reservations');
-      if (!res.ok) return;
-      const data = (await res.json()) as { items: ReservationSummary[] };
-      setItems(data.items);
-      if (data.items.length > 0) {
-        setSelectedId((prev) => (prev && data.items.some((i) => i.id === prev) ? prev : data.items[0].id));
+  const activeAiIds = useMemo(() => {
+    const set = new Set<number>(draftingIds);
+    for (const item of items) {
+      if (item.ai_draft_status === 'queued' || item.ai_draft_status === 'running') {
+        set.add(item.id);
       }
-    } catch {
-      // keep cached list
     }
-  }, []);
+    if (
+      detail?.reservation?.id &&
+      (detail.activeAiJob?.status === 'queued' || detail.activeAiJob?.status === 'running')
+    ) {
+      set.add(detail.reservation.id);
+    }
+    return set;
+  }, [draftingIds, items, detail?.reservation?.id, detail?.activeAiJob?.status]);
+
+  const draftingAi = selectedId !== null && activeAiIds.has(selectedId);
+
+  useEffect(() => {
+    onAiDraftCountChange?.(activeAiIds.size);
+  }, [activeAiIds.size, onAiDraftCountChange]);
 
   const loadDetail = useCallback(
     async (id: number, background = false): Promise<ReservationDetailPayload | null> => {
@@ -307,14 +327,14 @@ export function MessagesView({
           syncEditFieldsFromDetail(fresh);
         }
 
-        // Cross-device reconciliation:
+        // Cross-device & background-job reconciliation:
         // 1. If a host reply was sent from another device AFTER our local cached draft (and no newer draft exists), clear stale WIP.
         if (localWip && latestHostMsgMs > localWipMs && serverDraftMs <= latestHostMsgMs) {
           setComposeForReservation(id, null);
           setComposeBody('');
           setSelectedTemplate('');
         } else if (fresh.activeDraft?.body && (!localWip || (Number.isFinite(serverDraftMs) && serverDraftMs > localWipMs))) {
-          // 2. If another device generated/saved a newer draft on the server, load it cleanly.
+          // 2. If server generated/saved a newer draft (e.g. background AI_Draft), load it cleanly into compose.
           const nextTpl = fresh.activeDraft.template_key || 'Saved';
           setComposeForReservation(id, {
             body: fresh.activeDraft.body,
@@ -332,12 +352,67 @@ export function MessagesView({
     [syncEditFieldsFromDetail, setComposeForReservation]
   );
 
+  const loadList = useCallback(async () => {
+    try {
+      const res = await fetch('/api/reservations', { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = (await res.json()) as { items: ReservationSummary[] };
+      setItems(data.items);
+
+      // Detect background AI drafts that just finished or failed while user was viewing another guest or tab
+      const nowActive = new Set<number>();
+      const byId = new Map<number, ReservationSummary>();
+      for (const item of data.items) {
+        byId.set(item.id, item);
+        if (item.ai_draft_status === 'queued' || item.ai_draft_status === 'running') {
+          nowActive.add(item.id);
+        }
+      }
+      for (const prevId of prevActiveAiIdsRef.current) {
+        if (!nowActive.has(prevId)) {
+          const item = byId.get(prevId);
+          const guestLabel = item?.guest_first || 'guest';
+          if (item?.ai_draft_status === 'failed') {
+            showBrief(`AI draft failed for ${guestLabel} — tap AI Draft to retry`, true);
+          } else {
+            // Invalidate stale cached detail so opening this thread immediately fetches the saved AI draft
+            detailCacheRef.current.delete(prevId);
+            showBrief(`AI draft ready for ${guestLabel}`);
+          }
+          if (selectedIdRef.current === prevId) {
+            void loadDetail(prevId, true);
+          }
+        }
+      }
+      prevActiveAiIdsRef.current = nowActive;
+
+      if (data.items.length > 0) {
+        setSelectedId((prev) => (prev && data.items.some((i) => i.id === prev) ? prev : data.items[0].id));
+      }
+    } catch {
+      // keep cached list
+    }
+  }, [loadDetail, showBrief]);
+
   useEffect(() => {
-    loadList();
+    void loadList();
     if (sseTick > 0 && selectedIdRef.current !== null) {
       void loadDetail(selectedIdRef.current, true);
     }
   }, [loadList, loadDetail, sseTick]);
+
+  // Safety fallback poll ONLY while at least one background AI draft is queued/running (0ms overhead when idle).
+  // Catches completions immediately if mobile Safari/Chrome paused SSE while switching apps.
+  useEffect(() => {
+    if (activeAiIds.size === 0) return;
+    const timer = setInterval(() => {
+      void loadList();
+      if (selectedIdRef.current !== null && activeAiIds.has(selectedIdRef.current)) {
+        void loadDetail(selectedIdRef.current, true);
+      }
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [activeAiIds, loadList, loadDetail]);
 
   useEffect(() => {
     selectedIdRef.current = selectedId;
@@ -376,7 +451,7 @@ export function MessagesView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedId, loadDetail, user.id]);
 
-  // Keep active reservation's unsaved compose text synced to sessionStorage so tab switches never drop WIP
+  // Sync active reservation's unsaved compose edits to sessionStorage without poisoning timestamps when unchanged
   useEffect(() => {
     if (selectedId === null || selectedId !== prevSelectedIdRef.current) return;
     setComposeForReservation(selectedId, { body: composeBody, template: selectedTemplate });
@@ -604,13 +679,21 @@ export function MessagesView({
   }
 
   async function handleAiDraft() {
-    if (!selectedId || draftingIds.includes(selectedId)) return;
+    if (!selectedId || activeAiIds.has(selectedId)) return;
     const targetId = selectedId;
     const targetGuest = detail?.reservation?.id === targetId ? detail.reservation.guest_first : 'guest';
     const targetLang = detail?.reservation?.id === targetId ? detail.reservation.guest_lang || 'en' : 'en';
+    const currentBody = composeBody;
+    const currentTemplate = selectedTemplate;
     setDraftingIds((prev) => (prev.includes(targetId) ? prev : [...prev, targetId]));
-    showBrief(`Drafting with AI for ${targetGuest}…`);
-    const instruction = extractAiInstructionFromCompose(composeBody, selectedTemplate);
+    setAiDispatchErrorByRes((prev) => {
+      if (!(targetId in prev)) return prev;
+      const next = { ...prev };
+      delete next[targetId];
+      return next;
+    });
+    showBrief(`Starting AI draft for ${targetGuest}…`);
+    const instruction = extractAiInstructionFromCompose(currentBody, currentTemplate);
     try {
       const res = await fetch(`/api/reservations/${targetId}/ai-draft`, {
         method: 'POST',
@@ -620,51 +703,67 @@ export function MessagesView({
           instruction,
         }),
       });
-      const data = (await res.json()) as {
-        draft?: string;
-        usedKbIds?: number[];
-        model?: string;
-        effort?: string;
-        warning?: string;
+      const data = (await res.json().catch(() => ({}))) as {
+        accepted?: boolean;
+        deduplicated?: boolean;
+        job?: AiDraftJobInfo;
         error?: string;
       };
-      if (!res.ok || !data.draft) {
-        showBrief(data.error || `AI draft failed (${targetGuest})`, true);
+      if (!res.ok || !data.job) {
+        const errMsg = data.error || `Could not start AI draft (${targetGuest})`;
+        setAiDispatchErrorByRes((prev) => ({ ...prev, [targetId]: errMsg }));
+        showBrief(errMsg, true);
         return;
       }
-      // Always bind the completed AI draft strictly to targetId — never overwrite another reservation's compose box
-      const nowIso = new Date().toISOString();
-      setComposeForReservation(targetId, { body: data.draft, template: 'AI_Draft', updatedAt: Date.now() });
+
+      const job = data.job;
+      const jobCreatedMs = Date.parse(job.createdAt);
+      const anchorMs = Number.isFinite(jobCreatedMs) ? jobCreatedMs - 1000 : Date.now() - 1000;
+      // Anchor raw instruction earlier than the queued job so the finished server AI_Draft always wins on arrival
+      if (currentBody || currentTemplate) {
+        setComposeForReservation(targetId, {
+          body: currentBody,
+          template: currentTemplate,
+          updatedAt: anchorMs,
+        });
+      }
+
+      prevActiveAiIdsRef.current.add(targetId);
+      setItems((prev) =>
+        prev.map((item) =>
+          item.id === targetId
+            ? { ...item, ai_draft_status: job.status === 'running' ? 'running' : 'queued' }
+            : item
+        )
+      );
       const cachedTarget = detailCacheRef.current.get(targetId);
       if (cachedTarget) {
         detailCacheRef.current.set(targetId, {
           ...cachedTarget,
-          activeDraft: { body: data.draft, template_key: 'AI_Draft', updated_at: nowIso },
-          lastAiDraft: { body: data.draft, updated_at: nowIso },
+          activeAiJob: job,
           ...(instruction ? { lastAiInstruction: instruction } : {}),
         });
       }
       if (selectedIdRef.current === targetId) {
-        setComposeBody(data.draft);
-        setSelectedTemplate('AI_Draft');
         setDetail((prev) =>
           prev && prev.reservation.id === targetId
             ? {
                 ...prev,
-                activeDraft: { body: data.draft!, template_key: 'AI_Draft', updated_at: nowIso },
-                lastAiDraft: { body: data.draft!, updated_at: nowIso },
+                activeAiJob: job,
                 ...(instruction ? { lastAiInstruction: instruction } : {}),
               }
             : prev
         );
-        const modelLabel = data.model ? `${data.model}${data.effort ? ` · ${data.effort}` : ''}` : 'AI';
-        const instrSuffix = instruction ? ' · used your instruction' : '';
-        showBrief(data.warning || `Drafted via ${modelLabel} (${data.usedKbIds?.length || 0} KB)${instrSuffix}`);
-      } else {
-        showBrief(`AI draft ready for ${targetGuest} — saved to their thread`);
       }
+      showBrief(
+        data.deduplicated
+          ? `AI draft already running for ${targetGuest} — safe to switch tabs`
+          : `AI drafting in background for ${targetGuest} — safe to switch tabs`
+      );
     } catch {
-      showBrief(`AI draft failed (${targetGuest})`, true);
+      const errMsg = `Connection dropped before AI draft started (${targetGuest}) — tap AI Draft to retry`;
+      setAiDispatchErrorByRes((prev) => ({ ...prev, [targetId]: errMsg }));
+      showBrief(errMsg, true);
     } finally {
       setDraftingIds((prev) => prev.filter((id) => id !== targetId));
     }
@@ -1070,8 +1169,27 @@ export function MessagesView({
                       }}
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-medium text-sm truncate">
-                          {item.guest_first} {item.guest_last}
+                        <span className="font-medium text-sm truncate flex items-center gap-1.5 min-w-0">
+                          <span className="truncate">
+                            {item.guest_first} {item.guest_last}
+                          </span>
+                          {activeAiIds.has(item.id) ? (
+                            <span
+                              className="inline-flex items-center gap-1 text-[10.5px] font-semibold px-1.5 py-0.5 rounded-full shrink-0 animate-pulse"
+                              style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+                              title="AI draft running in background"
+                            >
+                              AI…
+                            </span>
+                          ) : item.ai_draft_status === 'failed' || aiDispatchErrorByRes[item.id] ? (
+                            <span
+                              className="inline-flex items-center text-[10.5px] font-semibold px-1.5 py-0.5 rounded-full shrink-0"
+                              style={{ backgroundColor: 'var(--danger-soft)', color: 'var(--danger)' }}
+                              title="AI draft failed — open thread to retry"
+                            >
+                              AI !
+                            </span>
+                          ) : null}
                         </span>
                         <span
                           className="text-[12.5px] font-semibold px-1.5 py-0.5 rounded-md shrink-0"
@@ -1336,6 +1454,41 @@ export function MessagesView({
                 className="apple-input w-full flex-1 min-h-[60px] p-2.5 text-sm resize-none leading-relaxed"
               />
 
+              {/* Compact live status/error notice ONLY while AI draft is running or failed */}
+              {(() => {
+                const failedMsg =
+                  aiDispatchErrorByRes[activeRes.id] ||
+                  (matchedDetail?.activeAiJob?.status === 'failed'
+                    ? matchedDetail.activeAiJob.errorMessage || 'AI draft failed — tap AI Draft to retry'
+                    : null);
+                if (draftingAi) {
+                  return (
+                    <div
+                      className="flex items-center justify-between gap-2 px-2.5 py-1 rounded-lg text-[11.5px] font-medium shrink-0"
+                      style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+                      title="Running in background on server — safe to switch tabs"
+                    >
+                      <span className="flex items-center gap-1.5 truncate">
+                        <Sparkles className="w-3 h-3 shrink-0 animate-pulse" />
+                        <span className="truncate">AI drafting in background · safe to switch tabs</span>
+                      </span>
+                    </div>
+                  );
+                }
+                if (failedMsg) {
+                  return (
+                    <div
+                      className="flex items-center justify-between gap-2 px-2.5 py-1 rounded-lg text-[11.5px] font-medium shrink-0"
+                      style={{ backgroundColor: 'var(--danger-soft)', color: 'var(--danger)' }}
+                      title={failedMsg}
+                    >
+                      <span className="truncate">AI draft failed · tap AI Draft to retry</span>
+                    </div>
+                  );
+                }
+                return null;
+              })()}
+
               {/* Strictly 1 row of 4 proportionally balanced buttons filling the row */}
               <div className="grid grid-cols-[1.25fr_0.9fr_0.85fr_1fr] gap-1.5 shrink-0">
                 <button
@@ -1344,8 +1497,8 @@ export function MessagesView({
                   disabled={draftingAi}
                   className="apple-btn w-full min-w-0 !px-1.5 text-xs whitespace-nowrap"
                 >
-                  <Sparkles className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
-                  <span className="truncate">{draftingAi ? 'Draft…' : 'AI Draft'}</span>
+                  <Sparkles className={`w-3.5 h-3.5 shrink-0 ${draftingAi ? 'animate-pulse' : ''}`} style={{ color: 'var(--accent)' }} />
+                  <span className="truncate">{draftingAi ? 'Drafting…' : 'AI Draft'}</span>
                 </button>
                 <button
                   type="button"

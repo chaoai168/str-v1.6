@@ -78,7 +78,7 @@ export function recoverInterruptedOperations(db: DatabaseSync): {
            END,
            finished_at = ?,
            error_message = COALESCE(error_message, 'Interrupted by server restart; check outcome before retrying.')
-       WHERE status = 'running'`
+       WHERE status IN ('queued', 'running')`
     )
     .run(now);
 

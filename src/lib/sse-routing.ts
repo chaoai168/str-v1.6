@@ -16,8 +16,11 @@ const EVENT_DOMAIN_MAP: Record<string, SseDomain[]> = {
 export function routeSseEventToDomains(rawData: string): SseDomain[] {
   if (!rawData) return [];
   try {
-    const parsed = JSON.parse(rawData) as { type?: string };
+    const parsed = JSON.parse(rawData) as { type?: string; reservationId?: number };
     if (!parsed?.type) return [];
+    if (parsed.type === 'job_updated' && parsed.reservationId !== undefined) {
+      return ['home', 'messages'];
+    }
     return EVENT_DOMAIN_MAP[parsed.type] ?? [];
   } catch {
     return [];
