@@ -354,8 +354,9 @@ export function PricingView({
     return () => window.removeEventListener('mouseup', handleMouseUp);
   }, [dragMode, selection, fillTargetIdx, getEffectiveCellPrice, applyPriceRange, showToast]);
 
-  // Global Cmd+C / Cmd+V / Escape for Excel-style Edit row copy & multi-cell paste
+  // Global Cmd+C / Cmd+V / Escape for Excel-style Edit row copy & multi-cell paste (active tab only)
   useEffect(() => {
+    if (!isActive) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (!selection || !data) return;
       if (e.key === 'Escape') {
@@ -366,11 +367,19 @@ export function PricingView({
       if (!isMod) return;
 
       const activeEl = document.activeElement;
+      if (
+        activeEl instanceof HTMLTextAreaElement ||
+        activeEl instanceof HTMLSelectElement ||
+        (activeEl instanceof HTMLElement && activeEl.isContentEditable)
+      ) {
+        return;
+      }
       const isTextEditing =
         activeEl instanceof HTMLInputElement &&
-        activeEl.selectionStart !== null &&
-        activeEl.selectionEnd !== null &&
-        activeEl.selectionStart !== activeEl.selectionEnd;
+        (!activeEl.dataset.pricingEditCell ||
+          (activeEl.selectionStart !== null &&
+            activeEl.selectionEnd !== null &&
+            activeEl.selectionStart !== activeEl.selectionEnd));
       if (isTextEditing) return;
 
       const lo = Math.min(selection.anchorIdx, selection.focusIdx);
@@ -422,7 +431,7 @@ export function PricingView({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [selection, data, copiedValues, getEffectiveCellPrice, applyPriceRange, showToast]);
+  }, [isActive, selection, data, copiedValues, getEffectiveCellPrice, applyPriceRange, showToast]);
 
   const handlePushB24 = async () => {
     if (pendingCount === 0 || pushing) return;
@@ -1020,6 +1029,7 @@ export function PricingView({
                           <input
                             type="text"
                             inputMode="numeric"
+                            data-pricing-edit-cell="1"
                             aria-label={`${u.name} ${iso} price`}
                             value={displayStr}
                             placeholder="—"

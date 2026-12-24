@@ -96,6 +96,7 @@ export function MessagesView({
   user,
   lang,
   sseTick,
+  isActive = true,
   readOnly = true,
   initialReservationId = null,
   initialReservationNonce = 0,
@@ -105,6 +106,7 @@ export function MessagesView({
   lang: UiLang;
   sendMode: SendMode;
   sseTick: number;
+  isActive?: boolean;
   readOnly?: boolean;
   initialReservationId?: number | null;
   initialReservationNonce?: number;
@@ -550,8 +552,9 @@ export function MessagesView({
 
   const flatVisibleItems = useMemo(() => filteredGroups.flatMap((g) => g.rows), [filteredGroups]);
 
-  // ArrowUp / ArrowDown navigation through left pane conversations
+  // ArrowUp / ArrowDown navigation through left pane conversations (active tab only)
   useEffect(() => {
+    if (!isActive) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
       const target = e.target as HTMLElement | null;
@@ -583,7 +586,7 @@ export function MessagesView({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [flatVisibleItems, selectedId]);
+  }, [isActive, flatVisibleItems, selectedId]);
 
   async function handleSync() {
     setSyncing(true);

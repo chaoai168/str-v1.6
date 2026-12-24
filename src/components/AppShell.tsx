@@ -181,6 +181,7 @@ export function AppShell({
               lang={lang}
               sendMode={sendMode}
               sseTick={sseTicks.messages}
+              isActive={activeTab === 'messages'}
               readOnly={sendMode === 'SHADOW_SAFE'}
               initialReservationId={focusReservationId}
               initialReservationNonce={focusReservationNonce}
