@@ -82,9 +82,9 @@ interface TaxResponse {
     title: string;
     monthNumber: number;
     summary: {
-      tokinoma: { guestNights: number; cityRate: number; prefRate: number; totalTax: number };
-      shirakaba: { guestNights: number; cityRate: number; prefRate: number; totalTax: number };
-      pier6: { guestNights: number; cityRate: number; prefRate: number; totalTax: number };
+      tokinoma: { guestNights: number; cityTax?: number; prefTax?: number; cityRate: number; prefRate: number; totalTax: number };
+      shirakaba: { guestNights: number; cityTax?: number; prefTax?: number; cityRate: number; prefRate: number; totalTax: number };
+      pier6: { guestNights: number; cityTax?: number; prefTax?: number; cityRate: number; prefRate: number; totalTax: number };
     };
     days: Array<{
       day: number;
@@ -343,7 +343,10 @@ export function ReportsView({
   const [subTab, setSubTab] = useState<ReportsSubTab>('financial');
   const [period, setPeriod] = useState<ReportPeriodKey>('this_month');
   const [listMode, setListMode] = useState<'units' | 'regions' | 'otas'>('units');
-  const [taxMonth, setTaxMonth] = useState<string>(new Date().toISOString().slice(0, 7));
+  const [taxMonth, setTaxMonth] = useState<string>(() => {
+    const jst = new Date(Date.now() + 9 * 3600_000);
+    return `${jst.getUTCFullYear()}-${String(jst.getUTCMonth() + 1).padStart(2, '0')}`;
+  });
   const [reviewSub, setReviewSub] = useState<'inbox' | 'scorecards' | 'actions'>('inbox');
   const [showOlderReviews, setShowOlderReviews] = useState(false);
 
@@ -1297,15 +1300,45 @@ export function ReportsView({
                         </tr>
                         <tr>
                           <td className="py-1.5 px-3 text-left whitespace-nowrap">市税</td>
-                          <td className="py-1.5 px-3 text-right whitespace-nowrap">{tax.ledger.summary.tokinoma.cityRate}</td>
-                          <td className="py-1.5 px-3 text-right whitespace-nowrap">{tax.ledger.summary.shirakaba.cityRate}</td>
-                          <td className="py-1.5 px-3 text-right whitespace-nowrap">{tax.ledger.summary.pier6.cityRate}</td>
+                          <td
+                            className="py-1.5 px-3 text-right whitespace-nowrap"
+                            title={`Avg ¥${tax.ledger.summary.tokinoma.cityRate}/guest-night`}
+                          >
+                            {(tax.ledger.summary.tokinoma.cityTax ?? tax.ledger.summary.tokinoma.cityRate).toLocaleString()}
+                          </td>
+                          <td
+                            className="py-1.5 px-3 text-right whitespace-nowrap"
+                            title={`Avg ¥${tax.ledger.summary.shirakaba.cityRate}/guest-night`}
+                          >
+                            {(tax.ledger.summary.shirakaba.cityTax ?? tax.ledger.summary.shirakaba.cityRate).toLocaleString()}
+                          </td>
+                          <td
+                            className="py-1.5 px-3 text-right whitespace-nowrap"
+                            title={`Avg ¥${tax.ledger.summary.pier6.cityRate}/guest-night`}
+                          >
+                            {(tax.ledger.summary.pier6.cityTax ?? tax.ledger.summary.pier6.cityRate).toLocaleString()}
+                          </td>
                         </tr>
                         <tr>
                           <td className="py-1.5 px-3 text-left whitespace-nowrap">道税</td>
-                          <td className="py-1.5 px-3 text-right whitespace-nowrap">{tax.ledger.summary.tokinoma.prefRate}</td>
-                          <td className="py-1.5 px-3 text-right whitespace-nowrap">{tax.ledger.summary.shirakaba.prefRate}</td>
-                          <td className="py-1.5 px-3 text-right whitespace-nowrap">{tax.ledger.summary.pier6.prefRate}</td>
+                          <td
+                            className="py-1.5 px-3 text-right whitespace-nowrap"
+                            title={`Avg ¥${tax.ledger.summary.tokinoma.prefRate}/guest-night`}
+                          >
+                            {(tax.ledger.summary.tokinoma.prefTax ?? tax.ledger.summary.tokinoma.prefRate).toLocaleString()}
+                          </td>
+                          <td
+                            className="py-1.5 px-3 text-right whitespace-nowrap"
+                            title={`Avg ¥${tax.ledger.summary.shirakaba.prefRate}/guest-night`}
+                          >
+                            {(tax.ledger.summary.shirakaba.prefTax ?? tax.ledger.summary.shirakaba.prefRate).toLocaleString()}
+                          </td>
+                          <td
+                            className="py-1.5 px-3 text-right whitespace-nowrap"
+                            title={`Avg ¥${tax.ledger.summary.pier6.prefRate}/guest-night`}
+                          >
+                            {(tax.ledger.summary.pier6.prefTax ?? tax.ledger.summary.pier6.prefRate).toLocaleString()}
+                          </td>
                         </tr>
                         <tr className="border-t-2 border-[var(--text)]/40 font-bold bg-[var(--surface-2)]/40">
                           <td className="py-2 px-3 text-left whitespace-nowrap" />

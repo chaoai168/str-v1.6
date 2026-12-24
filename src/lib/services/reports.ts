@@ -538,24 +538,27 @@ export function saveTaxRule(
 }
 
 export function getTaxReport(db: DatabaseSync, user: UserSessionInfo, month?: string) {
-  const targetMonth = month && /^\d{4}-\d{2}$/.test(month) ? month : new Date().toISOString().slice(0, 7);
+  const jstNow = new Date(Date.now() + 9 * 3600_000);
+  const defaultJstMonth = `${jstNow.getUTCFullYear()}-${String(jstNow.getUTCMonth() + 1).padStart(2, '0')}`;
+  const targetMonth = month && /^\d{4}-\d{2}$/.test(month) ? month : defaultJstMonth;
   const [y, m] = targetMonth.split('-').map(Number);
   const start = new Date(Date.UTC(y, m - 1, 1)).toISOString().slice(0, 10);
   const end = new Date(Date.UTC(y, m, 1)).toISOString().slice(0, 10);
-  const pStart = dayNum(start);
-  const pEnd = dayNum(end);
 
   const props = getScopedProperties(db, user);
-  const rules = getTaxRules(db).filter((r) => r.active === 1 && r.effective_from <= end);
+  // Strictly `< end` so rules effective on the 1st of the next month never leak into the prior month
+  const rules = getTaxRules(db).filter((r) => r.active === 1 && r.effective_from < end);
   const propIds = props.map((p) => p.id);
-  if (!propIds.length) return { month: targetMonth, rules, byJurisdiction: [], byUnit: [], totalTaxDue: 0, totalGuestNights: 0 };
+  if (!propIds.length) {
+    return { month: targetMonth, rules, byJurisdiction: [], byUnit: [], totalTaxDue: 0, totalGuestNights: 0 };
+  }
 
   const ph = propIds.map(() => '?').join(',');
   const bookings = db
     .prepare(
       `SELECT r.id, r.reservation_no, r.property_id, r.status, r.checkin, r.checkout, r.nights,
               r.guest_first, r.guest_last, r.adults, r.children, r.act_ttl, r.act_note,
-              r.subtotal, COALESCE(r.act_ttl, 0) AS guests
+              r.subtotal
        FROM reservations r
        WHERE r.status IN ('confirmed', 'archived')
          AND r.property_id IN (${ph})
@@ -577,8 +580,19 @@ export function getTaxReport(db: DatabaseSync, user: UserSessionInfo, month?: st
     act_ttl: number | null;
     act_note: string | null;
     subtotal: number | null;
-    guests: number;
   }>;
+
+  const resolveGuests = (b: { act_ttl: number | null; adults: number; children: number }): number => {
+    if (b.act_ttl !== null && b.act_ttl !== undefined && b.act_ttl > 0) return Math.round(b.act_ttl);
+    const booked = Math.round((b.adults || 0) + (b.children || 0));
+    return booked > 0 ? booked : 0;
+  };
+
+  const daysInMonth = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const monthDates: string[] = [];
+  for (let d = 1; d <= daysInMonth; d++) {
+    monthDates.push(`${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`);
+  }
 
   const jurisdictionTotals = new Map<string, { jurisdiction: string; guestNights: number; taxDue: number; stays: number }>();
 
@@ -591,43 +605,58 @@ export function getTaxReport(db: DatabaseSync, user: UserSessionInfo, month?: st
     let missingRateCount = 0;
 
     for (const b of unitStays) {
-      const ovNights = Math.max(0, Math.min(dayNum(b.checkout), pEnd) - Math.max(dayNum(b.checkin), pStart));
+      const overlapDates = monthDates.filter((dateIso) => b.checkin <= dateIso && b.checkout > dateIso);
+      const ovNights = overlapDates.length;
       if (ovNights <= 0) continue;
-      const g = Math.max(1, b.guests || 1);
+
+      const g = resolveGuests(b);
+      if (g <= 0) {
+        missingRateCount++;
+        continue;
+      }
+
       const gn = ovNights * g;
       stayNights += ovNights;
       guestNights += gn;
 
-      if (b.subtotal === null || b.nights <= 0 || !b.guests || b.guests <= 0) {
+      if (b.subtotal === null || b.nights <= 0) {
         missingRateCount++;
-        if (b.subtotal === null || b.nights <= 0) continue;
+        continue;
       }
-      // Accommodation-only rate per person per night (excluding cleaning fee!)
+      // Accommodation-only rate per person per night (excluding cleaning fee)
       const ppn = Math.round(b.subtotal / b.nights / g);
+      const stayedJurisdictions = new Set<string>();
 
-      for (const rule of rules) {
-        if (rule.scope_region !== 'ALL' && rule.scope_region !== p.region) continue;
-        if (ppn < rule.min_nightly_jpy) continue;
-        if (rule.max_nightly_jpy !== null && ppn > rule.max_nightly_jpy) continue;
-        const tax = gn * rule.tax_per_person_night;
-        if (rule.scope_region === 'ALL') prefTax += tax;
-        else muniTax += tax;
+      for (const nightIso of overlapDates) {
+        for (const rule of rules) {
+          if (rule.effective_from > nightIso) continue;
+          if (rule.scope_region !== 'ALL' && rule.scope_region !== p.region) continue;
+          if (ppn < rule.min_nightly_jpy) continue;
+          if (rule.max_nightly_jpy !== null && ppn > rule.max_nightly_jpy) continue;
+          const tax = g * rule.tax_per_person_night;
+          if (rule.scope_region === 'ALL') prefTax += tax;
+          else muniTax += tax;
 
-        const j = jurisdictionTotals.get(rule.jurisdiction) || {
-          jurisdiction: rule.jurisdiction,
-          guestNights: 0,
-          taxDue: 0,
-          stays: 0,
-        };
-        j.guestNights += gn;
-        j.taxDue += tax;
-        j.stays += 1;
-        jurisdictionTotals.set(rule.jurisdiction, j);
+          const j = jurisdictionTotals.get(rule.jurisdiction) || {
+            jurisdiction: rule.jurisdiction,
+            guestNights: 0,
+            taxDue: 0,
+            stays: 0,
+          };
+          j.guestNights += g;
+          j.taxDue += tax;
+          if (!stayedJurisdictions.has(rule.jurisdiction)) {
+            j.stays += 1;
+            stayedJurisdictions.add(rule.jurisdiction);
+          }
+          jurisdictionTotals.set(rule.jurisdiction, j);
+        }
       }
     }
 
     return {
       propertyId: p.id,
+      code: p.code,
       unit: p.name_en,
       region: p.region,
       stayNights,
@@ -643,7 +672,6 @@ export function getTaxReport(db: DatabaseSync, user: UserSessionInfo, month?: st
   const totalGuestNights = byUnit.reduce((s, u) => s + u.guestNights, 0);
 
   // Exact 宿泊税 monthly ledger (Tokinoma, Shirakaba, Pier6 + daily 101/103/202/203 breakdown)
-  const jstNow = new Date(Date.now() + 9 * 3600_000);
   const curY = jstNow.getUTCFullYear();
   const curM = jstNow.getUTCMonth() + 1;
   const SHORT_M = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -660,7 +688,6 @@ export function getTaxReport(db: DatabaseSync, user: UserSessionInfo, month?: st
   };
   const monthTabs = [mkMonthTab('last', -1), mkMonthTab('this', 0), mkMonthTab('next', 1)];
 
-  const daysInMonth = new Date(Date.UTC(y, m, 0)).getUTCDate();
   const propCodeById = new Map(props.map((p) => [p.id, p.code]));
   const days: Array<{
     day: number;
@@ -675,7 +702,7 @@ export function getTaxReport(db: DatabaseSync, user: UserSessionInfo, month?: st
   }> = [];
 
   for (let d = 1; d <= daysInMonth; d++) {
-    const dateIso = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    const dateIso = monthDates[d - 1];
     let tokinoma = 0;
     let shirakaba = 0;
     let p101 = 0;
@@ -685,7 +712,8 @@ export function getTaxReport(db: DatabaseSync, user: UserSessionInfo, month?: st
 
     for (const b of bookings) {
       if (!(b.checkin <= dateIso && b.checkout > dateIso)) continue;
-      const g = Math.max(0, Number(b.guests || 0));
+      const g = resolveGuests(b);
+      if (g <= 0) continue;
       const code = propCodeById.get(b.property_id);
       if (code === 'TOKINOMA') tokinoma += g;
       else if (code === 'SHIRAKABA') shirakaba += g;
@@ -708,11 +736,20 @@ export function getTaxReport(db: DatabaseSync, user: UserSessionInfo, month?: st
     });
   }
 
-  const tokGN = days.reduce((s, r) => s + r.tokinoma, 0);
-  const shirGN = days.reduce((s, r) => s + r.shirakaba, 0);
-  const pier6GN = days.reduce((s, r) => s + r.pier6, 0);
-  const cityRate = 200;
-  const prefRate = 100;
+  const summarizeCodes = (codes: string[]) => {
+    const matched = byUnit.filter((u) => codes.includes(u.code));
+    const gn = matched.reduce((s, u) => s + u.guestNights, 0);
+    const cityTax = matched.reduce((s, u) => s + u.municipalTax, 0);
+    const prefTax = matched.reduce((s, u) => s + u.prefecturalTax, 0);
+    return {
+      guestNights: gn,
+      cityTax,
+      prefTax,
+      cityRate: gn > 0 ? Math.round(cityTax / gn) : 0,
+      prefRate: gn > 0 ? Math.round(prefTax / gn) : 0,
+      totalTax: cityTax + prefTax,
+    };
+  };
 
   const TAX_LEDGER_CODES = new Set(['TOKINOMA', 'SHIRAKABA', 'PIER6-101', 'PIER6-103', 'PIER6-202', 'PIER6-203']);
   const propNameById = new Map(props.map((p) => [p.id, p.name_en]));
@@ -735,9 +772,9 @@ export function getTaxReport(db: DatabaseSync, user: UserSessionInfo, month?: st
     title: `宿泊税 ${m}月`,
     monthNumber: m,
     summary: {
-      tokinoma: { guestNights: tokGN, cityRate, prefRate, totalTax: tokGN * (cityRate + prefRate) },
-      shirakaba: { guestNights: shirGN, cityRate, prefRate, totalTax: shirGN * (cityRate + prefRate) },
-      pier6: { guestNights: pier6GN, cityRate, prefRate, totalTax: pier6GN * (cityRate + prefRate) },
+      tokinoma: summarizeCodes(['TOKINOMA']),
+      shirakaba: summarizeCodes(['SHIRAKABA']),
+      pier6: summarizeCodes(['PIER6-101', 'PIER6-103', 'PIER6-202', 'PIER6-203']),
     },
     days,
     stays,
@@ -771,9 +808,9 @@ export function buildMonthlyTaxSheetTab(
     [],
     ['', 'Tokinoma', 'Shirakaba', 'Pier6'],
     ['人数 x 日', `=SUM(B11:B${lastRow})`, `=SUM(C11:C${lastRow})`, `=SUM(D11:D${lastRow})`],
-    ['市税', ledger.summary.tokinoma.cityRate, ledger.summary.shirakaba.cityRate, ledger.summary.pier6.cityRate],
-    ['道税', ledger.summary.tokinoma.prefRate, ledger.summary.shirakaba.prefRate, ledger.summary.pier6.prefRate],
-    ['', '=B4*(B5+B6)', '=C4*(C5+C6)', '=D4*(D5+D6)'],
+    ['市税 (¥)', ledger.summary.tokinoma.cityTax, ledger.summary.shirakaba.cityTax, ledger.summary.pier6.cityTax],
+    ['道税 (¥)', ledger.summary.tokinoma.prefTax, ledger.summary.shirakaba.prefTax, ledger.summary.pier6.prefTax],
+    ['合計税額 (¥)', '=B5+B6', '=C5+C6', '=D5+D6'],
     [],
     ['', '', '', '', 'Pier6'],
     ['Day', 'Tokinoma', 'Shirakaba', 'Pier6', '101', '103', '202', '203'],
