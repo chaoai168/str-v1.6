@@ -12,6 +12,7 @@ import {
   updatePropertyEconomics,
 } from '@/lib/services/pricing';
 import {
+  getPricingOverviewV2,
   getPricingWorkspaceV2,
   ingestCompetitorRefresh,
   pushCalendarEditsV2,
@@ -42,6 +43,11 @@ export async function GET(request: Request) {
 
     if (mode === 'comp_status') {
       return NextResponse.json({ status: readCompRefreshStatus(db) });
+    }
+
+    if (mode === 'overview') {
+      const data = getPricingOverviewV2(db, user);
+      return NextResponse.json(data);
     }
 
     if (mode === 'v2') {

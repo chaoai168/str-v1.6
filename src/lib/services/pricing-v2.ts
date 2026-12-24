@@ -131,6 +131,214 @@ function hoursSince(isoTs: string | null | undefined, nowMs: number): number | n
   return Math.max(0, Math.floor((nowMs - parsed) / 3_600_000));
 }
 
+export interface PricingOverviewUnitV2 {
+  propertyId: number;
+  code: string;
+  name: string;
+  groupId: string;
+  periodMetrics: UnitPeriodMetricV2[];
+}
+
+export interface PricingOverviewRegionV2 {
+  region: 'F' | 'O' | 'S';
+  label: string;
+  periods: ResolvedPeriod[];
+  units: PricingOverviewUnitV2[];
+}
+
+export interface PricingOverviewV2 {
+  groups: Array<{ id: string; label: string; region: 'F' | 'O' | 'S' }>;
+  windowStart: string;
+  windowEnd: string;
+  pricingWriteOn: boolean;
+  compRefreshStatus: CompRefreshStatusV2;
+  regions: PricingOverviewRegionV2[];
+}
+
+/**
+ * Fast 1-screen Overview heatmap across all accessible properties grouped by region
+ * (Furano -> Otaru -> Sapporo) in the exact PROPERTY_GROUPS_V2 pull-down order.
+ */
+export function getPricingOverviewV2(db: DatabaseSync, user: UserSessionInfo): PricingOverviewV2 {
+  const settings = readSettings(db);
+  const nowMs = Date.now();
+  const cutoff72hMs = nowMs - 72 * 3_600_000;
+  const tomorrowIso = jstTomorrowIso();
+  const totalDays = 365;
+  const endIso = addDaysIso(tomorrowIso, totalDays - 1);
+
+  const allProps = db
+    .prepare('SELECT id, code, name_en FROM properties WHERE active = 1')
+    .all() as Array<{ id: number; code: string; name_en: string }>;
+
+  const permittedSet = user.role === 'owner' ? null : new Set(user.allowedPropertyIds);
+  const propByCode = new Map<string, { id: number; code: string; name_en: string }>();
+  for (const pr of allProps) {
+    if (permittedSet && !permittedSet.has(pr.id)) continue;
+    propByCode.set(pr.code, pr);
+  }
+
+  const accessibleGroups = PROPERTY_GROUPS_V2.filter((g) => g.propertyCodes.some((c) => propByCode.has(c)));
+  const orderedUnits: Array<{ id: number; code: string; name: string; region: 'F' | 'O' | 'S'; groupId: string }> = [];
+  const seenIds = new Set<number>();
+
+  for (const g of accessibleGroups) {
+    for (const code of g.propertyCodes) {
+      const pr = propByCode.get(code);
+      if (!pr || seenIds.has(pr.id)) continue;
+      seenIds.add(pr.id);
+      orderedUnits.push({
+        id: pr.id,
+        code: pr.code,
+        name: pr.name_en,
+        region: g.region,
+        groupId: g.id,
+      });
+    }
+  }
+
+  const propIds = orderedUnits.map((u) => u.id);
+  const resByProp = new Map<
+    number,
+    Array<{
+      status: string;
+      checkin: string;
+      checkout: string;
+      received_at: string | null;
+      cancelled_at: string | null;
+      modified_at: string | null;
+    }>
+  >();
+
+  if (propIds.length > 0) {
+    const ph = propIds.map(() => '?').join(',');
+    const resRows = db
+      .prepare(
+        `SELECT property_id, status, checkin, checkout, received_at, cancelled_at, modified_at
+         FROM reservations
+         WHERE property_id IN (${ph})
+           AND status IN ('confirmed', 'cancelled')
+           AND checkout > ?
+           AND checkin <= ?`
+      )
+      .all(...propIds, tomorrowIso, endIso) as Array<{
+      property_id: number;
+      status: string;
+      checkin: string;
+      checkout: string;
+      received_at: string | null;
+      cancelled_at: string | null;
+      modified_at: string | null;
+    }>;
+
+    for (const r of resRows) {
+      const arr = resByProp.get(r.property_id) || [];
+      arr.push(r);
+      resByProp.set(r.property_id, arr);
+    }
+  }
+
+  const parseTsMs = (ts: string | null | undefined): number => {
+    if (!ts) return NaN;
+    return Date.parse(ts.includes('T') ? ts : `${ts.replace(' ', 'T')}Z`);
+  };
+
+  const REGION_META: Array<{ key: 'F' | 'O' | 'S'; label: string }> = [
+    { key: 'F', label: 'Furano' },
+    { key: 'O', label: 'Otaru' },
+    { key: 'S', label: 'Sapporo' },
+  ];
+
+  const regions: PricingOverviewRegionV2[] = [];
+
+  for (const rm of REGION_META) {
+    const regionUnits = orderedUnits.filter((u) => u.region === rm.key);
+    if (regionUnits.length === 0) continue;
+
+    const periods = resolvePeriodsForWindow(rm.key, tomorrowIso, totalDays);
+    const units: PricingOverviewUnitV2[] = regionUnits.map((u) => {
+      const bookedSet = new Set<number>();
+      const netPickupByDay = new Map<number, number>();
+      const newPickupByDay = new Map<number, number>();
+      const cancelPickupByDay = new Map<number, number>();
+
+      for (const r of resByProp.get(u.id) || []) {
+        const sIdx = diffDaysIso(tomorrowIso, r.checkin);
+        const eIdx = diffDaysIso(tomorrowIso, r.checkout);
+        const recMs = parseTsMs(r.received_at);
+        const isNew72 = Number.isFinite(recMs) && recMs >= cutoff72hMs;
+
+        if (r.status === 'cancelled') {
+          const cancelMs = parseTsMs(r.cancelled_at || r.modified_at);
+          const isCancel72 = Number.isFinite(cancelMs) && cancelMs >= cutoff72hMs;
+          if (isCancel72 && !isNew72) {
+            for (let d = Math.max(0, sIdx); d < Math.min(totalDays, eIdx); d++) {
+              netPickupByDay.set(d, (netPickupByDay.get(d) || 0) - 1);
+              cancelPickupByDay.set(d, (cancelPickupByDay.get(d) || 0) + 1);
+            }
+          }
+          continue;
+        }
+
+        if (isNew72) {
+          for (let d = Math.max(0, sIdx); d < Math.min(totalDays, eIdx); d++) {
+            netPickupByDay.set(d, (netPickupByDay.get(d) || 0) + 1);
+            newPickupByDay.set(d, (newPickupByDay.get(d) || 0) + 1);
+          }
+        }
+        for (let d = Math.max(0, sIdx); d < Math.min(totalDays, eIdx); d++) {
+          bookedSet.add(d);
+        }
+      }
+
+      const periodMetrics: UnitPeriodMetricV2[] = periods.map((p) => {
+        let booked = 0;
+        let netPickupNights = 0;
+        let pickup72hNewNights = 0;
+        let pickup72hCancelNights = 0;
+        for (let d = p.startIdx; d < p.startIdx + p.remainingNights; d++) {
+          if (bookedSet.has(d)) booked++;
+          netPickupNights += netPickupByDay.get(d) || 0;
+          pickup72hNewNights += newPickupByDay.get(d) || 0;
+          pickup72hCancelNights += cancelPickupByDay.get(d) || 0;
+        }
+        return {
+          periodNum: p.num,
+          occPct: Math.round((booked / Math.max(1, p.remainingNights)) * 100),
+          bookedNights: booked,
+          pickup72hPct: Math.round((netPickupNights / Math.max(1, p.remainingNights)) * 1000) / 10,
+          pickup72hNewNights,
+          pickup72hCancelNights,
+        };
+      });
+
+      return {
+        propertyId: u.id,
+        code: u.code,
+        name: u.name,
+        groupId: u.groupId,
+        periodMetrics,
+      };
+    });
+
+    regions.push({
+      region: rm.key,
+      label: rm.label,
+      periods,
+      units,
+    });
+  }
+
+  return {
+    groups: accessibleGroups.map((g) => ({ id: g.id, label: g.label, region: g.region })),
+    windowStart: tomorrowIso,
+    windowEnd: endIso,
+    pricingWriteOn: Boolean(settings.pricing_write_on),
+    compRefreshStatus: readCompRefreshStatus(db),
+    regions,
+  };
+}
+
 export function getPricingWorkspaceV2(
   db: DatabaseSync,
   user: UserSessionInfo,

@@ -2,7 +2,7 @@
 
 import { RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { CompRefreshStatusV2, PricingWorkspaceV2, ReservationBarV2 } from '@/lib/services/pricing-v2';
+import type { CompRefreshStatusV2, PricingOverviewV2, PricingWorkspaceV2, ReservationBarV2 } from '@/lib/services/pricing-v2';
 import type { SeasonTier } from '@/lib/services/pricing-v2-config';
 import type { UiLang, UserSessionInfo } from '@/lib/types';
 
@@ -76,9 +76,12 @@ export function PricingView({
   initialFocusNonce?: number;
   onOpenSettings?: () => void;
 }) {
-  const [groupId, setGroupId] = useState<string>(initialGroupId || 'tokinoma');
+  const [groupId, setGroupId] = useState<string>(initialGroupId || 'overview');
+  const [overviewData, setOverviewData] = useState<PricingOverviewV2 | null>(null);
   const [data, setData] = useState<PricingWorkspaceV2 | null>(null);
   const appliedFocusNonceRef = useRef<number | null>(null);
+  const pendingJumpDateRef = useRef<string | null>(null);
+  const loadSeqRef = useRef<number>(0);
   const [loading, setLoading] = useState<boolean>(true);
   const [pushing, setPushing] = useState<boolean>(false);
   const [requestingCompRefresh, setRequestingCompRefresh] = useState<boolean>(false);
@@ -125,12 +128,15 @@ export function PricingView({
   }, [toast]);
 
   const loadWorkspace = useCallback(async (targetGroup: string) => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setLoadError(null);
     try {
-      const res = await fetch(`/api/pricing?mode=v2&group=${encodeURIComponent(targetGroup)}`, {
-        cache: 'no-store',
-      });
+      const url =
+        targetGroup === 'overview'
+          ? '/api/pricing?mode=overview'
+          : `/api/pricing?mode=v2&group=${encodeURIComponent(targetGroup)}`;
+      const res = await fetch(url, { cache: 'no-store' });
       if (!res.ok) {
         let detail = `HTTP ${res.status}`;
         try {
@@ -141,17 +147,26 @@ export function PricingView({
         }
         throw new Error(detail);
       }
-      const json = (await res.json()) as PricingWorkspaceV2;
-      setData(json);
-      if (json.activeGroupId !== targetGroup) {
-        setGroupId(json.activeGroupId);
+      if (seq !== loadSeqRef.current) return;
+      if (targetGroup === 'overview') {
+        const json = (await res.json()) as PricingOverviewV2;
+        if (seq !== loadSeqRef.current) return;
+        setOverviewData(json);
+      } else {
+        const json = (await res.json()) as PricingWorkspaceV2;
+        if (seq !== loadSeqRef.current) return;
+        setData(json);
+        if (json.activeGroupId !== targetGroup) {
+          setGroupId(json.activeGroupId);
+        }
       }
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       const msg = err instanceof Error ? err.message : 'Failed to load pricing';
       setLoadError(msg);
       showToast(msg, 'err');
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   }, [showToast]);
 
@@ -165,6 +180,21 @@ export function PricingView({
       setGroupId(initialGroupId);
     }
   }, [initialGroupId, initialFocusNonce]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Auto-scroll calendar when drilling down from Overview heatmap cell
+  useEffect(() => {
+    if (!data || groupId === 'overview') return;
+    const targetDate = pendingJumpDateRef.current;
+    if (!targetDate) return;
+    pendingJumpDateRef.current = null;
+    const idx = data.dates.indexOf(targetDate);
+    if (idx < 0) return;
+    const clamped = Math.max(0, Math.min(345, idx));
+    requestAnimationFrame(() => {
+      calScrollRef.current?.scrollTo({ left: clamped * DAY_W, behavior: 'smooth' });
+      setCalSlider(clamped);
+    });
+  }, [data, groupId]);
 
   // Auto-scroll calendar & highlight target date once the linked group loads
   useEffect(() => {
@@ -185,11 +215,11 @@ export function PricingView({
     }
   }, [data, initialGroupId, initialFocusDate, initialFocusNonce]);
 
-  // Silently poll every 5s ONLY when Pricing tab is visible AND Comp Refresh popover is open or refresh is queued/running
+  // Silently poll every 5s ONLY when Pricing group view is visible AND Comp Refresh popover is open or refresh is queued/running
   const isCompActive =
     data?.compRefreshStatus.state === 'running' || data?.compRefreshStatus.state === 'queued';
   useEffect(() => {
-    if (!isActive || (!showCompPopover && !isCompActive)) return;
+    if (!isActive || groupId === 'overview' || (!showCompPopover && !isCompActive)) return;
     let cancelled = false;
     const poll = async () => {
       try {
@@ -469,6 +499,208 @@ export function PricingView({
     }
   };
 
+  if (groupId === 'overview') {
+    if (loading && !overviewData) {
+      return (
+        <div className="h-full flex items-center justify-center text-xs text-[var(--text-secondary)]">
+          Loading Overview Heatmap…
+        </div>
+      );
+    }
+
+    if (!overviewData) {
+      return (
+        <div className="h-full flex flex-col items-center justify-center gap-3 px-4 text-center">
+          <div className="text-xs font-semibold text-[var(--danger)]">Unable to load pricing overview.</div>
+          {loadError && (
+            <div className="max-w-md text-[11px] text-[var(--text-secondary)] break-words">{loadError}</div>
+          )}
+          <button
+            type="button"
+            onClick={() => void loadWorkspace('overview')}
+            className="apple-btn !min-h-[30px] h-8 px-3 text-[12px]"
+          >
+            Retry
+          </button>
+        </div>
+      );
+    }
+
+    const OV_LABEL_W = 124;
+    const OV_COL_MIN_W = 54;
+
+    return (
+      <div className="h-full flex flex-col min-h-0 overflow-y-auto px-3 sm:px-4 py-2.5 gap-2.5">
+        {toast && (
+          <div
+            className={`fixed bottom-4 right-4 z-50 px-3.5 py-2 rounded-xl text-xs font-semibold shadow-lg border ${
+              toast.tone === 'err'
+                ? 'bg-[#ef4444] text-white border-[#ef4444]'
+                : 'bg-[var(--surface)] text-[var(--text)] border-[var(--border)]'
+            }`}
+          >
+            {toast.text}
+          </div>
+        )}
+
+        {/* OVERVIEW 1-ROW HEADER */}
+        <div className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <select
+              aria-label="Property group"
+              value="overview"
+              onChange={(e) => {
+                setEdits({});
+                setDraftInputs({});
+                setSelection(null);
+                setGroupId(e.target.value);
+              }}
+              className="apple-input !min-h-[30px] !w-[136px] shrink-0 h-8 !text-[12px] leading-none py-0 px-2.5 pr-7 font-semibold cursor-pointer"
+            >
+              <option value="overview">Overview</option>
+              {overviewData.groups.map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.label}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => void loadWorkspace('overview')}
+              title="Refresh overview heatmap"
+              className="h-8 w-8 rounded-xl bg-[var(--surface-2)] border border-[var(--border)] hover:border-[var(--accent)] flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text)] cursor-pointer transition"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
+
+          <div className="flex items-center gap-1.5 text-[10.5px] font-semibold">
+            <span className="px-2 py-0.5 rounded-md bg-[#ef4444] text-white">0–25%</span>
+            <span className="px-2 py-0.5 rounded-md bg-[#f59e0b] text-[#111827]">26–50%</span>
+            <span className="px-2 py-0.5 rounded-md bg-[#38bdf8] text-[#0c4a6e]">51–75%</span>
+            <span className="px-2 py-0.5 rounded-md bg-[#22c55e] text-[#052e16]">76–100%</span>
+          </div>
+        </div>
+
+        {/* 3 REGIONAL HEATMAP TABLES (Furano -> Otaru -> Sapporo) */}
+        <div className="flex flex-col gap-2.5 min-h-0">
+          {overviewData.regions.map((reg) => {
+            const tableMinW = OV_LABEL_W + reg.periods.length * OV_COL_MIN_W;
+            return (
+              <div
+                key={reg.region}
+                className="bg-[var(--surface)] border border-[var(--border)] rounded-xl overflow-hidden shrink-0"
+              >
+                <div className="overflow-x-auto">
+                  <div style={{ minWidth: tableMinW }} className="w-full">
+                    {/* ROW 1: Region Label + Seasonal Period Name (tier color-coded) */}
+                    <div className="flex border-b border-[var(--border)] h-[23px] items-center">
+                      <div
+                        style={{ width: OV_LABEL_W }}
+                        className="sticky left-0 z-20 h-full bg-[var(--surface-2)] border-r border-[var(--border)] flex items-center justify-between px-2.5 text-[11px] font-bold uppercase tracking-wider text-[var(--text)] shrink-0"
+                      >
+                        <span>{reg.label}</span>
+                        <span className="text-[10px] font-semibold text-[var(--text-secondary)] tabular-nums">
+                          {reg.units.length}
+                        </span>
+                      </div>
+                      <div className="flex flex-1 h-full">
+                        {reg.periods.map((p) => (
+                          <div
+                            key={`${reg.region}-name-${p.num}-${p.startDate}`}
+                            style={{ minWidth: OV_COL_MIN_W }}
+                            title={`P${p.num} ${p.name} (${p.mmddStart}–${p.mmddEnd} · ${p.remainingNights}n left · ${p.rawCategory})`}
+                            className={`flex-1 h-full flex items-center justify-center px-1 border-r border-black/15 text-[10.5px] font-bold truncate ${tierColorClass(p.tier)}`}
+                          >
+                            <span className="truncate">{p.name}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* ROW 2: Period Dates (MM/DD–MM/DD) */}
+                    <div className="flex border-b border-[var(--border)] h-[20px] items-center bg-[var(--surface-2)]/50">
+                      <div
+                        style={{ width: OV_LABEL_W }}
+                        className="sticky left-0 z-20 h-full bg-[var(--surface-2)]/90 border-r border-[var(--border)] flex items-center px-2.5 text-[10px] font-semibold text-[var(--text-secondary)] shrink-0"
+                      >
+                        Dates
+                      </div>
+                      <div className="flex flex-1 h-full">
+                        {reg.periods.map((p) => (
+                          <div
+                            key={`${reg.region}-dt-${p.num}-${p.startDate}`}
+                            style={{ minWidth: OV_COL_MIN_W }}
+                            title={`P${p.num} ${p.name}: ${p.startDate} → ${p.endDate} (${p.remainingNights}n)`}
+                            className="flex-1 h-full flex items-center justify-center px-0.5 border-r border-[var(--border)] text-[9.5px] text-[var(--text-secondary)] tabular-nums truncate"
+                          >
+                            {p.mmddStart}–{p.mmddEnd}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* UNIT OCCUPANCY HEATMAP ROWS */}
+                    {reg.units.map((u) => (
+                      <div
+                        key={u.propertyId}
+                        className="flex border-b last:border-b-0 border-[var(--border)]/80 h-[25px] items-center hover:bg-[var(--surface-hover)]/35"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEdits({});
+                            setDraftInputs({});
+                            setSelection(null);
+                            setGroupId(u.groupId);
+                          }}
+                          style={{ width: OV_LABEL_W }}
+                          title={`${u.name} · Click to open pricing calendar`}
+                          className="sticky left-0 z-10 h-full bg-[var(--surface)] border-r border-[var(--border)] flex items-center px-2.5 text-left text-[11.5px] font-semibold text-[var(--text)] hover:text-[var(--accent)] cursor-pointer shrink-0 truncate"
+                        >
+                          <span className="truncate">{u.name}</span>
+                        </button>
+                        <div className="flex flex-1 h-full">
+                          {u.periodMetrics.map((m, idx) => {
+                            const p = reg.periods[idx];
+                            const newN = m.pickup72hNewNights || 0;
+                            const cancelN = m.pickup72hCancelNights || 0;
+                            const pickupNote =
+                              newN > 0 || cancelN > 0
+                                ? ` · 72h: +${newN}n / -${cancelN}n`
+                                : '';
+                            return (
+                              <button
+                                key={`${u.propertyId}-p${m.periodNum}-${idx}`}
+                                type="button"
+                                onClick={() => {
+                                  if (p?.startDate) pendingJumpDateRef.current = p.startDate;
+                                  setEdits({});
+                                  setDraftInputs({});
+                                  setSelection(null);
+                                  setGroupId(u.groupId);
+                                }}
+                                style={{ minWidth: OV_COL_MIN_W }}
+                                title={`${u.name} · P${m.periodNum} ${p?.name || ''} (${p?.mmddStart}–${p?.mmddEnd}): ${m.occPct}% (${m.bookedNights}/${p?.remainingNights || 0}n)${pickupNote} · Click to edit`}
+                                className={`flex-1 h-full flex items-center justify-center border-r border-black/10 text-[11px] font-bold tabular-nums cursor-pointer hover:brightness-95 transition ${occColorClass(m.occPct)}`}
+                              >
+                                {m.occPct}%
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
+
   if (loading && !data) {
     return (
       <div className="h-full flex items-center justify-center text-xs text-[var(--text-secondary)]">
@@ -523,10 +755,12 @@ export function PricingView({
             onChange={(e) => {
               setEdits({});
               setDraftInputs({});
+              setSelection(null);
               setGroupId(e.target.value);
             }}
-            className="apple-input !min-h-[30px] !w-[126px] shrink-0 h-8 !text-[12px] leading-none py-0 px-2.5 pr-7 font-semibold cursor-pointer"
+            className="apple-input !min-h-[30px] !w-[136px] shrink-0 h-8 !text-[12px] leading-none py-0 px-2.5 pr-7 font-semibold cursor-pointer"
           >
+            <option value="overview">Overview</option>
             {data.groups.map((g) => (
               <option key={g.id} value={g.id}>
                 {g.label}
