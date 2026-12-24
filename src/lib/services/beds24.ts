@@ -562,6 +562,40 @@ export async function runIncrementalSync(db: DatabaseSync): Promise<Beds24SyncSu
            THEN excluded.payout
          ELSE reservations.payout
        END,
+       mgmt_fee = CASE
+         WHEN (
+           excluded.payout IS NOT NULL
+           AND excluded.payout > 0
+           AND excluded.payout != COALESCE(reservations.payout, -1)
+           AND NOT (
+             (COALESCE(excluded.commission, 0) = 0 AND COALESCE(reservations.commission, 0) > 0)
+             OR (COALESCE(excluded.cleaning_fee, 0) = 0 AND COALESCE(reservations.cleaning_fee, 0) > 0)
+           )
+         ) OR (
+           excluded.cleaning_fee IS NOT NULL
+           AND excluded.cleaning_fee > 0
+           AND excluded.cleaning_fee != COALESCE(reservations.cleaning_fee, -1)
+         )
+           THEN NULL
+         ELSE reservations.mgmt_fee
+       END,
+       margin = CASE
+         WHEN (
+           excluded.payout IS NOT NULL
+           AND excluded.payout > 0
+           AND excluded.payout != COALESCE(reservations.payout, -1)
+           AND NOT (
+             (COALESCE(excluded.commission, 0) = 0 AND COALESCE(reservations.commission, 0) > 0)
+             OR (COALESCE(excluded.cleaning_fee, 0) = 0 AND COALESCE(reservations.cleaning_fee, 0) > 0)
+           )
+         ) OR (
+           excluded.cleaning_fee IS NOT NULL
+           AND excluded.cleaning_fee > 0
+           AND excluded.cleaning_fee != COALESCE(reservations.cleaning_fee, -1)
+         )
+           THEN NULL
+         ELSE reservations.margin
+       END,
        received_at = COALESCE(reservations.received_at, excluded.received_at),
        cancelled_at = COALESCE(excluded.cancelled_at, reservations.cancelled_at),
        modified_at = excluded.modified_at,

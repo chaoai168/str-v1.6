@@ -182,6 +182,8 @@ export async function getServiceAccountAccessToken(saPath: string): Promise<stri
   const sig = signer.sign(sa.private_key, 'base64url');
   const jwt = `${header}.${claim}.${sig}`;
 
+  const SHEETS_FETCH_TIMEOUT_MS = 25_000;
+
   const res = await fetch(sa.token_uri || 'https://oauth2.googleapis.com/token', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -189,6 +191,7 @@ export async function getServiceAccountAccessToken(saPath: string): Promise<stri
       grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
       assertion: jwt,
     }),
+    signal: AbortSignal.timeout(SHEETS_FETCH_TIMEOUT_MS),
   });
   const json = (await res.json()) as { access_token?: string; error_description?: string };
   if (!res.ok || !json.access_token) {
@@ -202,12 +205,16 @@ async function uploadTabsViaServiceAccount(
   spreadsheetId: string,
   tabs: Array<{ title: string; values: Array<Array<string | number>> }>
 ): Promise<void> {
+  const SHEETS_FETCH_TIMEOUT_MS = 25_000;
   const token = await getServiceAccountAccessToken(saPath);
   const base = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}`;
   const authHeaders = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
 
   // 1. Inspect existing sheet titles
-  const metaRes = await fetch(`${base}?fields=sheets.properties.title`, { headers: authHeaders });
+  const metaRes = await fetch(`${base}?fields=sheets.properties.title`, {
+    headers: authHeaders,
+    signal: AbortSignal.timeout(SHEETS_FETCH_TIMEOUT_MS),
+  });
   if (!metaRes.ok) throw new Error(`Sheets metadata error (${metaRes.status})`);
   const metaJson = (await metaRes.json()) as { sheets?: Array<{ properties?: { title?: string } }> };
   const existingTitles = new Set((metaJson.sheets || []).map((s) => s.properties?.title || ''));
@@ -221,18 +228,21 @@ async function uploadTabsViaServiceAccount(
       body: JSON.stringify({
         requests: missing.map((t) => ({ addSheet: { properties: { title: t.title } } })),
       }),
+      signal: AbortSignal.timeout(SHEETS_FETCH_TIMEOUT_MS),
     });
     if (!addRes.ok) throw new Error(`Sheets addSheet error (${addRes.status})`);
   }
 
   // 3. Clear target ranges first so deleted/archived rows never linger
-  await fetch(`${base}/values:batchClear`, {
+  const clearRes = await fetch(`${base}/values:batchClear`, {
     method: 'POST',
     headers: authHeaders,
     body: JSON.stringify({
       ranges: tabs.map((t) => `'${t.title}'!A1:AA2000`),
     }),
+    signal: AbortSignal.timeout(SHEETS_FETCH_TIMEOUT_MS),
   });
+  if (!clearRes.ok) throw new Error(`Sheets batchClear error (${clearRes.status})`);
 
   // 4. Write all tab values cleanly
   const updRes = await fetch(`${base}/values:batchUpdate`, {
@@ -245,6 +255,7 @@ async function uploadTabsViaServiceAccount(
         values: t.values,
       })),
     }),
+    signal: AbortSignal.timeout(SHEETS_FETCH_TIMEOUT_MS),
   });
   if (!updRes.ok) {
     const errTxt = await updRes.text();

@@ -25,12 +25,14 @@ export interface DiskStatus {
 
 const SHEET_MIRROR_MIN_INTERVAL_MS = 5 * 60_000;
 const SHEET_MIRROR_DEBOUNCE_MS = 10_000;
+const SHEET_MIRROR_STALE_LOCK_MS = 3 * 60_000;
 const SCHEDULED_BACKUP_INTERVAL_MS = 60 * 60_000;
 
 const globalForMirror = globalThis as unknown as {
   __strMirrorTimer?: ReturnType<typeof setTimeout> | null;
   __strMirrorRunning?: boolean;
   __strSheetMirrorInFlight?: boolean;
+  __strSheetMirrorStartedAtMs?: number;
   __strSheetMirrorPending?: boolean;
   __strLastSheetMirrorAtMs?: number;
   __strLastBackupAtMs?: number;
@@ -337,6 +339,15 @@ export function scheduleInstantMirrorUpdate(db: DatabaseSync, options?: SheetMir
     Boolean(options?.uploader) || process.platform === 'linux' || process.env.STR_ALLOW_LOCAL_MIRROR === '1';
   if (!allowPush) return;
 
+  const isStaleLock =
+    Boolean(globalForMirror.__strSheetMirrorInFlight) &&
+    Boolean(globalForMirror.__strSheetMirrorStartedAtMs) &&
+    Date.now() - (globalForMirror.__strSheetMirrorStartedAtMs || 0) >= SHEET_MIRROR_STALE_LOCK_MS;
+  if (isStaleLock) {
+    globalForMirror.__strSheetMirrorInFlight = false;
+    globalForMirror.__strSheetMirrorStartedAtMs = 0;
+  }
+
   if (globalForMirror.__strSheetMirrorInFlight) {
     globalForMirror.__strSheetMirrorPending = true;
     return;
@@ -353,11 +364,17 @@ export function scheduleInstantMirrorUpdate(db: DatabaseSync, options?: SheetMir
 
   globalForMirror.__strMirrorTimer = setTimeout(() => {
     globalForMirror.__strMirrorTimer = null;
-    if (globalForMirror.__strSheetMirrorInFlight) {
+    if (
+      globalForMirror.__strSheetMirrorInFlight &&
+      globalForMirror.__strSheetMirrorStartedAtMs &&
+      Date.now() - globalForMirror.__strSheetMirrorStartedAtMs < SHEET_MIRROR_STALE_LOCK_MS
+    ) {
       globalForMirror.__strSheetMirrorPending = true;
       return;
     }
+    const runStartedAt = Date.now();
     globalForMirror.__strSheetMirrorInFlight = true;
+    globalForMirror.__strSheetMirrorStartedAtMs = runStartedAt;
     globalForMirror.__strSheetMirrorPending = false;
 
     void (async () => {
@@ -378,7 +395,10 @@ export function scheduleInstantMirrorUpdate(db: DatabaseSync, options?: SheetMir
       } catch {
         // mirror failure must never interrupt operator work
       } finally {
-        globalForMirror.__strSheetMirrorInFlight = false;
+        if (globalForMirror.__strSheetMirrorStartedAtMs === runStartedAt) {
+          globalForMirror.__strSheetMirrorInFlight = false;
+          globalForMirror.__strSheetMirrorStartedAtMs = 0;
+        }
         if (globalForMirror.__strSheetMirrorPending) {
           globalForMirror.__strSheetMirrorPending = false;
           scheduleInstantMirrorUpdate(db, options);
@@ -398,6 +418,7 @@ export function resetMirrorStateForTest(): void {
   }
   globalForMirror.__strMirrorRunning = false;
   globalForMirror.__strSheetMirrorInFlight = false;
+  globalForMirror.__strSheetMirrorStartedAtMs = 0;
   globalForMirror.__strSheetMirrorPending = false;
   globalForMirror.__strLastSheetMirrorAtMs = 0;
   globalForMirror.__strLastBackupAtMs = 0;

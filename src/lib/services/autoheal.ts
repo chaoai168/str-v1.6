@@ -57,7 +57,10 @@ export async function runProactiveAutoHeal(
       const stmt = db.prepare(`UPDATE reservations SET act_clean = ?, mgmt_fee = ?, margin = ? WHERE id = ?`);
       for (const r of rowsToFix) {
         const clean = r.act_clean !== null ? r.act_clean : r.econ_clean;
-        const mgmt = r.mgmt_fee !== null ? r.mgmt_fee : Math.round((r.subtotal || r.payout) * (r.econ_mgmt_pct / 100));
+        const mgmt =
+          r.mgmt_fee !== null
+            ? r.mgmt_fee
+            : Math.round(Math.max(0, r.payout - (r.cleaning_fee || 0)) * (r.econ_mgmt_pct / 100));
         const margin = r.margin !== null ? r.margin : Math.round(r.payout - clean - mgmt);
         stmt.run(clean, mgmt, margin, r.id);
         financialsRepaired++;
