@@ -7,15 +7,17 @@ import { isBeds24Configured } from '@/lib/services/beds24';
 import { completeJob, createJob, markJobRunning } from '@/lib/services/jobs';
 import { getSystemDiskStatus, runReadOnlyMirrorAndBackup, scheduleInstantMirrorUpdate } from '@/lib/services/mirror';
 import { ensureBackgroundScheduler, rescheduleBackgroundTasks } from '@/lib/services/scheduler';
+import { applyAvailabilityWindowForProperty } from '@/lib/services/availability-window';
 import {
   ALLOWED_AI_EFFORTS,
   ALLOWED_AI_MODELS,
   readSettings,
+  updatePropertyAvailabilityRules,
   updatePropertyMessageDefaults,
   updateSettings,
   type AppSettings,
 } from '@/lib/services/settings';
-import type { TemplateKey, UiLang, UserRole } from '@/lib/types';
+import type { PropertyAvailabilityRule, TemplateKey, UiLang, UserRole } from '@/lib/types';
 
 const USERNAME_RE = /^[a-z0-9._@-]{3,32}$/;
 
@@ -153,7 +155,9 @@ export async function POST(request: Request) {
         | 'update_user_access'
         | 'reset_password'
         | 'delete_user'
-        | 'update_property_message_defaults';
+        | 'update_property_message_defaults'
+        | 'update_property_availability_rules'
+        | 'apply_availability_window';
       username?: string;
       email?: string;
       name?: string;
@@ -163,7 +167,9 @@ export async function POST(request: Request) {
       userId?: number;
       propertyIds?: number[];
       active?: boolean;
+      propertyCode?: string;
       propertyDefaults?: Record<string, { skipStages?: Partial<Record<TemplateKey, boolean>>; defaultRnr?: boolean }>;
+      availabilityRules?: Record<string, Partial<Pick<PropertyAvailabilityRule, 'enabled' | 'windowDays' | 'rollInPriceJpy'>>>;
     };
 
     if (body.action === 'update_property_message_defaults') {
@@ -176,6 +182,33 @@ export async function POST(request: Request) {
         ok: true,
         propertyMessageDefaults: result.propertyMessageDefaults,
         updatedReservations: result.updatedReservations,
+      });
+    }
+
+    if (body.action === 'update_property_availability_rules') {
+      if (!body.availabilityRules || typeof body.availabilityRules !== 'object' || Array.isArray(body.availabilityRules)) {
+        return NextResponse.json({ error: 'availabilityRules object is required.' }, { status: 400 });
+      }
+      const propertyAvailabilityRules = updatePropertyAvailabilityRules(db, body.availabilityRules, user.email);
+      scheduleInstantMirrorUpdate(db);
+      return NextResponse.json({
+        ok: true,
+        propertyAvailabilityRules,
+      });
+    }
+
+    if (body.action === 'apply_availability_window') {
+      const code = (body.propertyCode || '').trim();
+      if (!code) {
+        return NextResponse.json({ error: 'propertyCode is required.' }, { status: 400 });
+      }
+      const result = await applyAvailabilityWindowForProperty(db, code, user.email);
+      const propertyAvailabilityRules = readSettings(db).property_availability_rules || {};
+      scheduleInstantMirrorUpdate(db);
+      return NextResponse.json({
+        ok: true,
+        result,
+        propertyAvailabilityRules,
       });
     }
 

@@ -33,6 +33,18 @@ export interface PropertyMessageDefault {
 
 export type PropertyMessageDefaultsMap = Record<string, PropertyMessageDefault>;
 
+export interface PropertyAvailabilityRule {
+  enabled: boolean;
+  windowDays: number;
+  rollInPriceJpy: number;
+  lastAppliedDateJst?: string | null;
+  lastAppliedAt?: string | null;
+  lastResult?: string | null;
+  lastError?: string | null;
+}
+
+export type PropertyAvailabilityRulesMap = Record<string, PropertyAvailabilityRule>;
+
 export const STAGE_KEYS = [
   'R_Cfm',
   'ID_Chk',

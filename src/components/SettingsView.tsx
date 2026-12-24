@@ -3,6 +3,7 @@
 import {
   Activity,
   AlertTriangle,
+  Calendar,
   Check,
   CheckCircle2,
   ChevronLeft,
@@ -14,6 +15,7 @@ import {
   Landmark,
   LogOut,
   MessageSquare,
+  Play,
   Plus,
   RefreshCw,
   Save,
@@ -32,6 +34,8 @@ import type { SchedulerStatus } from '@/lib/services/scheduler';
 import type { AiEffort, AppSettings } from '@/lib/services/settings';
 import {
   TEMPLATE_KEYS,
+  type PropertyAvailabilityRule,
+  type PropertyAvailabilityRulesMap,
   type PropertyMessageDefaultsMap,
   type SendMode,
   type TemplateKey,
@@ -39,7 +43,7 @@ import {
   type UserSessionInfo,
 } from '@/lib/types';
 
-type SettingsSection = 'health' | 'operations' | 'messages' | 'ai' | 'team' | 'tax';
+type SettingsSection = 'health' | 'operations' | 'messages' | 'availability' | 'ai' | 'team' | 'tax';
 
 const STAGE_COLUMNS: Array<{ key: TemplateKey; short: string; label: string }> = [
   { key: 'R_Cfm', short: 'R Cfm', label: 'Booking Confirmation (R_Cfm)' },
@@ -388,6 +392,117 @@ export function SettingsView({
     [loadAll, showToast]
   );
 
+  const [availInputs, setAvailInputs] = useState<Record<string, { windowDays: string; rollInPriceJpy: string }>>({});
+  const [savingAvailCode, setSavingAvailCode] = useState<string | null>(null);
+  const [applyingAvailCode, setApplyingAvailCode] = useState<string | null>(null);
+
+  const availRules: PropertyAvailabilityRulesMap = useMemo(
+    () => draft?.property_availability_rules || settings?.property_availability_rules || {},
+    [draft, settings]
+  );
+
+  const activeAvailUnits = useMemo(
+    () => properties.filter((p) => availRules[p.code]?.enabled === true).length,
+    [properties, availRules]
+  );
+
+  const getAvailInput = (code: string) => {
+    const local = availInputs[code];
+    const saved = availRules[code];
+    return {
+      windowDays: local?.windowDays ?? String(saved?.windowDays ?? 180),
+      rollInPriceJpy: local?.rollInPriceJpy ?? (saved?.rollInPriceJpy ? String(saved.rollInPriceJpy) : ''),
+    };
+  };
+
+  const saveAvailabilityRule = useCallback(
+    async (
+      code: string,
+      patch: Partial<Pick<PropertyAvailabilityRule, 'enabled' | 'windowDays' | 'rollInPriceJpy'>>,
+      toastText?: string
+    ): Promise<boolean> => {
+      setSavingAvailCode(code);
+      try {
+        const res = await fetch('/api/settings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'update_property_availability_rules',
+            availabilityRules: { [code]: patch },
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Could not save availability rule');
+        if (data.propertyAvailabilityRules) {
+          const authoritative = data.propertyAvailabilityRules as PropertyAvailabilityRulesMap;
+          setSettings((prev) => (prev ? { ...prev, property_availability_rules: authoritative } : prev));
+          setDraft((prev) => (prev ? { ...prev, property_availability_rules: authoritative } : prev));
+          setAvailInputs((prev) => {
+            const next = { ...prev };
+            delete next[code];
+            return next;
+          });
+        }
+        if (toastText) showToast(toastText);
+        return true;
+      } catch (e) {
+        showToast(e instanceof Error ? e.message : 'Save failed', 'err');
+        return false;
+      } finally {
+        setSavingAvailCode(null);
+      }
+    },
+    [showToast]
+  );
+
+  const applyAvailabilityRule = useCallback(
+    async (prop: SimpleProp) => {
+      const inp = availInputs[prop.code];
+      const saved = availRules[prop.code];
+      const windowDays = Math.round(Number(inp?.windowDays ?? saved?.windowDays ?? 180));
+      const rollInPriceJpy = Math.round(Number(inp?.rollInPriceJpy ?? saved?.rollInPriceJpy ?? 0));
+
+      if (!Number.isFinite(windowDays) || windowDays < 1 || windowDays > 730) {
+        showToast('Window must be 1–730 days', 'err');
+        return;
+      }
+      if (!Number.isFinite(rollInPriceJpy) || rollInPriceJpy < 1000) {
+        showToast('Set Roll-in Price (≥ ¥1,000) first', 'err');
+        return;
+      }
+
+      setApplyingAvailCode(prop.code);
+      try {
+        // Persist latest input values before pushing to Beds24
+        const savedOk = await saveAvailabilityRule(prop.code, { windowDays, rollInPriceJpy });
+        if (!savedOk) return;
+
+        const res = await fetch('/api/settings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'apply_availability_window',
+            propertyCode: prop.code,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Apply failed');
+        if (data.propertyAvailabilityRules) {
+          const authoritative = data.propertyAvailabilityRules as PropertyAvailabilityRulesMap;
+          setSettings((prev) => (prev ? { ...prev, property_availability_rules: authoritative } : prev));
+          setDraft((prev) => (prev ? { ...prev, property_availability_rules: authoritative } : prev));
+        }
+        showToast(`${prop.name_en}: ${data.result?.summary || 'Updated'}`);
+      } catch (e) {
+        showToast(e instanceof Error ? e.message : 'Apply failed', 'err');
+        await loadAll();
+      } finally {
+        setApplyingAvailCode(null);
+      }
+    },
+    [availInputs, availRules, loadAll, saveAvailabilityRule, showToast]
+  );
+
   const selectedUser = useMemo(() => users.find((u) => u.id === selectedUserId) || users[0] || null, [users, selectedUserId]);
   const propsByRegion = useMemo(() => {
     const map = new Map<string, SimpleProp[]>();
@@ -414,6 +529,13 @@ export function SettingsView({
       icon: MessageSquare,
       badge: activeMsgDefaultUnits || undefined,
       badgeColor: 'bg-amber-500/18 text-amber-700 dark:text-amber-300',
+    },
+    {
+      key: 'availability',
+      label: 'Availability',
+      icon: Calendar,
+      badge: activeAvailUnits || undefined,
+      badgeColor: 'bg-emerald-500/18 text-emerald-700 dark:text-emerald-300',
     },
     { key: 'ai', label: 'AI', icon: Cpu },
     { key: 'team', label: 'Team', icon: Users },
@@ -683,11 +805,13 @@ export function SettingsView({
                     ? 'bg-blue-500 text-white'
                     : item.key === 'messages'
                       ? 'bg-sky-500 text-white'
-                      : item.key === 'ai'
-                        ? 'bg-violet-500 text-white'
-                        : item.key === 'team'
-                          ? 'bg-indigo-500 text-white'
-                          : 'bg-teal-500 text-white';
+                      : item.key === 'availability'
+                        ? 'bg-amber-500 text-white'
+                        : item.key === 'ai'
+                          ? 'bg-violet-500 text-white'
+                          : item.key === 'team'
+                            ? 'bg-indigo-500 text-white'
+                            : 'bg-teal-500 text-white';
               return (
                 <button
                   key={item.key}
@@ -809,6 +933,30 @@ export function SettingsView({
                   </span>
                   <span className="hidden sm:inline-flex px-2.5 py-1 rounded-full bg-[var(--surface-2)] text-[var(--text-secondary)] tabular-nums">
                     {savingMsgCount > 0 ? 'Saving...' : `${activeMsgDefaultUnits}/${properties.length}`}
+                  </span>
+                </div>
+              )}
+              {section === 'availability' && (
+                <div className="flex items-center gap-2 text-[12px] font-semibold">
+                  <button
+                    type="button"
+                    onClick={() => !draft?.pricing_write_on && setSection('operations')}
+                    title={
+                      draft?.pricing_write_on
+                        ? 'Live Beds24 calendar sync active · closes Day N+1 to Day 730 nightly at 00:05 JST'
+                        : 'Live Pricing Upload is OFF — click to enable in Safety'
+                    }
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full ${
+                      draft?.pricing_write_on
+                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                        : 'bg-amber-500/15 text-amber-700 dark:text-amber-300 cursor-pointer hover:bg-amber-500/25'
+                    }`}
+                  >
+                    <span className={`w-2 h-2 rounded-full ${draft?.pricing_write_on ? 'bg-emerald-500' : 'bg-amber-500'}`} />
+                    <span>{draft?.pricing_write_on ? 'Live · 00:05 JST' : 'Safe Preview'}</span>
+                  </button>
+                  <span className="hidden sm:inline-flex px-2.5 py-1 rounded-full bg-[var(--surface-2)] text-[var(--text-secondary)] tabular-nums">
+                    {savingAvailCode ? 'Saving...' : `${activeAvailUnits}/${properties.length}`}
                   </span>
                 </div>
               )}
@@ -1218,6 +1366,243 @@ export function SettingsView({
                                       }`}
                                     >
                                       {rnrOn ? 'RNR' : '—'}
+                                    </button>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        );
+                      })}
+                    </table>
+                  </div>
+                </div>
+              </div>
+            ) : section === 'availability' ? (
+              /* ====================== 2.6 AVAILABILITY WINDOW (14 UNITS × WINDOW DAYS + ROLL-IN PRICE) ====================== */
+              <div className="space-y-4">
+                <div className="rounded-3xl bg-[var(--surface)] border border-[var(--border)] overflow-hidden">
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-[12.5px]">
+                      <thead>
+                        <tr className="border-b border-[var(--border)] bg-[var(--surface-2)]/70 text-[11px] uppercase tracking-wider text-[var(--text-secondary)]">
+                          <th
+                            className="py-2.5 pl-4 pr-3 font-semibold sticky left-0 z-20 bg-[var(--surface-2)] min-w-[144px]"
+                            title="Property name"
+                          >
+                            Unit
+                          </th>
+                          <th
+                            className="py-2.5 px-2.5 font-semibold text-center whitespace-nowrap"
+                            title="Enable nightly 00:05 JST rolling Inventory = 0 past window"
+                          >
+                            Auto
+                          </th>
+                          <th
+                            className="py-2.5 px-3 font-semibold text-right whitespace-nowrap"
+                            title="Open availability window in rolling days (1–730). Dates past window through Day 730 are set to Inventory = 0."
+                          >
+                            Window (Days)
+                          </th>
+                          <th
+                            className="py-2.5 px-3 font-semibold text-right whitespace-nowrap"
+                            title="Nightly price (JPY) written to Beds24 when a new day rolls into the open window"
+                          >
+                            Roll-in Price (¥)
+                          </th>
+                          <th
+                            className="py-2.5 px-3 font-semibold whitespace-nowrap"
+                            title="Latest sync result (hover row status for full details)"
+                          >
+                            Status
+                          </th>
+                          <th
+                            className="py-2.5 pl-2 pr-4 font-semibold text-right whitespace-nowrap"
+                            title="Apply Inventory = 0 past window to Beds24 immediately for this unit"
+                          >
+                            Run
+                          </th>
+                        </tr>
+                      </thead>
+                      {propsByRegion.map(([region, list]) => {
+                        const regionActive = list.filter((p) => availRules[p.code]?.enabled === true).length;
+                        return (
+                          <tbody key={region} className="divide-y divide-[var(--border)]/70">
+                            <tr className="bg-[var(--surface-2)]/40 border-t border-[var(--border)]">
+                              <td className="py-1.5 pl-4 pr-3 sticky left-0 z-10 bg-[var(--surface-2)]/95">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                                    {region}
+                                  </span>
+                                  <span className="text-[11px] font-medium text-[var(--text-secondary)]/70 tabular-nums">
+                                    {regionActive}/{list.length}
+                                  </span>
+                                </div>
+                              </td>
+                              <td colSpan={5} />
+                            </tr>
+                            {list.map((prop) => {
+                              const rule = availRules[prop.code];
+                              const enabled = rule?.enabled === true;
+                              const inp = getAvailInput(prop.code);
+                              const isSaving = savingAvailCode === prop.code;
+                              const isApplying = applyingAvailCode === prop.code;
+
+                              const commitInputs = () => {
+                                const w = Math.round(Number(inp.windowDays));
+                                const p = inp.rollInPriceJpy.trim() === '' ? 0 : Math.round(Number(inp.rollInPriceJpy));
+                                if (!Number.isFinite(w) || w < 1 || w > 730) {
+                                  showToast('Window must be 1–730 days', 'err');
+                                  return;
+                                }
+                                if (!Number.isFinite(p) || p < 0) {
+                                  showToast('Invalid price', 'err');
+                                  return;
+                                }
+                                if (w === (rule?.windowDays ?? 180) && p === (rule?.rollInPriceJpy ?? 0)) {
+                                  setAvailInputs((prev) => {
+                                    const next = { ...prev };
+                                    delete next[prop.code];
+                                    return next;
+                                  });
+                                  return;
+                                }
+                                void saveAvailabilityRule(prop.code, { windowDays: w, rollInPriceJpy: p });
+                              };
+
+                              const toggleEnabled = () => {
+                                const nextEnabled = !enabled;
+                                const w = Math.round(Number(inp.windowDays));
+                                const p = inp.rollInPriceJpy.trim() === '' ? 0 : Math.round(Number(inp.rollInPriceJpy));
+                                if (nextEnabled && (!Number.isFinite(p) || p < 1000)) {
+                                  showToast(`${prop.name_en}: Set Roll-in Price (≥ ¥1,000) first`, 'err');
+                                  return;
+                                }
+                                void saveAvailabilityRule(
+                                  prop.code,
+                                  {
+                                    enabled: nextEnabled,
+                                    windowDays: Number.isFinite(w) && w >= 1 && w <= 730 ? w : rule?.windowDays ?? 180,
+                                    rollInPriceJpy: Number.isFinite(p) && p >= 0 ? p : rule?.rollInPriceJpy ?? 0,
+                                  },
+                                  `${prop.name_en}: Auto ${nextEnabled ? 'On' : 'Off'}`
+                                );
+                              };
+
+                              const statusDot = rule?.lastError
+                                ? 'bg-red-500'
+                                : rule?.lastAppliedDateJst
+                                  ? 'bg-emerald-500'
+                                  : enabled
+                                    ? 'bg-amber-400'
+                                    : 'bg-[var(--text-secondary)]/35';
+                              const statusLabel = rule?.lastError
+                                ? 'Error'
+                                : rule?.lastAppliedDateJst
+                                  ? `Synced ${rule.lastAppliedDateJst.slice(5)}`
+                                  : enabled
+                                    ? 'Ready'
+                                    : 'Off';
+                              const statusTitle =
+                                rule?.lastError || rule?.lastResult || (enabled ? 'Pending first run' : 'Disabled');
+
+                              return (
+                                <tr key={prop.id} className="hover:bg-[var(--surface-hover)]/45 transition-colors">
+                                  <td
+                                    className="py-2 pl-4 pr-3 font-semibold text-[var(--text)] sticky left-0 z-10 bg-[var(--surface)] whitespace-nowrap"
+                                    title={`${prop.name_en} (${prop.region})`}
+                                  >
+                                    <span className="block max-w-[140px] truncate">{prop.name_en}</span>
+                                  </td>
+                                  <td className="py-1.5 px-2.5 text-center">
+                                    <button
+                                      type="button"
+                                      aria-pressed={enabled}
+                                      disabled={isSaving || isApplying}
+                                      onClick={toggleEnabled}
+                                      title={`${prop.name_en}: ${enabled ? 'Nightly rolling window active (click to turn Off)' : 'Off (click to turn On)'}`}
+                                      className={`h-7 min-w-[46px] px-2.5 rounded-lg text-[11px] font-semibold transition-all cursor-pointer ${
+                                        enabled
+                                          ? 'bg-emerald-500/18 text-emerald-700 dark:text-emerald-300 border border-emerald-500/35'
+                                          : 'bg-[var(--surface-2)] text-[var(--text-secondary)] border border-transparent hover:border-[var(--border-strong)] hover:text-[var(--text)]'
+                                      }`}
+                                    >
+                                      {enabled ? 'On' : 'Off'}
+                                    </button>
+                                  </td>
+                                  <td className="py-1.5 px-3 text-right">
+                                    <div className="inline-flex items-center justify-end gap-1">
+                                      <input
+                                        type="number"
+                                        min={1}
+                                        max={730}
+                                        step={1}
+                                        aria-label={`${prop.name_en} availability window days`}
+                                        value={inp.windowDays}
+                                        onChange={(e) =>
+                                          setAvailInputs((prev) => ({
+                                            ...prev,
+                                            [prop.code]: { ...getAvailInput(prop.code), windowDays: e.target.value },
+                                          }))
+                                        }
+                                        onBlur={commitInputs}
+                                        onKeyDown={(e) => {
+                                          if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
+                                        }}
+                                        className="w-[74px] h-7 px-2 rounded-lg bg-[var(--surface-2)] border border-[var(--border)] text-right text-[12.5px] font-semibold tabular-nums text-[var(--text)] focus:outline-none focus:border-[var(--accent)]"
+                                      />
+                                      <span className="text-[11px] text-[var(--text-secondary)]">d</span>
+                                    </div>
+                                  </td>
+                                  <td className="py-1.5 px-3 text-right">
+                                    <div className="inline-flex items-center justify-end gap-1">
+                                      <span className="text-[11px] text-[var(--text-secondary)]">¥</span>
+                                      <input
+                                        type="number"
+                                        min={1000}
+                                        max={2000000}
+                                        step={500}
+                                        placeholder="30000"
+                                        aria-label={`${prop.name_en} roll-in price JPY`}
+                                        value={inp.rollInPriceJpy}
+                                        onChange={(e) =>
+                                          setAvailInputs((prev) => ({
+                                            ...prev,
+                                            [prop.code]: { ...getAvailInput(prop.code), rollInPriceJpy: e.target.value },
+                                          }))
+                                        }
+                                        onBlur={commitInputs}
+                                        onKeyDown={(e) => {
+                                          if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
+                                        }}
+                                        className="w-[96px] h-7 px-2 rounded-lg bg-[var(--surface-2)] border border-[var(--border)] text-right text-[12.5px] font-semibold tabular-nums text-[var(--text)] focus:outline-none focus:border-[var(--accent)]"
+                                      />
+                                    </div>
+                                  </td>
+                                  <td className="py-1.5 px-3 whitespace-nowrap" title={statusTitle}>
+                                    <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--text-secondary)]">
+                                      <span className={`w-2 h-2 rounded-full shrink-0 ${statusDot}`} />
+                                      <span className="max-w-[120px] truncate">{statusLabel}</span>
+                                    </span>
+                                  </td>
+                                  <td className="py-1.5 pl-2 pr-4 text-right">
+                                    <button
+                                      type="button"
+                                      disabled={isApplying || isSaving || !draft?.pricing_write_on}
+                                      onClick={() => void applyAvailabilityRule(prop)}
+                                      title={
+                                        !draft?.pricing_write_on
+                                          ? 'Enable Live Pricing Upload in Safety first'
+                                          : `Push Inventory = 0 past Day ${inp.windowDays || 180} (through Day 730) for ${prop.name_en}`
+                                      }
+                                      className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg text-[11px] font-semibold bg-[var(--surface-2)] border border-[var(--border)] text-[var(--text)] hover:bg-[var(--accent)] hover:text-white hover:border-[var(--accent)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                                    >
+                                      {isApplying ? (
+                                        <RefreshCw className="w-3 h-3 animate-spin" />
+                                      ) : (
+                                        <Play className="w-3 h-3" />
+                                      )}
+                                      <span>{isApplying ? 'Applying' : 'Apply'}</span>
                                     </button>
                                   </td>
                                 </tr>

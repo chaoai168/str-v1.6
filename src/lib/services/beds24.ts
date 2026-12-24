@@ -1077,6 +1077,107 @@ export async function pushBeds24DailyPrices(
   return { roomsPushed: byRoom.size, datesPushed: edits.length };
 }
 
+export interface Beds24CalendarEntry {
+  from: string;
+  to: string;
+  numAvail?: number;
+  price1?: number;
+}
+
+/**
+ * Pushes per-room calendar inventory (`numAvail`) and/or daily price (`price1`) ranges
+ * to Beds24 v2 `POST /inventory/rooms/calendar`.
+ */
+export async function pushBeds24RoomCalendarEntries(
+  roomId: number,
+  calendar: Beds24CalendarEntry[]
+): Promise<void> {
+  if (!isBeds24Configured()) {
+    throw new Error('Beds24 API token (BEDS24_REFRESH_TOKEN) is not configured on this server.');
+  }
+  if (!Number.isFinite(roomId) || roomId <= 0) {
+    throw new Error(`Invalid Beds24 roomId: ${roomId}`);
+  }
+  if (calendar.length === 0) return;
+
+  const payload = [{ roomId, calendar }];
+
+  let token = await getBeds24PriceAccessToken(false);
+  let res = await fetch(`${BEDS24_BASE_URL}/inventory/rooms/calendar`, {
+    method: 'POST',
+    headers: {
+      token,
+      'content-type': 'application/json',
+      accept: 'application/json',
+    },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(25_000),
+  });
+
+  if (res.status === 401) {
+    token = await getBeds24PriceAccessToken(true);
+    res = await fetch(`${BEDS24_BASE_URL}/inventory/rooms/calendar`, {
+      method: 'POST',
+      headers: {
+        token,
+        'content-type': 'application/json',
+        accept: 'application/json',
+      },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(25_000),
+    });
+  }
+
+  if (!res.ok) {
+    const detail = await res.text().catch(() => '');
+    throw new Error(`Beds24 calendar update failed (HTTP ${res.status}): ${detail.slice(0, 180)}`);
+  }
+
+  const json = (await res.json().catch(() => null)) as Array<{ success?: boolean; errors?: unknown[] }> | null;
+  if (Array.isArray(json)) {
+    const failed = json.find((item) => item && item.success === false);
+    if (failed) {
+      throw new Error(`Beds24 rejected calendar update: ${JSON.stringify(failed.errors || failed).slice(0, 180)}`);
+    }
+  }
+}
+
+/**
+ * Fetches live non-cancelled booking nights for a single Beds24 room within `[startDate, endDate]`.
+ * Used before opening newly rolled-in dates (`numAvail: 1`) so an existing booking is never overbooked.
+ */
+export async function fetchBeds24ActiveBookingDatesForRoom(
+  roomId: number,
+  startDate: string,
+  endDate: string
+): Promise<Set<string>> {
+  const occupied = new Set<string>();
+  if (!isBeds24Configured() || !Number.isFinite(roomId) || roomId <= 0) return occupied;
+
+  const url = `${BEDS24_BASE_URL}/bookings?roomId=${encodeURIComponent(String(roomId))}&arrivalTo=${encodeURIComponent(endDate)}&departureFrom=${encodeURIComponent(startDate)}`;
+  const rows = await beds24GetAllPages(url, 10, 20);
+
+  const startMs = Date.parse(`${startDate}T00:00:00Z`);
+  const endMs = Date.parse(`${endDate}T00:00:00Z`);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return occupied;
+
+  for (const raw of rows) {
+    const status = String(raw.status || '').toLowerCase();
+    if (status === 'cancelled' || status === 'canceled' || status === 'inquiry') continue;
+    const arr = String(raw.arrival || '').slice(0, 10);
+    const dep = String(raw.departure || '').slice(0, 10);
+    const arrMs = Date.parse(`${arr}T00:00:00Z`);
+    const depMs = Date.parse(`${dep}T00:00:00Z`);
+    if (!Number.isFinite(arrMs) || !Number.isFinite(depMs)) continue;
+    const fromMs = Math.max(arrMs, startMs);
+    const toMs = Math.min(depMs - 86_400_000, endMs);
+    for (let ms = fromMs; ms <= toMs; ms += 86_400_000) {
+      occupied.add(new Date(ms).toISOString().slice(0, 10));
+    }
+  }
+  return occupied;
+}
+
 /**
  * Fetches live room prices from Beds24 for a targeted list of (propertyId, date) cells.
  * Used after `pushBeds24DailyPrices` to verify actual Beds24 prices before updating the Beds24 row.

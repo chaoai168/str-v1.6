@@ -2,6 +2,8 @@ import type { DatabaseSync } from 'node:sqlite';
 import { recordAudit } from '../db';
 import {
   TEMPLATE_KEYS,
+  type PropertyAvailabilityRule,
+  type PropertyAvailabilityRulesMap,
   type PropertyMessageDefault,
   type PropertyMessageDefaultsMap,
   type SendMode,
@@ -34,6 +36,7 @@ export interface AppSettings {
   ssd_limit_mb: number;
   disk_alert_gb: number;
   property_message_defaults: PropertyMessageDefaultsMap;
+  property_availability_rules: PropertyAvailabilityRulesMap;
 }
 
 export const ALLOWED_AI_MODELS = [
@@ -75,6 +78,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   ssd_limit_mb: 500,
   disk_alert_gb: 5,
   property_message_defaults: {},
+  property_availability_rules: {},
 };
 
 const DESCRIPTIONS: Record<keyof AppSettings, string> = {
@@ -100,9 +104,43 @@ const DESCRIPTIONS: Record<keyof AppSettings, string> = {
   ssd_limit_mb: 'Max Mac SSD budget (MB) for DB, backups, and exports (100–5000).',
   disk_alert_gb: 'Warn when Mac SSD free space drops below this GB threshold.',
   property_message_defaults: 'Per-property default Skip rules for staged messages and default RNR for guest messages.',
+  property_availability_rules: 'Per-property rolling availability window (days) and roll-in nightly price (JPY) for Beds24 inventory control.',
 };
 
 const TEMPLATE_KEY_SET = new Set<string>(TEMPLATE_KEYS);
+
+export const AVAILABILITY_MAX_HORIZON_DAYS = 730;
+export const AVAILABILITY_MIN_PRICE_JPY = 1000;
+export const AVAILABILITY_MAX_PRICE_JPY = 2_000_000;
+
+export function normalizePropertyAvailabilityRules(raw: unknown): PropertyAvailabilityRulesMap {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: PropertyAvailabilityRulesMap = {};
+  for (const [code, val] of Object.entries(raw as Record<string, unknown>)) {
+    const cleanCode = code.trim();
+    if (!cleanCode || !val || typeof val !== 'object' || Array.isArray(val)) continue;
+    const obj = val as Partial<PropertyAvailabilityRule>;
+    const rawWindow = Number(obj.windowDays);
+    const windowDays = Number.isFinite(rawWindow)
+      ? Math.max(1, Math.min(AVAILABILITY_MAX_HORIZON_DAYS, Math.round(rawWindow)))
+      : 180;
+    const rawPrice = Number(obj.rollInPriceJpy);
+    const rollInPriceJpy =
+      Number.isFinite(rawPrice) && rawPrice > 0
+        ? Math.max(0, Math.min(AVAILABILITY_MAX_PRICE_JPY, Math.round(rawPrice)))
+        : 0;
+    out[cleanCode] = {
+      enabled: obj.enabled === true,
+      windowDays,
+      rollInPriceJpy,
+      lastAppliedDateJst: typeof obj.lastAppliedDateJst === 'string' ? obj.lastAppliedDateJst : null,
+      lastAppliedAt: typeof obj.lastAppliedAt === 'string' ? obj.lastAppliedAt : null,
+      lastResult: typeof obj.lastResult === 'string' ? obj.lastResult : null,
+      lastError: typeof obj.lastError === 'string' ? obj.lastError : null,
+    };
+  }
+  return out;
+}
 
 export function normalizePropertyMessageDefaults(raw: unknown): PropertyMessageDefaultsMap {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
@@ -236,6 +274,15 @@ export function validateSettingsPatch(patch: Partial<AppSettings>): void {
       throw new Error('Invalid property_message_defaults format.');
     }
   }
+  if (patch.property_availability_rules !== undefined) {
+    if (
+      !patch.property_availability_rules ||
+      typeof patch.property_availability_rules !== 'object' ||
+      Array.isArray(patch.property_availability_rules)
+    ) {
+      throw new Error('Invalid property_availability_rules format.');
+    }
+  }
 }
 
 export function readSettings(db: DatabaseSync): AppSettings {
@@ -249,7 +296,11 @@ export function readSettings(db: DatabaseSync): AppSettings {
       try {
         const parsed = JSON.parse(row.value_json);
         merged[row.key] =
-          row.key === 'property_message_defaults' ? normalizePropertyMessageDefaults(parsed) : parsed;
+          row.key === 'property_message_defaults'
+            ? normalizePropertyMessageDefaults(parsed)
+            : row.key === 'property_availability_rules'
+              ? normalizePropertyAvailabilityRules(parsed)
+              : parsed;
       } catch {
         // keep default
       }
@@ -279,13 +330,75 @@ export function updateSettings(
     if (!(k in DEFAULT_SETTINGS) || v === undefined) continue;
     const key = k as keyof AppSettings;
     const valueToSave =
-      key === 'property_message_defaults' ? normalizePropertyMessageDefaults(v) : v;
+      key === 'property_message_defaults'
+        ? normalizePropertyMessageDefaults(v)
+        : key === 'property_availability_rules'
+          ? normalizePropertyAvailabilityRules(v)
+          : v;
     stmt.run(key, JSON.stringify(valueToSave), DESCRIPTIONS[key], actorEmail, now);
   }
 
   const after = readSettings(db);
   recordAudit(db, actorEmail, 'update_settings', 'settings', 'global', before, after);
   return after;
+}
+
+/**
+ * Updates per-property rolling availability window and roll-in price settings.
+ */
+export function updatePropertyAvailabilityRules(
+  db: DatabaseSync,
+  updates: Record<string, Partial<Pick<PropertyAvailabilityRule, 'enabled' | 'windowDays' | 'rollInPriceJpy'>>>,
+  actorEmail: string
+): PropertyAvailabilityRulesMap {
+  const beforeMap = readSettings(db).property_availability_rules || {};
+  const mergedRaw: PropertyAvailabilityRulesMap = {};
+  for (const [code, cfg] of Object.entries(beforeMap)) {
+    mergedRaw[code] = { ...cfg };
+  }
+
+  for (const [rawCode, patch] of Object.entries(updates || {})) {
+    const code = rawCode.trim();
+    if (!code || !patch || typeof patch !== 'object') continue;
+    const prev: PropertyAvailabilityRule = mergedRaw[code] || {
+      enabled: false,
+      windowDays: 180,
+      rollInPriceJpy: 0,
+      lastAppliedDateJst: null,
+      lastAppliedAt: null,
+      lastResult: null,
+      lastError: null,
+    };
+
+    const nextWindowDays =
+      patch.windowDays !== undefined ? Math.round(Number(patch.windowDays)) : prev.windowDays;
+    if (!Number.isFinite(nextWindowDays) || nextWindowDays < 1 || nextWindowDays > AVAILABILITY_MAX_HORIZON_DAYS) {
+      throw new Error(`Availability window must be between 1 and ${AVAILABILITY_MAX_HORIZON_DAYS} days.`);
+    }
+
+    const nextRollInPrice =
+      patch.rollInPriceJpy !== undefined ? Math.round(Number(patch.rollInPriceJpy)) : prev.rollInPriceJpy;
+    if (!Number.isFinite(nextRollInPrice) || nextRollInPrice < 0 || nextRollInPrice > AVAILABILITY_MAX_PRICE_JPY) {
+      throw new Error(`Roll-in price must be between ¥0 and ¥${AVAILABILITY_MAX_PRICE_JPY.toLocaleString('en-US')}.`);
+    }
+
+    const nextEnabled = patch.enabled !== undefined ? patch.enabled === true : prev.enabled;
+    if (nextEnabled && nextRollInPrice < AVAILABILITY_MIN_PRICE_JPY) {
+      throw new Error(`Set a roll-in price of at least ¥${AVAILABILITY_MIN_PRICE_JPY.toLocaleString('en-US')} before enabling.`);
+    }
+
+    mergedRaw[code] = {
+      ...prev,
+      enabled: nextEnabled,
+      windowDays: nextWindowDays,
+      rollInPriceJpy: nextRollInPrice,
+      lastError: patch.enabled === false ? null : prev.lastError ?? null,
+    };
+  }
+
+  const nextMap = normalizePropertyAvailabilityRules(mergedRaw);
+  updateSettings(db, { property_availability_rules: nextMap }, actorEmail);
+  return nextMap;
 }
 
 /**
