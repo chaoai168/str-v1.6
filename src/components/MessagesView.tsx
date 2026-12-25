@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { extractAiInstructionFromCompose } from '@/lib/ai-instruction';
+import { reconcileComposeWithServer, type LocalComposeEntry } from '@/lib/compose-reconciliation';
 import { t } from '@/lib/i18n';
 import { formatReceivedJst } from '@/lib/date-jst';
 import {
@@ -173,7 +174,7 @@ export function MessagesView({
   const [aiDispatchErrorByRes, setAiDispatchErrorByRes] = useState<Record<number, string>>({});
   const prevActiveAiIdsRef = useRef<Set<number>>(new Set());
   const selectedIdRef = useRef<number | null>(null);
-  const composeByResRef = useRef<Map<number, { body: string; template: string; updatedAt: number }>>(new Map());
+  const composeByResRef = useRef<Map<number, LocalComposeEntry>>(new Map());
   const prevSelectedIdRef = useRef<number | null>(null);
   const [savingIds, setSavingIds] = useState<number[]>([]);
   const savingDraft = selectedId !== null && savingIds.includes(selectedId);
@@ -193,9 +194,9 @@ export function MessagesView({
 
   const persistComposeMap = useCallback(() => {
     try {
-      const obj: Record<string, { body: string; template: string; updatedAt: number }> = {};
+      const obj: Record<string, LocalComposeEntry> = {};
       for (const [resId, entry] of composeByResRef.current.entries()) {
-        if (entry.body || entry.template) obj[String(resId)] = entry;
+        if (entry.body || entry.template || entry.awaitingAiSinceMs !== undefined) obj[String(resId)] = entry;
       }
       sessionStorage.setItem(`str_compose_wip_${user.id}`, JSON.stringify(obj));
     } catch {
@@ -204,19 +205,24 @@ export function MessagesView({
   }, [user.id]);
 
   const setComposeForReservation = useCallback(
-    (resId: number, entry: { body: string; template: string; updatedAt?: number } | null) => {
-      if (!entry || (!entry.body && !entry.template)) {
+    (
+      resId: number,
+      entry: { body: string; template: string; updatedAt?: number; awaitingAiSinceMs?: number } | null
+    ) => {
+      if (!entry || (!entry.body && !entry.template && entry.awaitingAiSinceMs === undefined)) {
         composeByResRef.current.delete(resId);
       } else {
         const existing = composeByResRef.current.get(resId);
-        // Never overwrite updatedAt with Date.now() if the text & template haven't actually changed.
-        // Prevents restoring a saved raw instruction on remount/tab-switch from outranking a newer server AI_Draft.
         const unchanged = existing && existing.body === entry.body && existing.template === entry.template;
-        composeByResRef.current.set(resId, {
+        const nextEntry: LocalComposeEntry = {
           body: entry.body,
           template: entry.template,
           updatedAt: entry.updatedAt ?? (unchanged ? existing.updatedAt : Date.now()),
-        });
+        };
+        if (typeof entry.awaitingAiSinceMs === 'number' && Number.isFinite(entry.awaitingAiSinceMs)) {
+          nextEntry.awaitingAiSinceMs = entry.awaitingAiSinceMs;
+        }
+        composeByResRef.current.set(resId, nextEntry);
       }
       persistComposeMap();
     },
@@ -262,15 +268,22 @@ export function MessagesView({
     try {
       const rawWip = sessionStorage.getItem(`str_compose_wip_${user.id}`);
       if (rawWip) {
-        const parsed = JSON.parse(rawWip) as Record<string, { body?: string; template?: string; updatedAt?: number }>;
+        const parsed = JSON.parse(rawWip) as Record<
+          string,
+          { body?: string; template?: string; updatedAt?: number; awaitingAiSinceMs?: number }
+        >;
         for (const [k, v] of Object.entries(parsed)) {
           const id = Number(k);
-          if (Number.isFinite(id) && v && (v.body || v.template)) {
-            composeByResRef.current.set(id, {
+          if (Number.isFinite(id) && v && (v.body || v.template || typeof v.awaitingAiSinceMs === 'number')) {
+            const hydrated: LocalComposeEntry = {
               body: v.body || '',
               template: v.template || '',
               updatedAt: typeof v.updatedAt === 'number' ? v.updatedAt : 0,
-            });
+            };
+            if (typeof v.awaitingAiSinceMs === 'number' && Number.isFinite(v.awaitingAiSinceMs)) {
+              hydrated.awaitingAiSinceMs = v.awaitingAiSinceMs;
+            }
+            composeByResRef.current.set(id, hydrated);
           }
         }
       }
@@ -317,13 +330,7 @@ export function MessagesView({
         if (!res.ok) return null;
         const fresh = (await res.json()) as ReservationDetailPayload;
         detailCacheRef.current.set(id, fresh);
-        // Never overwrite another reservation's active view if user already switched away
-        if (selectedIdRef.current !== id) return fresh;
-        setDetail(fresh);
 
-        const localWip = composeByResRef.current.get(id);
-        const localWipMs = localWip?.updatedAt ?? 0;
-        const serverDraftMs = fresh.activeDraft?.updated_at ? Date.parse(fresh.activeDraft.updated_at) : 0;
         let latestHostMsgMs = 0;
         for (const m of fresh.messages || []) {
           if (m.direction === 'host' && m.sent_at) {
@@ -332,26 +339,38 @@ export function MessagesView({
           }
         }
 
+        const localWip = composeByResRef.current.get(id);
+        const action = reconcileComposeWithServer({
+          localWip,
+          serverDraft: fresh.activeDraft,
+          latestHostMsgMs,
+        });
+
+        // Apply cache reconciliation even for background prefetches so switching back is instant
+        if (action.kind === 'clear_local') {
+          setComposeForReservation(id, null);
+        } else if (action.kind === 'load_server_draft') {
+          setComposeForReservation(id, {
+            body: action.body,
+            template: action.template,
+            updatedAt: action.updatedAt,
+          });
+        }
+
+        // Never overwrite another reservation's active UI if user already switched away
+        if (selectedIdRef.current !== id) return fresh;
+        setDetail(fresh);
+
         if (!background) {
           syncEditFieldsFromDetail(fresh);
         }
 
-        // Cross-device & background-job reconciliation:
-        // 1. If a host reply was sent from another device AFTER our local cached draft (and no newer draft exists), clear stale WIP.
-        if (localWip && latestHostMsgMs > localWipMs && serverDraftMs <= latestHostMsgMs) {
-          setComposeForReservation(id, null);
+        if (action.kind === 'clear_local') {
           setComposeBody('');
           setSelectedTemplate('');
-        } else if (fresh.activeDraft?.body && (!localWip || (Number.isFinite(serverDraftMs) && serverDraftMs > localWipMs))) {
-          // 2. If server generated/saved a newer draft (e.g. background AI_Draft), load it cleanly into compose.
-          const nextTpl = fresh.activeDraft.template_key || 'Saved';
-          setComposeForReservation(id, {
-            body: fresh.activeDraft.body,
-            template: nextTpl,
-            updatedAt: Number.isFinite(serverDraftMs) && serverDraftMs > 0 ? serverDraftMs : Date.now(),
-          });
-          setComposeBody(fresh.activeDraft.body);
-          setSelectedTemplate(nextTpl);
+        } else if (action.kind === 'load_server_draft') {
+          setComposeBody(action.body);
+          setSelectedTemplate(action.template);
         }
         return fresh;
       } catch {
@@ -382,13 +401,27 @@ export function MessagesView({
           const item = byId.get(prevId);
           const guestLabel = item?.guest_first || 'guest';
           if (item?.ai_draft_status === 'failed') {
+            // Clear waiting flag on failure so the user's raw instruction stays editable for retry
+            const existing = composeByResRef.current.get(prevId);
+            if (existing?.awaitingAiSinceMs !== undefined) {
+              setComposeForReservation(prevId, {
+                body: existing.body,
+                template: existing.template,
+                updatedAt: existing.updatedAt,
+              });
+            }
             showBrief(`AI draft failed for ${guestLabel} — tap AI Draft to retry`, true);
+            if (selectedIdRef.current === prevId) {
+              void loadDetail(prevId, true);
+            }
           } else {
-            // Invalidate stale cached detail so opening this thread immediately fetches the saved AI draft
+            // Clear stale cached detail & waiting raw instruction, then prefetch finished AI_Draft immediately
             detailCacheRef.current.delete(prevId);
+            const existing = composeByResRef.current.get(prevId);
+            if (existing?.awaitingAiSinceMs !== undefined) {
+              setComposeForReservation(prevId, null);
+            }
             showBrief(`AI draft ready for ${guestLabel}`);
-          }
-          if (selectedIdRef.current === prevId) {
             void loadDetail(prevId, true);
           }
         }
@@ -401,7 +434,7 @@ export function MessagesView({
     } catch {
       // keep cached list
     }
-  }, [loadDetail, showBrief]);
+  }, [loadDetail, showBrief, setComposeForReservation]);
 
   useEffect(() => {
     void loadList();
@@ -426,21 +459,39 @@ export function MessagesView({
   useEffect(() => {
     selectedIdRef.current = selectedId;
     const prevId = prevSelectedIdRef.current;
-    if (prevId !== null && prevId !== selectedId) {
-      setComposeForReservation(prevId, { body: composeBody, template: selectedTemplate });
-    }
     if (selectedId !== prevId) {
       prevSelectedIdRef.current = selectedId;
       setPendingSend(null);
       if (selectedId !== null) {
         const saved = composeByResRef.current.get(selectedId);
         const cached = detailCacheRef.current.get(selectedId);
-        if (saved) {
+        let cachedLatestHostMs = 0;
+        for (const m of cached?.messages || []) {
+          if (m.direction === 'host' && m.sent_at) {
+            const ms = Date.parse(m.sent_at);
+            if (Number.isFinite(ms) && ms > cachedLatestHostMs) cachedLatestHostMs = ms;
+          }
+        }
+        const action = reconcileComposeWithServer({
+          localWip: saved,
+          serverDraft: cached?.activeDraft,
+          latestHostMsgMs: cachedLatestHostMs,
+        });
+        if (action.kind === 'load_server_draft') {
+          setComposeForReservation(selectedId, {
+            body: action.body,
+            template: action.template,
+            updatedAt: action.updatedAt,
+          });
+          setComposeBody(action.body);
+          setSelectedTemplate(action.template);
+        } else if (action.kind === 'clear_local') {
+          setComposeForReservation(selectedId, null);
+          setComposeBody('');
+          setSelectedTemplate('');
+        } else if (saved) {
           setComposeBody(saved.body);
           setSelectedTemplate(saved.template);
-        } else if (cached?.activeDraft?.body) {
-          setComposeBody(cached.activeDraft.body);
-          setSelectedTemplate(cached.activeDraft.template_key || 'Saved');
         } else {
           setComposeBody('');
           setSelectedTemplate('');
@@ -459,12 +510,6 @@ export function MessagesView({
     loadDetail(selectedId, false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedId, loadDetail, user.id]);
-
-  // Sync active reservation's unsaved compose edits to sessionStorage without poisoning timestamps when unchanged
-  useEffect(() => {
-    if (selectedId === null || selectedId !== prevSelectedIdRef.current) return;
-    setComposeForReservation(selectedId, { body: composeBody, template: selectedTemplate });
-  }, [selectedId, composeBody, selectedTemplate, setComposeForReservation]);
 
   // Silent preload for top 8 conversations
   useEffect(() => {
@@ -704,6 +749,24 @@ export function MessagesView({
     });
     showBrief(`Starting AI draft for ${targetGuest}…`);
     const instruction = extractAiInstructionFromCompose(currentBody, currentTemplate);
+    // Tag immediately so even switching away within 50ms before HTTP 202 returns guarantees finished AI_Draft wins
+    const optimisticWaitMs = Date.now();
+    setComposeForReservation(targetId, {
+      body: currentBody,
+      template: currentTemplate,
+      updatedAt: optimisticWaitMs,
+      awaitingAiSinceMs: optimisticWaitMs,
+    });
+    const clearOptimisticWait = () => {
+      const cur = composeByResRef.current.get(targetId);
+      if (cur && cur.body === currentBody && cur.awaitingAiSinceMs === optimisticWaitMs) {
+        setComposeForReservation(targetId, {
+          body: cur.body,
+          template: cur.template,
+          updatedAt: cur.updatedAt,
+        });
+      }
+    };
     try {
       const res = await fetch(`/api/reservations/${targetId}/ai-draft`, {
         method: 'POST',
@@ -720,6 +783,7 @@ export function MessagesView({
         error?: string;
       };
       if (!res.ok || !data.job) {
+        clearOptimisticWait();
         const errMsg = data.error || `Could not start AI draft (${targetGuest})`;
         setAiDispatchErrorByRes((prev) => ({ ...prev, [targetId]: errMsg }));
         showBrief(errMsg, true);
@@ -728,13 +792,15 @@ export function MessagesView({
 
       const job = data.job;
       const jobCreatedMs = Date.parse(job.createdAt);
-      const anchorMs = Number.isFinite(jobCreatedMs) ? jobCreatedMs - 1000 : Date.now() - 1000;
-      // Anchor raw instruction earlier than the queued job so the finished server AI_Draft always wins on arrival
-      if (currentBody || currentTemplate) {
+      const serverAnchorMs = Number.isFinite(jobCreatedMs) ? jobCreatedMs : Date.now();
+      // Anchor to exact server jobCreatedMs (only if user hasn't manually typed new edits since clicking AI Draft)
+      const latestLocal = composeByResRef.current.get(targetId);
+      if (!latestLocal || latestLocal.body === currentBody) {
         setComposeForReservation(targetId, {
           body: currentBody,
           template: currentTemplate,
-          updatedAt: anchorMs,
+          updatedAt: serverAnchorMs - 1000,
+          awaitingAiSinceMs: serverAnchorMs,
         });
       }
 
@@ -771,6 +837,7 @@ export function MessagesView({
           : `AI drafting in background for ${targetGuest} — safe to switch tabs`
       );
     } catch {
+      clearOptimisticWait();
       const errMsg = `Connection dropped before AI draft started (${targetGuest}) — tap AI Draft to retry`;
       setAiDispatchErrorByRes((prev) => ({ ...prev, [targetId]: errMsg }));
       showBrief(errMsg, true);
@@ -1395,7 +1462,19 @@ export function MessagesView({
                 <select
                   aria-label="Message template"
                   value={selectedTemplate}
-                  onChange={(e) => setSelectedTemplate(e.target.value)}
+                  onChange={(e) => {
+                    const nextTpl = e.target.value;
+                    setSelectedTemplate(nextTpl);
+                    if (selectedId !== null) {
+                      const existing = composeByResRef.current.get(selectedId);
+                      setComposeForReservation(selectedId, {
+                        body: composeBody,
+                        template: nextTpl,
+                        updatedAt: existing?.updatedAt ?? Date.now(),
+                        awaitingAiSinceMs: existing?.awaitingAiSinceMs,
+                      });
+                    }
+                  }}
                   className="apple-input text-xs px-2 py-1.5"
                 >
                   <option value="">Message</option>
@@ -1455,7 +1534,17 @@ export function MessagesView({
 
               <textarea
                 value={composeBody}
-                onChange={(e) => setComposeBody(e.target.value)}
+                onChange={(e) => {
+                  const nextBody = e.target.value;
+                  setComposeBody(nextBody);
+                  if (selectedId !== null) {
+                    setComposeForReservation(selectedId, {
+                      body: nextBody,
+                      template: selectedTemplate,
+                      updatedAt: Date.now(),
+                    });
+                  }
+                }}
                 placeholder={
                   readOnly
                     ? 'Write a reply, load a stage, or click AI Draft (Safe mode)'
