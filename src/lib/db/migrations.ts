@@ -1022,6 +1022,17 @@ export const MIGRATIONS: Migration[] = [
       CREATE INDEX IF NOT EXISTS idx_home_feed_status_at ON home_feed_items(status, event_at DESC, id DESC);
     `,
   },
+  {
+    version: 21,
+    name: 'reservation_email_reminders',
+    sql: `
+      ALTER TABLE reservations ADD COLUMN reminder_at_jst TEXT;
+      ALTER TABLE reservations ADD COLUMN reminder_sent_at TEXT;
+      ALTER TABLE reservations ADD COLUMN reminder_error TEXT;
+      CREATE INDEX IF NOT EXISTS idx_res_pending_reminders ON reservations(reminder_at_jst)
+        WHERE reminder_at_jst IS NOT NULL AND reminder_sent_at IS NULL;
+    `,
+  },
 ];
 
 export function runMigrations(db: DatabaseSync): void {

@@ -210,14 +210,15 @@ describe('Per-property Settings -> Messages defaults (Skip & RNR)', () => {
       updateSettings(env.db, { write_on: true, send_mode: 'LIVE_AUTO' }, env.owner.email);
 
       const now = Date.now();
+      const isoDay = (offsetDays: number) => new Date(now + offsetDays * 86400_000).toISOString().slice(0, 10);
       const receivedAt = new Date(now - 60 * 60 * 1000).toISOString();
       const stayId = insertTestStay(env.db, {
         ref: 'B24-AUTO-1',
         propertyId: env.sapporoProp.id,
         ota: 'ABB',
-        checkin: '2026-12-22',
-        checkout: '2026-12-25',
-        nights: 3,
+        checkin: isoDay(-2),
+        checkout: isoDay(2),
+        nights: 4,
         receivedAt,
       });
 

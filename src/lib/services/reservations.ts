@@ -234,6 +234,9 @@ export function getReservationDetail(
         commission: number | null;
         mgmt_fee: number | null;
         margin: number | null;
+        reminder_at_jst: string | null;
+        reminder_sent_at: string | null;
+        reminder_error: string | null;
       })
     | undefined;
 
@@ -658,6 +661,7 @@ export function updateReservationEditableFields(
     guestLang?: MessageLang;
     phone?: string;
     email?: string;
+    reminderAtJst?: string | null;
   }
 ): { reRenderedDrafts: number } {
   const res = loadOwnedReservation(db, user, reservationId);
@@ -699,6 +703,18 @@ export function updateReservationEditableFields(
   if (patch.email !== undefined) {
     updates.push('email = ?');
     params.push(patch.email.trim() || null);
+  }
+  if (patch.reminderAtJst !== undefined) {
+    const clean = (patch.reminderAtJst || '').trim();
+    if (!clean) {
+      updates.push('reminder_at_jst = NULL', 'reminder_sent_at = NULL', 'reminder_error = NULL');
+    } else {
+      if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(clean)) {
+        throw new Error('Reminder time must be a valid JST date/time (YYYY-MM-DDTHH:mm).');
+      }
+      updates.push('reminder_at_jst = ?', 'reminder_sent_at = NULL', 'reminder_error = NULL');
+      params.push(clean);
+    }
   }
 
   params.push(reservationId);

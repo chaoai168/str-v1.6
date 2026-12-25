@@ -9,6 +9,7 @@ import { maybeRunDailyIntegrityCheck } from './integrity';
 import { maybeRunScheduledLocalBackup } from './mirror';
 import { maybeSyncPier6ResLookup } from './pier6-lookup';
 import { maybeRunProactivePricingAlerts } from './proactive-pricing';
+import { processDueReservationReminders } from './reminders';
 import { getPropertyMessageDefault, readSettings } from './settings';
 import { computeScheduledIso, STAGE_RULES } from './staging';
 import { buildReservationTemplateVars, renderTemplateBody, resolveEffectiveTemplate } from './templates';
@@ -294,6 +295,7 @@ export function rescheduleBackgroundTasks(): SchedulerStatus {
       st.lastSyncAt = new Date().toISOString();
       const sent = await processScheduledAutoSends(conn);
       if (sent > 0) st.lastAutoSendAt = new Date().toISOString();
+      await processDueReservationReminders(conn);
       st.lastError = null;
     } catch (err) {
       st.lastError = err instanceof Error ? err.message : String(err);
@@ -312,6 +314,7 @@ export function rescheduleBackgroundTasks(): SchedulerStatus {
       st.lastPollAt = new Date().toISOString();
       const sent = await processScheduledAutoSends(conn);
       if (sent > 0) st.lastAutoSendAt = new Date().toISOString();
+      await processDueReservationReminders(conn);
       st.lastError = null;
     } catch (err) {
       st.lastError = err instanceof Error ? err.message : String(err);

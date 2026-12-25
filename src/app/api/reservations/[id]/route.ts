@@ -53,6 +53,7 @@ export async function PATCH(request: Request, ctx: { params: Promise<{ id: strin
       guestLang?: MessageLang;
       phone?: string;
       email?: string;
+      reminderAtJst?: string | null;
     };
     const db = getDb();
     let reRenderedDrafts = 0;
@@ -64,7 +65,8 @@ export async function PATCH(request: Request, ctx: { params: Promise<{ id: strin
       body.actNote !== undefined ||
       body.guestLang !== undefined ||
       body.phone !== undefined ||
-      body.email !== undefined
+      body.email !== undefined ||
+      body.reminderAtJst !== undefined
     ) {
       const r = updateReservationEditableFields(db, user, resId, {
         guestFirst: body.guestFirst,
@@ -74,6 +76,7 @@ export async function PATCH(request: Request, ctx: { params: Promise<{ id: strin
         guestLang: body.guestLang,
         phone: body.phone,
         email: body.email,
+        reminderAtJst: body.reminderAtJst,
       });
       reRenderedDrafts = r.reRenderedDrafts;
     }

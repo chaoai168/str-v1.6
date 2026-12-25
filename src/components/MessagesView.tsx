@@ -55,6 +55,9 @@ interface ReservationDetailPayload {
     act_ttl?: number | null;
     received_at?: string | null;
     modified_at?: string | null;
+    reminder_at_jst?: string | null;
+    reminder_sent_at?: string | null;
+    reminder_error?: string | null;
   };
   stages: EvaluatedStageItem[];
   messages: MessageRecord[];
@@ -226,6 +229,8 @@ export function MessagesView({
   const [editActTtl, setEditActTtl] = useState('');
   const [editPhone, setEditPhone] = useState('');
   const [editEmail, setEditEmail] = useState('');
+  const [editManualNotes, setEditManualNotes] = useState('');
+  const [editReminderAtJst, setEditReminderAtJst] = useState('');
 
   const [syncing, setSyncing] = useState(false);
   const [brief, setBrief] = useState<{ text: string; isError: boolean } | null>(null);
@@ -249,6 +254,8 @@ export function MessagesView({
     setEditActTtl(String(effectiveAct));
     setEditPhone(r.phone || '');
     setEditEmail(r.email || '');
+    setEditManualNotes(r.manual_notes || '');
+    setEditReminderAtJst(r.reminder_at_jst || '');
   }, []);
 
   useEffect(() => {
@@ -1738,6 +1745,85 @@ export function MessagesView({
                     placeholder="—"
                     className="apple-input w-full px-2 py-0.5 text-xs"
                   />
+                </dd>
+
+                <dt
+                  className="self-start pt-1 flex items-center gap-1.5"
+                  style={{ color: 'var(--text-secondary)' }}
+                  title={
+                    activeRes.reminder_error
+                      ? `Failed: ${activeRes.reminder_error}`
+                      : activeRes.reminder_sent_at
+                        ? `Emailed ${formatReceivedJst(activeRes.reminder_sent_at)} JST`
+                        : activeRes.reminder_at_jst
+                          ? `Scheduled for ${activeRes.reminder_at_jst.replace('T', ' ')} JST → hokkaidoseasons@gmail.com`
+                          : 'Private host note & email reminder (JST)'
+                  }
+                >
+                  <span>Reminder</span>
+                  {activeRes.reminder_at_jst && (
+                    <span
+                      className={`inline-block w-2 h-2 rounded-full shrink-0 ${
+                        activeRes.reminder_error
+                          ? 'bg-red-500'
+                          : activeRes.reminder_sent_at
+                            ? 'bg-emerald-500'
+                            : 'bg-amber-400'
+                      }`}
+                    />
+                  )}
+                </dt>
+                <dd className="m-0 space-y-1">
+                  <textarea
+                    rows={1}
+                    aria-label="Reminder note"
+                    value={editManualNotes}
+                    onChange={(e) => setEditManualNotes(e.target.value)}
+                    onBlur={() => {
+                      if (editManualNotes !== (activeRes.manual_notes || '')) {
+                        patchReservation({ manualNotes: editManualNotes }, 'Note saved');
+                      }
+                    }}
+                    placeholder="Note..."
+                    className="apple-input w-full px-2 py-1 text-xs leading-snug resize-y min-h-[26px]"
+                  />
+                  <div className="flex items-center gap-1">
+                    <input
+                      type="datetime-local"
+                      aria-label="Reminder date and time (JST)"
+                      value={editReminderAtJst}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setEditReminderAtJst(val);
+                        if (val === '' && activeRes.reminder_at_jst) {
+                          patchReservation({ reminderAtJst: null }, 'Reminder cleared');
+                        } else if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(val) && val !== (activeRes.reminder_at_jst || '')) {
+                          patchReservation({ reminderAtJst: val }, 'Reminder set (JST)');
+                        }
+                      }}
+                      title="Email reminder date & time in Japan Standard Time (JST)"
+                      className="apple-input flex-1 min-w-0 px-1.5 py-0.5 text-[11px] tabular-nums"
+                    />
+                    <span className="text-[10px] font-semibold shrink-0" style={{ color: 'var(--text-secondary)' }}>
+                      JST
+                    </span>
+                    {editReminderAtJst && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditReminderAtJst('');
+                          if (activeRes.reminder_at_jst) {
+                            patchReservation({ reminderAtJst: null }, 'Reminder cleared');
+                          }
+                        }}
+                        title="Clear reminder"
+                        className="h-5 w-5 rounded flex items-center justify-center text-[11px] hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer shrink-0"
+                        style={{ color: 'var(--text-secondary)' }}
+                      >
+                        ×
+                      </button>
+                    )}
+                  </div>
                 </dd>
 
                 <dt style={{ color: 'var(--text-secondary)' }}>Revenue</dt>
