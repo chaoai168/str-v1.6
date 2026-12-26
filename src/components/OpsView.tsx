@@ -148,6 +148,8 @@ export function OpsView({
   const [data, setData] = useState<CleaningScheduleResponse | null>(null);
   const [tokCutoff, setTokCutoff] = useState<string>('');
   const [otaruCutoff, setOtaruCutoff] = useState<string>('');
+  const [tokCombinedCutoff, setTokCombinedCutoff] = useState<string>('');
+  const [otaruCombinedCutoff, setOtaruCombinedCutoff] = useState<string>('');
   const [toast, setToast] = useState<string | null>(null);
 
   useEffect(() => {
@@ -160,16 +162,22 @@ export function OpsView({
   }, []);
 
   const lastMonthLoadedRef = useRef<string | null>(null);
+  const reqIdRef = useRef(0);
 
   const loadSchedule = useCallback(async (target: string, resetCutoffs: boolean) => {
+    const reqId = ++reqIdRef.current;
     try {
       const res = await fetch(`/api/ops?month=${encodeURIComponent(target)}`, { cache: 'no-store' });
-      if (res.ok) {
+      if (res.ok && reqId === reqIdRef.current) {
         const json = (await res.json()) as CleaningScheduleResponse;
         setData(json);
         if (resetCutoffs) {
-          setTokCutoff(json.tokinoma.remainingFromIso || json.todayIso);
-          setOtaruCutoff(json.otaru.remainingFromIso || json.todayIso);
+          const tokDef = json.tokinoma.remainingFromIso || json.todayIso;
+          const otaruDef = json.otaru.remainingFromIso || json.todayIso;
+          setTokCutoff(tokDef);
+          setOtaruCutoff(otaruDef);
+          setTokCombinedCutoff(tokDef);
+          setOtaruCombinedCutoff(otaruDef);
         }
       }
     } catch {
@@ -195,10 +203,22 @@ export function OpsView({
     return data.otaru.rows.filter((r) => r.checkoutIso >= cut);
   }, [data, otaruCutoff]);
 
-  async function snapTokinoma(rows: CleaningTokinomaRow[], suffix: string) {
+  const tokCombinedCutRows = useMemo(() => {
+    if (!data) return [];
+    const cut = tokCombinedCutoff || data.tokinoma.remainingFromIso || data.todayIso;
+    return (data.tokinoma.combinedRows || []).filter((r) => r.checkoutIso >= cut);
+  }, [data, tokCombinedCutoff]);
+
+  const otaruCombinedCutRows = useMemo(() => {
+    if (!data) return [];
+    const cut = otaruCombinedCutoff || data.otaru.remainingFromIso || data.todayIso;
+    return (data.otaru.combinedRows || []).filter((r) => r.checkoutIso >= cut);
+  }, [data, otaruCombinedCutoff]);
+
+  async function snapTokinoma(rows: CleaningTokinomaRow[], suffix: string, titleOverride?: string) {
     if (!data) return;
     const mode = await captureTablePng({
-      topTitle: data.tokinoma.title,
+      topTitle: titleOverride || data.tokinoma.title,
       headers: ['イン', 'アウト'],
       rows: rows.map((r) => [r.checkinDay, r.checkoutDay]),
       filename: `tokinoma-cleaning-${data.selectedMonth}${suffix}.png`,
@@ -212,10 +232,10 @@ export function OpsView({
     );
   }
 
-  async function snapOtaru(rows: CleaningOtaruRow[], suffix: string) {
+  async function snapOtaru(rows: CleaningOtaruRow[], suffix: string, titleOverride?: string) {
     if (!data) return;
     const mode = await captureTablePng({
-      headers: [data.otaru.title, 'イン', 'アウト'],
+      headers: [titleOverride || data.otaru.title, 'イン', 'アウト'],
       rows: rows.map((r) => [r.unitLabel, r.checkinDay, r.checkoutDay]),
       filename: `otaru-cleaning-${data.selectedMonth}${suffix}.png`,
     });
@@ -231,14 +251,16 @@ export function OpsView({
   function renderTokinomaTable(
     rows: CleaningTokinomaRow[],
     suffix: string,
-    cutoffControl?: { value: string; onChange: (v: string) => void }
+    cutoffControl?: { value: string; onChange: (v: string) => void },
+    titleOverride?: string
   ) {
     if (!data) return null;
+    const title = titleOverride || data.tokinoma.title;
     return (
       <div className="inline-block align-top space-y-1.5">
         <div className="flex items-center justify-between gap-2.5">
           <div className="flex items-center gap-2">
-            <span className="text-[14px] font-semibold">{data.tokinoma.title}</span>
+            <span className="text-[14px] font-semibold">{title}</span>
             {cutoffControl && (
               <input
                 type="date"
@@ -251,7 +273,7 @@ export function OpsView({
           </div>
           <button
             type="button"
-            onClick={() => void snapTokinoma(rows, suffix)}
+            onClick={() => void snapTokinoma(rows, suffix, title)}
             title="Save table screenshot to Desktop (and copy to clipboard)"
             className="apple-btn !min-h-[26px] h-6 w-7 p-0 flex items-center justify-center"
           >
@@ -296,14 +318,16 @@ export function OpsView({
   function renderOtaruTable(
     rows: CleaningOtaruRow[],
     suffix: string,
-    cutoffControl?: { value: string; onChange: (v: string) => void }
+    cutoffControl?: { value: string; onChange: (v: string) => void },
+    titleOverride?: string
   ) {
     if (!data) return null;
+    const title = titleOverride || data.otaru.title;
     return (
       <div className="inline-block align-top space-y-1.5">
         <div className="flex items-center justify-between gap-2.5">
           <div className="flex items-center gap-2">
-            <span className="text-[14px] font-semibold">{data.otaru.title}</span>
+            <span className="text-[14px] font-semibold">{title}</span>
             {cutoffControl && (
               <input
                 type="date"
@@ -316,7 +340,7 @@ export function OpsView({
           </div>
           <button
             type="button"
-            onClick={() => void snapOtaru(rows, suffix)}
+            onClick={() => void snapOtaru(rows, suffix, title)}
             title="Save table screenshot to Desktop (and copy to clipboard)"
             className="apple-btn !min-h-[26px] h-6 w-7 p-0 flex items-center justify-center"
           >
@@ -329,7 +353,7 @@ export function OpsView({
             <thead>
               <tr className="border-b border-[var(--border)] bg-[var(--surface-2)]/70">
                 <th className="py-1.5 px-3 font-bold whitespace-nowrap border-r border-[var(--border)]">
-                  {data.otaru.title}
+                  {title}
                 </th>
                 <th className="py-1.5 px-3 font-bold whitespace-nowrap border-r border-[var(--border)]">イン</th>
                 <th className="py-1.5 px-3 font-bold whitespace-nowrap">アウト</th>
@@ -438,6 +462,36 @@ export function OpsView({
                     value: otaruCutoff,
                     onChange: setOtaruCutoff,
                   })}
+                </div>
+              </section>
+            )}
+
+            {/* VERSION 3: REMAINING THIS MONTH + FULL NEXT MONTH SNAPSHOT */}
+            {data.isCurrentMonth && (
+              <section className="space-y-2.5 pt-4 border-t border-[var(--border)]">
+                <div className="text-[12px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                  Remaining + Next Month
+                </div>
+
+                <div className="flex flex-wrap items-start gap-8">
+                  {renderTokinomaTable(
+                    tokCombinedCutRows,
+                    '-remaining-next',
+                    {
+                      value: tokCombinedCutoff,
+                      onChange: setTokCombinedCutoff,
+                    },
+                    data.tokinoma.combinedTitle || undefined
+                  )}
+                  {renderOtaruTable(
+                    otaruCombinedCutRows,
+                    '-remaining-next',
+                    {
+                      value: otaruCombinedCutoff,
+                      onChange: setOtaruCombinedCutoff,
+                    },
+                    data.otaru.combinedTitle || undefined
+                  )}
                 </div>
               </section>
             )}

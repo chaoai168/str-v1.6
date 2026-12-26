@@ -82,12 +82,16 @@ export interface CleaningScheduleResponse {
     rows: CleaningTokinomaRow[];
     remainingFromIso: string | null;
     remainingRows: CleaningTokinomaRow[];
+    combinedTitle: string | null;
+    combinedRows: CleaningTokinomaRow[];
   };
   otaru: {
     title: string;
     rows: CleaningOtaruRow[];
     remainingFromIso: string | null;
     remainingRows: CleaningOtaruRow[];
+    combinedTitle: string | null;
+    combinedRows: CleaningOtaruRow[];
   };
 }
 
@@ -119,7 +123,16 @@ function addMonths(year: number, month: number, delta: number): { year: number; 
   return { year: y, month: m, ym: `${y}-${String(m).padStart(2, '0')}` };
 }
 
-function dayNumLabel(iso: string): string {
+function mdLabel(iso: string): string {
+  const m = parseInt(iso.slice(5, 7), 10);
+  const d = parseInt(iso.slice(8, 10), 10);
+  return Number.isFinite(m) && Number.isFinite(d) ? `${m}/${d}` : iso.slice(5);
+}
+
+function monthScopedDayLabel(iso: string, targetYm: string): string {
+  if (iso.slice(0, 7) !== targetYm) {
+    return mdLabel(iso);
+  }
   const d = parseInt(iso.slice(8, 10), 10);
   return Number.isFinite(d) ? `${d}日` : iso.slice(5);
 }
@@ -144,6 +157,7 @@ export function getCleaningSchedule(
   const [ty, tm] = targetYm.split('-').map(Number);
   const monthStart = `${ty}-${String(tm).padStart(2, '0')}-01`;
   const nextStart = addMonths(ty, tm, 1).ym + '-01';
+  const nextNextStart = addMonths(ty, tm, 2).ym + '-01';
 
   const scopedPropIds = user.role === 'owner' ? null : user.allowedPropertyIds;
   const scopeClause =
@@ -152,20 +166,7 @@ export function getCleaningSchedule(
       : '';
   const scopeArgs = scopedPropIds && scopedPropIds.length > 0 ? scopedPropIds : [];
 
-  // 1. Tokinoma: confirmed bookings with check-in OR checkout within target month (matches Otaru)
-  const tokRowsRaw = db
-    .prepare(
-      `SELECT r.id, r.checkin, r.checkout, r.nights, r.guest_first, r.guest_last,
-              COALESCE(r.act_ttl, r.adults + r.children) AS guests
-       FROM reservations r
-       JOIN properties p ON p.id = r.property_id
-       WHERE p.code = 'TOKINOMA'
-         AND r.status IN ('confirmed', 'archived')
-         AND ((r.checkin >= ? AND r.checkin < ?) OR (r.checkout >= ? AND r.checkout < ?))
-         ${scopeClause}
-       ORDER BY r.checkout ASC, r.checkin ASC, r.id ASC`
-    )
-    .all(monthStart, nextStart, monthStart, nextStart, ...scopeArgs) as Array<{
+  type RawTokRow = {
     id: number;
     checkin: string;
     checkout: string;
@@ -173,65 +174,94 @@ export function getCleaningSchedule(
     guest_first: string | null;
     guest_last: string | null;
     guests: number;
-  }>;
-
-  const tokinomaRows: CleaningTokinomaRow[] = tokRowsRaw.map((r) => ({
-    reservationId: r.id,
-    checkinIso: r.checkin,
-    checkoutIso: r.checkout,
-    checkinDay: dayNumLabel(r.checkin),
-    checkoutDay: dayNumLabel(r.checkout),
-    mmdd: r.checkout.slice(5, 10),
-    guestName: `${r.guest_first || ''} ${r.guest_last || ''}`.trim() || 'Guest',
-    nights: Math.max(1, r.nights || 1),
-    guests: Math.max(1, r.guests || 1),
-  }));
-
-  // 2. Otaru (Shirakaba & PIER6): confirmed bookings with check-in OR checkout within target month
-  const otaruCodes = Object.keys(OTARU_UNIT_LABELS);
-  const otaruPh = otaruCodes.map(() => '?').join(',');
-  const otaruRowsRaw = db
-    .prepare(
-      `SELECT r.id, p.code, r.checkin, r.checkout, r.guest_first, r.guest_last
-       FROM reservations r
-       JOIN properties p ON p.id = r.property_id
-       WHERE p.code IN (${otaruPh})
-         AND r.status IN ('confirmed', 'archived')
-         AND ((r.checkin >= ? AND r.checkin < ?) OR (r.checkout >= ? AND r.checkout < ?))
-         ${scopeClause}
-       ORDER BY r.checkout ASC, r.checkin ASC, r.id ASC`
-    )
-    .all(...otaruCodes, monthStart, nextStart, monthStart, nextStart, ...scopeArgs) as Array<{
+  };
+  type RawOtaruRow = {
     id: number;
     code: string;
     checkin: string;
     checkout: string;
     guest_first: string | null;
     guest_last: string | null;
-  }>;
+  };
 
-  const otaruRows: CleaningOtaruRow[] = otaruRowsRaw.map((r) => ({
+  const queryTok = (rangeStart: string, rangeEnd: string) =>
+    db
+      .prepare(
+        `SELECT r.id, r.checkin, r.checkout, r.nights, r.guest_first, r.guest_last,
+                COALESCE(r.act_ttl, r.adults + r.children) AS guests
+         FROM reservations r
+         JOIN properties p ON p.id = r.property_id
+         WHERE p.code = 'TOKINOMA'
+           AND r.status IN ('confirmed', 'archived')
+           AND ((r.checkin >= ? AND r.checkin < ?) OR (r.checkout >= ? AND r.checkout < ?))
+           ${scopeClause}
+         ORDER BY r.checkout ASC, r.checkin ASC, r.id ASC`
+      )
+      .all(rangeStart, rangeEnd, rangeStart, rangeEnd, ...scopeArgs) as RawTokRow[];
+
+  const otaruCodes = Object.keys(OTARU_UNIT_LABELS);
+  const otaruPh = otaruCodes.map(() => '?').join(',');
+  const queryOtaru = (rangeStart: string, rangeEnd: string) =>
+    db
+      .prepare(
+        `SELECT r.id, p.code, r.checkin, r.checkout, r.guest_first, r.guest_last
+         FROM reservations r
+         JOIN properties p ON p.id = r.property_id
+         WHERE p.code IN (${otaruPh})
+           AND r.status IN ('confirmed', 'archived')
+           AND ((r.checkin >= ? AND r.checkin < ?) OR (r.checkout >= ? AND r.checkout < ?))
+           ${scopeClause}
+         ORDER BY r.checkout ASC, r.checkin ASC, r.id ASC`
+      )
+      .all(...otaruCodes, rangeStart, rangeEnd, rangeStart, rangeEnd, ...scopeArgs) as RawOtaruRow[];
+
+  const mapTokRow = (r: RawTokRow, multiMonth: boolean): CleaningTokinomaRow => ({
+    reservationId: r.id,
+    checkinIso: r.checkin,
+    checkoutIso: r.checkout,
+    checkinDay: multiMonth ? mdLabel(r.checkin) : monthScopedDayLabel(r.checkin, targetYm),
+    checkoutDay: multiMonth ? mdLabel(r.checkout) : monthScopedDayLabel(r.checkout, targetYm),
+    mmdd: r.checkout.slice(5, 10),
+    guestName: `${r.guest_first || ''} ${r.guest_last || ''}`.trim() || 'Guest',
+    nights: Math.max(1, r.nights || 1),
+    guests: Math.max(1, r.guests || 1),
+  });
+
+  const mapOtaruRow = (r: RawOtaruRow, multiMonth: boolean): CleaningOtaruRow => ({
     reservationId: r.id,
     propertyCode: r.code,
     unitLabel: OTARU_UNIT_LABELS[r.code] || r.code,
     checkinIso: r.checkin,
     checkoutIso: r.checkout,
-    checkinDay: dayNumLabel(r.checkin),
-    checkoutDay: dayNumLabel(r.checkout),
+    checkinDay: multiMonth ? mdLabel(r.checkin) : monthScopedDayLabel(r.checkin, targetYm),
+    checkoutDay: multiMonth ? mdLabel(r.checkout) : monthScopedDayLabel(r.checkout, targetYm),
     guestName: `${r.guest_first || ''} ${r.guest_last || ''}`.trim() || 'Guest',
-  }));
+  });
 
-  // Default remaining / cut-down schedule cutoff for Current Month to today (JST)
+  // 1. Single-month rows
+  const tokinomaRows: CleaningTokinomaRow[] = queryTok(monthStart, nextStart).map((r) => mapTokRow(r, false));
+  const otaruRows: CleaningOtaruRow[] = queryOtaru(monthStart, nextStart).map((r) => mapOtaruRow(r, false));
+
+  // 2. Current-month Remaining & Remaining + Next Month rows (deduplicated across month boundary)
   let tokRemainingFrom: string | null = null;
   let tokRemainingRows: CleaningTokinomaRow[] = [];
+  let tokCombinedTitle: string | null = null;
+  let tokCombinedRows: CleaningTokinomaRow[] = [];
   let otaruRemainingFrom: string | null = null;
   let otaruRemainingRows: CleaningOtaruRow[] = [];
+  let otaruCombinedTitle: string | null = null;
+  let otaruCombinedRows: CleaningOtaruRow[] = [];
 
   if (isCurrentMonth) {
     tokRemainingFrom = todayIso;
     tokRemainingRows = tokinomaRows.filter((r) => r.checkoutIso >= todayIso);
     otaruRemainingFrom = todayIso;
     otaruRemainingRows = otaruRows.filter((r) => r.checkoutIso >= todayIso);
+
+    tokCombinedTitle = `Tokinoma  ${tm}月〜${nextM.month}月`;
+    otaruCombinedTitle = `小樽  ${tm}月〜${nextM.month}月`;
+    tokCombinedRows = queryTok(monthStart, nextNextStart).map((r) => mapTokRow(r, true));
+    otaruCombinedRows = queryOtaru(monthStart, nextNextStart).map((r) => mapOtaruRow(r, true));
   }
 
   return {
@@ -245,17 +275,21 @@ export function getCleaningSchedule(
       { key: 'next', ym: nextM.ym, label: SHORT_MONTHS[nextM.month - 1], shortLabel: SHORT_MONTHS[nextM.month - 1] },
     ],
     tokinoma: {
-      title: 'Tokinoma 清掃',
+      title: `Tokinoma  ${tm}月`,
       header: `${tm}月 アウト日`,
       rows: tokinomaRows,
       remainingFromIso: tokRemainingFrom,
       remainingRows: tokRemainingRows,
+      combinedTitle: tokCombinedTitle,
+      combinedRows: tokCombinedRows,
     },
     otaru: {
       title: `小樽  ${tm}月`,
       rows: otaruRows,
       remainingFromIso: otaruRemainingFrom,
       remainingRows: otaruRemainingRows,
+      combinedTitle: otaruCombinedTitle,
+      combinedRows: otaruCombinedRows,
     },
   };
 }
