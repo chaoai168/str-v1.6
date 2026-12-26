@@ -281,7 +281,7 @@ export function OpsView({
           </button>
         </div>
 
-        <div className="rounded-lg overflow-hidden border border-[var(--border)] bg-[var(--surface)]">
+        <div className="w-fit rounded-lg overflow-hidden border border-[var(--border)] bg-[var(--surface)]">
           <table className="w-auto border-collapse text-left text-[13.5px] tabular-nums">
             <thead>
               <tr className="border-b border-[var(--border)] bg-[var(--surface-2)]/70">
@@ -348,7 +348,7 @@ export function OpsView({
           </button>
         </div>
 
-        <div className="rounded-lg overflow-hidden border border-[var(--border)] bg-[var(--surface)]">
+        <div className="w-fit rounded-lg overflow-hidden border border-[var(--border)] bg-[var(--surface)]">
           <table className="w-auto border-collapse text-left text-[13.5px] tabular-nums">
             <thead>
               <tr className="border-b border-[var(--border)] bg-[var(--surface-2)]/70">
