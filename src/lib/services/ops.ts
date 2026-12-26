@@ -49,7 +49,10 @@ export interface HomeFeedItem {
 
 export interface CleaningTokinomaRow {
   reservationId: number;
+  checkinIso: string;
   checkoutIso: string;
+  checkinDay: string;
+  checkoutDay: string;
   mmdd: string;
   guestName: string;
   nights: number;
@@ -149,7 +152,7 @@ export function getCleaningSchedule(
       : '';
   const scopeArgs = scopedPropIds && scopedPropIds.length > 0 ? scopedPropIds : [];
 
-  // 1. Tokinoma: confirmed bookings checking out within target month
+  // 1. Tokinoma: confirmed bookings with check-in OR checkout within target month (matches Otaru)
   const tokRowsRaw = db
     .prepare(
       `SELECT r.id, r.checkin, r.checkout, r.nights, r.guest_first, r.guest_last,
@@ -158,11 +161,11 @@ export function getCleaningSchedule(
        JOIN properties p ON p.id = r.property_id
        WHERE p.code = 'TOKINOMA'
          AND r.status IN ('confirmed', 'archived')
-         AND r.checkout >= ? AND r.checkout < ?
+         AND ((r.checkin >= ? AND r.checkin < ?) OR (r.checkout >= ? AND r.checkout < ?))
          ${scopeClause}
-       ORDER BY r.checkout ASC, r.id ASC`
+       ORDER BY r.checkout ASC, r.checkin ASC, r.id ASC`
     )
-    .all(monthStart, nextStart, ...scopeArgs) as Array<{
+    .all(monthStart, nextStart, monthStart, nextStart, ...scopeArgs) as Array<{
     id: number;
     checkin: string;
     checkout: string;
@@ -174,7 +177,10 @@ export function getCleaningSchedule(
 
   const tokinomaRows: CleaningTokinomaRow[] = tokRowsRaw.map((r) => ({
     reservationId: r.id,
+    checkinIso: r.checkin,
     checkoutIso: r.checkout,
+    checkinDay: dayNumLabel(r.checkin),
+    checkoutDay: dayNumLabel(r.checkout),
     mmdd: r.checkout.slice(5, 10),
     guestName: `${r.guest_first || ''} ${r.guest_last || ''}`.trim() || 'Guest',
     nights: Math.max(1, r.nights || 1),

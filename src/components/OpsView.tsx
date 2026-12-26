@@ -199,8 +199,8 @@ export function OpsView({
     if (!data) return;
     const mode = await captureTablePng({
       topTitle: data.tokinoma.title,
-      headers: [data.tokinoma.header],
-      rows: rows.map((r) => [r.mmdd]),
+      headers: ['イン', 'アウト'],
+      rows: rows.map((r) => [r.checkinDay, r.checkoutDay]),
       filename: `tokinoma-cleaning-${data.selectedMonth}${suffix}.png`,
     });
     flash(
@@ -263,22 +263,26 @@ export function OpsView({
           <table className="w-auto border-collapse text-left text-[13.5px] tabular-nums">
             <thead>
               <tr className="border-b border-[var(--border)] bg-[var(--surface-2)]/70">
-                <th className="py-1.5 px-3 font-bold whitespace-nowrap">{data.tokinoma.header}</th>
+                <th className="py-1.5 px-3 font-bold whitespace-nowrap border-r border-[var(--border)]">イン</th>
+                <th className="py-1.5 px-3 font-bold whitespace-nowrap">アウト</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--border)]">
               {rows.length === 0 ? (
                 <tr>
-                  <td className="py-2 px-3 text-[var(--text-secondary)] whitespace-nowrap">—</td>
+                  <td colSpan={2} className="py-2 px-3 text-[var(--text-secondary)] whitespace-nowrap">
+                    —
+                  </td>
                 </tr>
               ) : (
                 rows.map((r) => (
                   <tr
                     key={r.reservationId}
-                    title={`${r.checkoutIso} · ${r.guestName} (${r.nights}n, ${r.guests}g)`}
+                    title={`${r.checkinIso} ~ ${r.checkoutIso} · ${r.guestName} (${r.nights}n, ${r.guests}g)`}
                     className="hover:bg-[var(--surface-hover)]/40"
                   >
-                    <td className="py-1.5 px-3 font-medium whitespace-nowrap">{r.mmdd}</td>
+                    <td className="py-1.5 px-3 whitespace-nowrap border-r border-[var(--border)]">{r.checkinDay}</td>
+                    <td className="py-1.5 px-3 whitespace-nowrap">{r.checkoutDay}</td>
                   </tr>
                 ))
               )}
