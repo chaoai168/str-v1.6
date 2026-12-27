@@ -1684,14 +1684,22 @@ export function MessagesView({
         const visibleStages = matchedDetail.stages.filter((s) => s.visible);
 
         return (
-          <aside
-            className={
-              canFitThreePanes
-                ? 'flex flex-col w-full md:w-[275px] xl:w-[320px] shrink-0 border-l min-h-0 overflow-hidden'
-                : 'fixed inset-y-0 right-0 z-40 flex flex-col w-full max-w-[340px] border-l shadow-2xl min-h-0 overflow-hidden'
-            }
-            style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
-          >
+          <>
+            {!canFitThreePanes && (
+              <div
+                className="fixed inset-0 z-30 bg-black/40"
+                aria-hidden="true"
+                onClick={() => setShowReservationPane(false)}
+              />
+            )}
+            <aside
+              className={
+                canFitThreePanes
+                  ? 'flex flex-col w-full md:w-[275px] xl:w-[320px] shrink-0 border-l min-h-0 overflow-hidden'
+                  : 'fixed inset-y-0 right-0 z-40 flex flex-col w-full max-w-[340px] border-l shadow-2xl min-h-0 overflow-hidden'
+              }
+              style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
+            >
             <header
               className="px-4 py-2.5 border-b flex items-center justify-between shrink-0"
               style={{ borderColor: 'var(--border)' }}
@@ -2033,7 +2041,8 @@ export function MessagesView({
                 </section>
               </>
             )}
-          </aside>
+            </aside>
+          </>
         );
       })()}
     </div>
