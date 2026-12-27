@@ -329,6 +329,41 @@ export function refreshAllPipelineHealth(db: DatabaseSync): SystemHealthOverview
     )
     .all() as Array<{ unit: string; ota: string; avg_score: number; cnt: number }>;
   const revIssues: PipelineIssueItem[] = [];
+  const readSyncSetting = (key: string): string | null => {
+    try {
+      const row = db.prepare(`SELECT value_json FROM settings WHERE key = ?`).get(key) as
+        | { value_json: string }
+        | undefined;
+      if (!row?.value_json) return null;
+      const parsed = JSON.parse(row.value_json);
+      return typeof parsed === 'string' && parsed ? parsed : null;
+    } catch {
+      return null;
+    }
+  };
+  const lastRevSyncAt = readSyncSetting('last_reviews_sync_at');
+  const lastRevSyncErr = readSyncSetting('last_reviews_sync_error');
+  const revTokenConfigured = Boolean(
+    process.env.BEDS24_CHANNELS_REFRESH_TOKEN && process.env.BEDS24_CHANNELS_REFRESH_TOKEN.trim().length > 10
+  );
+  if (lastRevSyncErr) {
+    revIssues.push({
+      severity: 'error',
+      message: `Reviews sync error: ${lastRevSyncErr.slice(0, 140)}`,
+      actionTab: 'reports',
+    });
+  } else if (revTokenConfigured) {
+    const syncAgeHours = lastRevSyncAt ? (Date.now() - Date.parse(lastRevSyncAt)) / 3_600_000 : Infinity;
+    if (!lastRevSyncAt || !Number.isFinite(syncAgeHours) || syncAgeHours > 24) {
+      revIssues.push({
+        severity: 'warning',
+        message: lastRevSyncAt
+          ? `Reviews last synced ${Math.round(syncAgeHours)}h ago (expected every 6h).`
+          : 'Reviews sync has not run yet since Channels token was added.',
+        actionTab: 'reports',
+      });
+    }
+  }
   if (unreplied > 0) {
     revIssues.push({
       severity: 'warning',
@@ -344,12 +379,13 @@ export function refreshAllPipelineHealth(db: DatabaseSync): SystemHealthOverview
       actionTab: 'reports',
     });
   }
+  const hasRevError = revIssues.some((i) => i.severity === 'error');
   upsertPipelineHealth(db, {
     pipelineKey: 'reviews_sync',
     label: 'Reviews & Reputation Monitor',
-    status: revIssues.length ? 'warning' : 'healthy',
-    lastRunAt: revStats.latest || nowIso,
-    lastSuccessAt: revStats.total > 0 ? revStats.latest || nowIso : null,
+    status: hasRevError ? 'error' : revIssues.length ? 'warning' : 'healthy',
+    lastRunAt: lastRevSyncAt || revStats.latest || nowIso,
+    lastSuccessAt: lastRevSyncAt || (revStats.total > 0 ? revStats.latest || nowIso : null),
     recordsProcessed: revStats.total,
     errorSummary: revIssues[0]?.message || null,
     issues: revIssues,

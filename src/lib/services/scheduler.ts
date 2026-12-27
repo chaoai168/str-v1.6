@@ -10,6 +10,7 @@ import { maybeRunScheduledLocalBackup } from './mirror';
 import { maybeSyncPier6ResLookup } from './pier6-lookup';
 import { maybeRunProactivePricingAlerts } from './proactive-pricing';
 import { processDueReservationReminders } from './reminders';
+import { maybeSyncBeds24Reviews } from './reviews-sync';
 import { getPropertyMessageDefault, readSettings } from './settings';
 import { computeScheduledIso, STAGE_RULES } from './staging';
 import { buildReservationTemplateVars, renderTemplateBody, resolveEffectiveTemplate } from './templates';
@@ -292,6 +293,7 @@ export function rescheduleBackgroundTasks(): SchedulerStatus {
       await runIncrementalSync(conn);
       await maybeRunDailyAvailabilityWindows(conn);
       void maybeSyncPier6ResLookup(conn);
+      void maybeSyncBeds24Reviews(conn);
       st.lastSyncAt = new Date().toISOString();
       const sent = await processScheduledAutoSends(conn);
       if (sent > 0) st.lastAutoSendAt = new Date().toISOString();

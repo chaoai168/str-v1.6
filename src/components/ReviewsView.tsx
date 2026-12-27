@@ -1,6 +1,6 @@
 'use client';
 
-import { Plus, Sparkles, X } from 'lucide-react';
+import { Plus, RefreshCw, Sparkles, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { UiLang, UserSessionInfo } from '@/lib/types';
 
@@ -122,11 +122,12 @@ export function ReviewsView({
   const [replyDrafts, setReplyDrafts] = useState<Record<number, string>>({});
   const [busy, setBusy] = useState(false);
   const [analyzing, setAnalyzing] = useState<'single' | 'batch' | null>(null);
+  const [syncingReviews, setSyncingReviews] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const flash = useCallback((msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 2200);
+    setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 2800);
   }, []);
 
   const loadReviews = useCallback(async () => {
@@ -530,16 +531,56 @@ export function ReviewsView({
           <section className="max-w-full">
             <div className="flex items-center justify-between gap-4 mb-2">
               <h2 className="text-[16px] font-bold">Score board</h2>
-              <button
-                type="button"
-                disabled={Boolean(analyzing)}
-                onClick={() => void runAiAnalysis('batch')}
-                className="apple-btn !min-h-[28px] h-7 px-2.5 text-[11.5px]"
-                title="Run AI Analysis across all 7 properties to summarize Positives, Negatives, and AI Recommendations"
-              >
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>{analyzing === 'batch' ? 'Analyzing all...' : 'Batch AI Analyze'}</span>
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={syncingReviews || Boolean(analyzing)}
+                  onClick={async () => {
+                    setSyncingReviews(true);
+                    try {
+                      const res = await fetch('/api/reports', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ action: 'sync_reviews' }),
+                      });
+                      const json = (await res.json().catch(() => ({}))) as {
+                        inserted?: number;
+                        updated?: number;
+                        skipped?: boolean;
+                        reason?: string;
+                        error?: string;
+                      };
+                      if (!res.ok) {
+                        flash(json.error || 'Reviews sync failed');
+                      } else if (json.skipped) {
+                        flash(json.reason || 'Reviews sync skipped');
+                      } else {
+                        await loadReviews();
+                        flash(`Synced: ${json.inserted || 0} new, ${json.updated || 0} updated`);
+                      }
+                    } catch {
+                      flash('Reviews sync failed');
+                    } finally {
+                      setSyncingReviews(false);
+                    }
+                  }}
+                  className="apple-btn !min-h-[28px] h-7 px-2.5 text-[11.5px]"
+                  title="Pull latest Airbnb & Booking.com reviews from Beds24"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${syncingReviews ? 'animate-spin' : ''}`} />
+                  <span>{syncingReviews ? 'Syncing...' : 'Sync'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={Boolean(analyzing) || syncingReviews}
+                  onClick={() => void runAiAnalysis('batch')}
+                  className="apple-btn !min-h-[28px] h-7 px-2.5 text-[11.5px]"
+                  title="Run AI Analysis across all 7 properties to summarize Positives, Negatives, and AI Recommendations"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>{analyzing === 'batch' ? 'Analyzing all...' : 'Batch AI Analyze'}</span>
+                </button>
+              </div>
             </div>
             <div className="overflow-x-auto">
               <table className="w-auto border-collapse text-left">

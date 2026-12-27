@@ -17,6 +17,7 @@ import {
   uploadMonthlyTaxTabToMirror,
   upsertReviewAction,
 } from '@/lib/services/reports';
+import { syncReviewsFromBeds24 } from '@/lib/services/reviews-sync';
 
 export async function GET(request: Request) {
   try {
@@ -56,6 +57,7 @@ export async function POST(request: Request) {
         | 'analyze_group'
         | 'batch_analyze'
         | 'ingest_reviews'
+        | 'sync_reviews'
         | 'upload_tax_sheet';
       reviewId?: number;
       replyText?: string;
@@ -63,6 +65,7 @@ export async function POST(request: Request) {
       propertyId?: number;
       groupId?: string;
       month?: string;
+      fromDate?: string;
       reviews?: IncomingReviewRecord[];
       category?: string;
       title?: string;
@@ -115,6 +118,14 @@ export async function POST(request: Request) {
 
     if (body.action === 'ingest_reviews' && Array.isArray(body.reviews)) {
       const result = ingestDownloadedReviews(db, user, body.reviews);
+      return NextResponse.json({ ok: true, ...result });
+    }
+
+    if (body.action === 'sync_reviews') {
+      const result = await syncReviewsFromBeds24(db, user, {
+        fromDate: typeof body.fromDate === 'string' ? body.fromDate : undefined,
+        triggerSource: 'manual',
+      });
       return NextResponse.json({ ok: true, ...result });
     }
 
