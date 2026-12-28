@@ -104,6 +104,23 @@ interface CompetitorItem {
 
 type ViewTab = 'overview' | 'review' | 'templates' | 'costs';
 
+const FAQ_STARTER_BY_LANG: Record<MessageLang, string> = {
+  en: 'Dear {{guest_display_name}},\n\n\n\nWarm regards,\nThe {{property_name}} Team',
+  ja: '{{guest_display_name}}様\n\n\n\nよろしくお願いいたします。\n{{property_name}} スタッフ一同',
+  'zh-TW': '親愛的 {{guest_display_name}} 您好，\n\n\n\n祝您旅途愉快，\n{{property_name}} 團隊敬上',
+  'zh-CN': '亲爱的 {{guest_display_name}} 您好，\n\n\n\n祝您旅途愉快，\n{{property_name}} 团队敬上',
+};
+
+function defaultFaqStarterBody(lang: MessageLang): string {
+  return FAQ_STARTER_BY_LANG[lang] || FAQ_STARTER_BY_LANG.en;
+}
+
+function isUntouchedFaqStarter(body: string): boolean {
+  const trimmed = body.trim();
+  if (!trimmed) return true;
+  return Object.values(FAQ_STARTER_BY_LANG).some((s) => s.trim() === trimmed);
+}
+
 const TEMPLATE_CHIPS = [
   'guest_display_name',
   'property_name',
@@ -648,7 +665,7 @@ export function PropertiesView({
         id: undefined,
         key: selectedItem.key,
         title: prev.key === selectedItem.key && prev.title ? prev.title : selectedItem.key.replace(/_/g, ' '),
-        body: '',
+        body: defaultFaqStarterBody(templateLang),
         needsReview: false,
         reviewNote: '',
       }));
@@ -1310,7 +1327,7 @@ export function PropertiesView({
                     setTplDraft({
                       key: '',
                       title: '',
-                      body: 'Dear {{guest_display_name}},\n\n\n\nWarm regards,\nThe {{property_name}} Team',
+                      body: defaultFaqStarterBody(templateLang),
                       needsReview: false,
                       reviewNote: '',
                     });
@@ -1463,7 +1480,7 @@ export function PropertiesView({
                     setTplDraft({
                       key: '',
                       title: '',
-                      body: 'Dear {{guest_display_name}},\n\n\n\nWarm regards,\nThe {{property_name}} Team',
+                      body: defaultFaqStarterBody(templateLang),
                       needsReview: false,
                       reviewNote: '',
                     });
@@ -2474,7 +2491,16 @@ export function PropertiesView({
                           <button
                             key={l}
                             type="button"
-                            onClick={() => setTemplateLang(l)}
+                            onClick={() => {
+                              setTemplateLang(l);
+                              if (addingFaq) {
+                                setTplDraft((prev) =>
+                                  isUntouchedFaqStarter(prev.body)
+                                    ? { ...prev, body: defaultFaqStarterBody(l) }
+                                    : prev
+                                );
+                              }
+                            }}
                             className={`px-2.5 py-1 rounded-md text-[12px] font-medium cursor-pointer ${
                               templateLang === l ? 'bg-[var(--surface)] text-[var(--text)] shadow-sm' : 'text-[var(--text-secondary)]'
                             }`}
