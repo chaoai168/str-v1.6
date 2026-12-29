@@ -52,15 +52,14 @@ export function middleware(req: NextRequest) {
     return new NextResponse('Forbidden', { status: 403 });
   }
 
-  // 1. Public Check-In Host: strictly allow only check-in paths, rewrite / -> /c
+  // 1. Public Check-In Host: strictly allow only check-in paths, redirect / -> /c
   if (host === checkinHost) {
     if (!isAllowedCheckinPath(pathname)) {
       return new NextResponse('Not Found', { status: 404 });
     }
     if (pathname === '/') {
-      const url = req.nextUrl.clone();
-      url.pathname = '/c';
-      return applyCheckinSecurityHeaders(NextResponse.rewrite(url), pathname);
+      const target = new URL(`https://${host}/c`);
+      return applyCheckinSecurityHeaders(NextResponse.redirect(target, 307), pathname);
     }
     return applyCheckinSecurityHeaders(NextResponse.next(), pathname);
   }

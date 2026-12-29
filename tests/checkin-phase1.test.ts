@@ -277,12 +277,13 @@ describe('Guest Pre-Arrival Check-In Phase 1 (Security, R2, DB & Lifecycle)', ()
     });
     assert.equal(middleware(actionReq).status, 403);
 
-    // Root / on checkin host rewrites to /c with security headers
+    // Root / on checkin host redirects to /c with security headers
     const rootReq = new NextRequest('https://checkin.hokkaidoseasons.com/', {
       headers: { host: 'checkin.hokkaidoseasons.com' },
     });
     const rootRes = middleware(rootReq);
-    assert.equal(rootRes.status, 200);
+    assert.equal(rootRes.status, 307);
+    assert.equal(rootRes.headers.get('location'), 'https://checkin.hokkaidoseasons.com/c');
     assert.equal(rootRes.headers.get('x-frame-options'), 'DENY');
     assert.equal(rootRes.headers.get('referrer-policy'), 'no-referrer');
     assert.equal(rootRes.headers.get('cache-control'), 'no-store');
