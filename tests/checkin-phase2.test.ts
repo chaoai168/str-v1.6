@@ -1,0 +1,130 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import {
+  CHECKIN_LOCALES,
+  CHECKIN_STRINGS,
+  detectInitialLocale,
+  type CheckinLocale,
+} from '../src/lib/checkin-i18n';
+import {
+  clientRequiresPassport,
+  createEmptyGuestDraft,
+  isRestrictedInAppWebView,
+  isValidClientContact,
+  normalizePassportNo,
+  validateGuestDraft,
+} from '../src/lib/checkin-client-validation';
+
+describe('Guest Pre-Arrival Check-In Phase 2 (5-Language UI, Validation & WebView Guard)', () => {
+  it('maintains 100% key parity and non-empty translations across all 5 locales', () => {
+    const enKeys = Object.keys(CHECKIN_STRINGS.en).sort();
+    assert.equal(CHECKIN_LOCALES.length, 5);
+
+    for (const loc of CHECKIN_LOCALES) {
+      const dict = CHECKIN_STRINGS[loc.code as CheckinLocale];
+      assert.ok(dict, `Missing dictionary for ${loc.code}`);
+      assert.deepEqual(Object.keys(dict).sort(), enKeys, `Key mismatch in ${loc.code}`);
+      for (const k of enKeys) {
+        const val = dict[k as keyof typeof dict];
+        assert.equal(typeof val, 'string', `${loc.code}.${k} must be string`);
+        assert.ok(val.trim().length > 0, `${loc.code}.${k} must not be empty`);
+      }
+    }
+
+    assert.equal(detectInitialLocale('ja-JP'), 'ja');
+    assert.equal(detectInitialLocale('zh-TW'), 'zh-TW');
+    assert.equal(detectInitialLocale('zh-HK'), 'zh-TW');
+    assert.equal(detectInitialLocale('zh-CN'), 'zh-CN');
+    assert.equal(detectInitialLocale('ko-KR'), 'ko');
+    assert.equal(detectInitialLocale('en-AU'), 'en');
+  });
+
+  it('validates mixed-residency guests, international names, phones, and conditional passport rules', () => {
+    const t = CHECKIN_STRINGS.en;
+
+    // 1. Foreign resident in Japan -> passport NOT required
+    assert.equal(clientRequiresPassport('jp_resident', 'Australia'), false);
+    const foreignJpResident = {
+      ...createEmptyGuestDraft(0),
+      residency: 'jp_resident' as const,
+      nationality: 'Australia',
+      fullName: "Liam O'Connor",
+      address: '1-2-3 Chuo-ku, Sapporo',
+      contact: '+81 90-1234-5678',
+    };
+    assert.deepEqual(validateGuestDraft(foreignJpResident, t), {});
+
+    // 2. Japanese national living abroad -> passport NOT required
+    assert.equal(clientRequiresPassport('non_resident', 'Japan'), false);
+    assert.equal(clientRequiresPassport('non_resident', '日本'), false);
+    const jpAbroad = {
+      ...createEmptyGuestDraft(1),
+      residency: 'non_resident' as const,
+      nationality: '日本',
+      fullName: '山田 太郎',
+      address: '42 Collins St, Melbourne, Australia',
+      contact: 'taro@example.com',
+    };
+    assert.deepEqual(validateGuestDraft(jpAbroad, t), {});
+
+    // 3. Overseas foreign visitor -> passport number + upload required
+    assert.equal(clientRequiresPassport('non_resident', 'Singapore'), true);
+    const overseasMissingPass = {
+      ...createEmptyGuestDraft(2),
+      residency: 'non_resident' as const,
+      nationality: 'Singapore',
+      fullName: 'Suharto',
+      address: '12 Orchard Rd, Singapore',
+      contact: '+65 9123 4567',
+    };
+    const errs = validateGuestDraft(overseasMissingPass, t);
+    assert.ok(errs.passportNo);
+    assert.ok(errs.passportUploadId);
+
+    const overseasValid = {
+      ...overseasMissingPass,
+      passportNo: 'e1234-567a',
+      passportUploadId: 'upload-uuid-1',
+    };
+    assert.equal(normalizePassportNo(overseasValid.passportNo), 'E1234567A');
+    assert.deepEqual(validateGuestDraft(overseasValid, t), {});
+
+    // 4. Rejects gibberish and invalid contacts
+    assert.equal(isValidClientContact('abc'), false);
+    assert.equal(isValidClientContact('+81 90-1234-5678'), true);
+    assert.equal(isValidClientContact('guest@example.com'), true);
+
+    const badGuest = {
+      ...createEmptyGuestDraft(3),
+      residency: 'jp_resident' as const,
+      nationality: '12345',
+      fullName: 'aaaa',
+      address: '12345678',
+      contact: 'bad',
+    };
+    const badErrs = validateGuestDraft(badGuest, t);
+    assert.ok(badErrs.nationality);
+    assert.ok(badErrs.fullName);
+    assert.ok(badErrs.address);
+    assert.ok(badErrs.contact);
+  });
+
+  it('detects restricted OTA/social in-app WebViews while ignoring standard Safari and Chrome', () => {
+    assert.equal(isRestrictedInAppWebView('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0) Airbnb/24.10'), true);
+    assert.equal(isRestrictedInAppWebView('Mozilla/5.0 Booking.com/40.2 Mobile'), true);
+    assert.equal(isRestrictedInAppWebView('Mozilla/5.0 Line/14.2.0 Mobile'), true);
+    assert.equal(isRestrictedInAppWebView('Mozilla/5.0 (Linux; Android 14; Pixel 8; wv) AppleWebKit/537.36'), true);
+    assert.equal(
+      isRestrictedInAppWebView(
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1'
+      ),
+      false
+    );
+    assert.equal(
+      isRestrictedInAppWebView(
+        'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36'
+      ),
+      false
+    );
+  });
+});
