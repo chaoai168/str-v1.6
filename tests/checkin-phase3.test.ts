@@ -187,4 +187,122 @@ describe('Guest Pre-Arrival Check-In Phase 3 (Host Ops, Verify/Reopen, Passport 
     assert.equal(unconfiguredSum.configured, false);
     assert.equal(unconfiguredSum.submission?.guests[0].fullName, '[LOCKED]');
   });
+
+  it('Audit Hardening Fixes #2–#6: empty allowedPropertyIds CSV, re-confirmed booking safety, R2_BUCKET fallback, verified upload lock, orphan quota preservation & /_next/image block', async () => {
+    const { readR2ConfigFromEnv } = await import('../src/lib/services/r2-client');
+    const { runCheckinRetentionAndCleanup } = await import('../src/lib/services/checkin');
+    const { middleware, config } = await import('../src/middleware');
+    const { NextRequest } = await import('next/server');
+
+    // Fix #4: R2_BUCKET fallback when R2_BUCKET_NAME is unset
+    delete process.env.R2_BUCKET_NAME;
+    process.env.R2_BUCKET = 'str-passports-private';
+    process.env.R2_ACCOUNT_ID = 'acct123';
+    process.env.R2_ACCESS_KEY_ID = 'key123';
+    process.env.R2_SECRET_ACCESS_KEY = 'secret123';
+    assert.equal(readR2ConfigFromEnv().bucket, 'str-passports-private');
+
+    // Fix #6: middleware matcher covers /_next/image and blocks it on checkin host
+    assert.deepEqual(config.matcher, ['/(.*)']);
+    const nextImgReq = new NextRequest('https://checkin.hokkaidoseasons.com/_next/image?url=/x.png', {
+      headers: { host: 'checkin.hokkaidoseasons.com' },
+    });
+    assert.equal(middleware(nextImgReq).status, 404);
+
+    const db = getDb();
+    const r2 = new MockR2();
+    const tokinoma = db.prepare(`SELECT id FROM properties WHERE code = 'TOKINOMA'`).get() as { id: number };
+    const resId = Number(
+      db
+        .prepare(
+          `INSERT INTO reservations (beds24_ref, reservation_no, property_id, status, ota, checkin, checkout, nights, guest_first, guest_last, guest_lang, adults, children, infants)
+           VALUES ('b24-h1', 'RES-HARDEN-1', ?, 'confirmed', 'BKG', '2026-12-30', '2027-01-02', 3, 'Bob', 'Lee', 'en', 1, 0, 0)`
+        )
+        .run(tokinoma.id).lastInsertRowid
+    );
+
+    const tok = ensureCheckinTokenForReservation(db, resId)!;
+    const sub = await submitGuestCheckin(
+      db,
+      resId,
+      tok.tokenVersion,
+      {
+        consentAccepted: true,
+        guests: [
+          {
+            residency: 'jp_resident',
+            nationality: 'Japan',
+            fullName: 'Bob Lee',
+            address: '1-2-3 Sapporo, Hokkaido',
+            contact: '090-1234-5678',
+          },
+        ],
+      },
+      { r2Client: r2, nowMs: Date.parse('2026-12-20T00:00:00Z') }
+    );
+
+    // Fix #2: empty allowedPropertyIds [] returns header-only CSV (zero leaked rows)
+    const emptyCsv = exportStatutoryRegisterCsv(db, { allowedPropertyIds: [] });
+    assert.equal(emptyCsv.includes('RES-HARDEN-1'), false, 'Empty allowedPropertyIds must never dump all properties');
+    assert.ok(emptyCsv.startsWith('\uFEFFProperty,Permit No,'));
+
+    // Fix #3: briefly cancelled then re-confirmed booking clears cancelled_detected_at and is NOT purged
+    db.prepare(`UPDATE reservations SET status = 'cancelled' WHERE id = ?`).run(resId);
+    await runCheckinRetentionAndCleanup(db, { r2Client: r2, nowMs: Date.parse('2026-12-21T00:00:00Z') });
+    const stamped = db.prepare(`SELECT cancelled_detected_at FROM checkin_submissions WHERE id = ?`).get(sub.submissionId) as { cancelled_detected_at: string | null };
+    assert.ok(stamped.cancelled_detected_at);
+
+    db.prepare(`UPDATE reservations SET status = 'confirmed' WHERE id = ?`).run(resId);
+    const afterReconfirm = await runCheckinRetentionAndCleanup(db, {
+      r2Client: r2,
+      nowMs: Date.parse('2027-01-10T00:00:00Z'), // > 14 days after original glitch!
+    });
+    assert.equal(afterReconfirm.cancelledPurged, 0);
+    const cleared = db.prepare(`SELECT cancelled_detected_at, purged_at FROM checkin_submissions WHERE id = ?`).get(sub.submissionId) as {
+      cancelled_detected_at: string | null;
+      purged_at: string | null;
+    };
+    assert.equal(cleared.cancelled_detected_at, null);
+    assert.equal(cleared.purged_at, null);
+
+    // Fix #6: orphan cleanup retries on R2 failure and preserves 24h quota after success
+    const failingR2 = new MockR2();
+    failingR2.deleteObject = async () => {
+      throw new Error('R2 network error');
+    };
+    db.prepare(
+      `INSERT INTO checkin_temp_uploads (id, reservation_id, r2_key, mime_type, size_bytes, created_at)
+       VALUES ('orph-fail', ?, 'passports/2026-12/fail.jpg', 'image/jpeg', 4096, '2026-12-28 10:00:00')`
+    ).run(resId);
+    const failSweep = await runCheckinRetentionAndCleanup(db, {
+      r2Client: failingR2,
+      nowMs: Date.parse('2026-12-28T15:00:00Z'),
+    });
+    assert.equal(failSweep.r2Deleted, 0);
+    assert.equal(failSweep.orphansCleaned, 0);
+
+    const okSweep = await runCheckinRetentionAndCleanup(db, {
+      r2Client: r2,
+      nowMs: Date.parse('2026-12-28T15:00:00Z'),
+    });
+    assert.equal(okSweep.r2Deleted, 1);
+    assert.equal(okSweep.orphansCleaned, 1);
+    // Row remains as orphan_deleted tombstone inside 24h window so quota cannot be reset
+    const tombstone = db.prepare(`SELECT committed_at FROM checkin_temp_uploads WHERE id = 'orph-fail'`).get() as { committed_at: string | null } | undefined;
+    assert.equal(tombstone?.committed_at, 'orphan_deleted');
+
+    // Fix #6: verified submission blocks new presigned upload URLs with 409
+    verifyCheckinSubmission(db, resId, 'owner@str.local', Date.parse('2026-12-29T00:00:00Z'));
+    assert.throws(
+      () =>
+        createPresignedPassportUpload(
+          db,
+          resId,
+          tok.tokenVersion,
+          { contentType: 'image/jpeg', sizeBytes: 4096 },
+          { r2Client: r2, nowMs: Date.parse('2026-12-29T01:00:00Z') }
+        ),
+      (err: unknown) => err instanceof CheckinHttpError && err.statusCode === 409 && err.code === 'ALREADY_VERIFIED'
+    );
+  });
 });

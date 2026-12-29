@@ -599,7 +599,14 @@ export function createPresignedPassportUpload(
 
   const nowMs = deps.nowMs ?? Date.now();
   // Verify session is still active & reservation confirmed
-  getPublicCheckinSession(db, reservationId, tokenVersion, nowMs);
+  const session = getPublicCheckinSession(db, reservationId, tokenVersion, nowMs);
+  if (!session.canResubmit) {
+    throw new CheckinHttpError(
+      409,
+      'ALREADY_VERIFIED',
+      'Your check-in has already been verified. Uploads are closed.'
+    );
+  }
 
   const contentType = String(input.contentType || '').trim().toLowerCase();
   if (!ALLOWED_PASSPORT_MIMES.has(contentType)) {
@@ -1121,7 +1128,16 @@ export async function runCheckinRetentionAndCleanup(
     }
   };
 
-  // 1. Stamp cancelled_detected_at on any unpurged submission whose linked reservation is now cancelled
+  // 1a. Clear cancelled_detected_at if a briefly-cancelled booking returned to confirmed
+  db.prepare(
+    `UPDATE checkin_submissions
+     SET cancelled_detected_at = NULL
+     WHERE purged_at IS NULL
+       AND cancelled_detected_at IS NOT NULL
+       AND reservation_id IN (SELECT id FROM reservations WHERE status = 'confirmed')`
+  ).run();
+
+  // 1b. Stamp cancelled_detected_at on any unpurged submission whose linked reservation is now cancelled
   const stampRes = db
     .prepare(
       `UPDATE checkin_submissions
@@ -1207,13 +1223,18 @@ export async function runCheckinRetentionAndCleanup(
   };
 
   // 3. Purge ALL unpurged submissions where cancelled_detected_at <= now - 14 days
+  //    AND the linked reservation is still cancelled (or unlinked)
   const cancelCutoffIso = new Date(nowMs - CHECKIN_CANCELLED_PURGE_DAYS * 86_400_000).toISOString();
   const cancelledDue = db
     .prepare(
       `SELECT id FROM checkin_submissions
        WHERE purged_at IS NULL
          AND cancelled_detected_at IS NOT NULL
-         AND cancelled_detected_at <= ?`
+         AND cancelled_detected_at <= ?
+         AND (
+           reservation_id IS NULL
+           OR reservation_id IN (SELECT id FROM reservations WHERE status = 'cancelled')
+         )`
     )
     .all(cancelCutoffIso) as Array<{ id: number }>;
 
@@ -1236,7 +1257,9 @@ export async function runCheckinRetentionAndCleanup(
     'retention_expired'
   );
 
-  // 5. Sweep uncommitted temp uploads older than 2 hours
+  // 5. Sweep uncommitted temp uploads older than 2 hours.
+  //    Only mark cleaned after R2 delete succeeds, and keep row for 24h via committed_at='orphan_deleted'
+  //    so 2-hour sweeps cannot reset the 24h upload quota.
   const orphanCutoff = new Date(nowMs - CHECKIN_ORPHAN_TTL_MS).toISOString().replace('T', ' ').slice(0, 19);
   const orphans = db
     .prepare(
@@ -1247,13 +1270,23 @@ export async function runCheckinRetentionAndCleanup(
 
   for (const o of orphans) {
     const client = getR2();
-    if (client) {
-      await client.deleteObject(o.r2_key).catch(() => {});
+    if (!client) continue;
+    try {
+      await client.deleteObject(o.r2_key);
       stats.r2Deleted++;
+      db.prepare(`UPDATE checkin_temp_uploads SET committed_at = 'orphan_deleted' WHERE id = ?`).run(o.id);
+      stats.orphansCleaned++;
+    } catch {
+      // Leave uncommitted so the next sweep retries R2 deletion cleanly
     }
-    db.prepare(`DELETE FROM checkin_temp_uploads WHERE id = ?`).run(o.id);
-    stats.orphansCleaned++;
   }
+
+  // Prune old orphan tombstones beyond the 24h quota window (25h+)
+  const pruneCutoff = new Date(nowMs - 25 * 3_600_000).toISOString().replace('T', ' ').slice(0, 19);
+  db.prepare(
+    `DELETE FROM checkin_temp_uploads
+     WHERE committed_at = 'orphan_deleted' AND created_at <= ?`
+  ).run(pruneCutoff);
 
   return stats;
 }
@@ -1592,10 +1625,14 @@ export function exportStatutoryRegisterCsv(
     where.push('s.checkin_date <= ?');
     params.push(options.toDate);
   }
-  if (options.allowedPropertyIds && options.allowedPropertyIds.length > 0) {
-    const placeholders = options.allowedPropertyIds.map(() => '?').join(',');
-    where.push(`s.property_id IN (${placeholders})`);
-    params.push(...options.allowedPropertyIds);
+  if (Array.isArray(options.allowedPropertyIds)) {
+    if (options.allowedPropertyIds.length === 0) {
+      where.push('1 = 0');
+    } else {
+      const placeholders = options.allowedPropertyIds.map(() => '?').join(',');
+      where.push(`s.property_id IN (${placeholders})`);
+      params.push(...options.allowedPropertyIds);
+    }
   }
 
   const rows = db

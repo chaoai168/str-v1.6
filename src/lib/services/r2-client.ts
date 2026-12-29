@@ -77,7 +77,7 @@ function deriveSigningKey(secretAccessKey: string, dateStamp: string, region: st
 
 export function readR2ConfigFromEnv(): R2Config {
   const accountId = (process.env.R2_ACCOUNT_ID || process.env.CF_ACCOUNT_ID || '').trim();
-  const bucket = (process.env.R2_BUCKET_NAME || '').trim();
+  const bucket = (process.env.R2_BUCKET_NAME || process.env.R2_BUCKET || '').trim();
   const accessKeyId = (process.env.R2_ACCESS_KEY_ID || '').trim();
   const secretAccessKey = (process.env.R2_SECRET_ACCESS_KEY || '').trim();
   const endpoint = (process.env.R2_ENDPOINT || '').trim() || undefined;

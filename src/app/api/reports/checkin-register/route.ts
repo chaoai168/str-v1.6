@@ -8,6 +8,9 @@ import { CheckinNotConfiguredError, todayJstDate } from '@/lib/services/checkin-
 export async function GET(req: NextRequest) {
   try {
     const user = await requireRequestUser();
+    if (user.role === 'cleaner') {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    }
     const url = req.nextUrl;
     const propParam = url.searchParams.get('propertyId');
     const fromDate = url.searchParams.get('from');

@@ -60,26 +60,41 @@ async function loadImageSource(file: File): Promise<{ width: number; height: num
 }
 
 /**
- * Checks a small sample of pixels on the rendered canvas to catch iOS 48 MP HEIF black-canvas OOM failures.
+ * Downsamples the rendered canvas onto a tiny 64x64 canvas and rejects solid-white,
+ * solid-black, or near-zero-variance images (catches failed iOS 48 MP HEIF draws without
+ * allocating a full-resolution ImageData buffer).
  */
-function isCanvasAllBlackOrTransparent(ctx: CanvasRenderingContext2D, w: number, h: number): boolean {
+function isCanvasBlankOrFlat(sourceCanvas: HTMLCanvasElement): boolean {
   try {
-    const sampleW = Math.min(w, 64);
-    const sampleH = Math.min(h, 64);
-    const stepX = Math.max(1, Math.floor(w / sampleW));
-    const stepY = Math.max(1, Math.floor(h / sampleH));
-    const data = ctx.getImageData(0, 0, w, h).data;
-    let nonZero = 0;
-    for (let y = 0; y < h; y += stepY) {
-      for (let x = 0; x < w; x += stepX) {
-        const idx = (y * w + x) * 4;
-        if (data[idx] > 4 || data[idx + 1] > 4 || data[idx + 2] > 4) {
-          nonZero++;
-          if (nonZero >= 5) return false;
-        }
-      }
+    const sample = document.createElement('canvas');
+    sample.width = 64;
+    sample.height = 64;
+    const sCtx = sample.getContext('2d');
+    if (!sCtx) return false;
+    sCtx.drawImage(sourceCanvas, 0, 0, 64, 64);
+    const data = sCtx.getImageData(0, 0, 64, 64).data;
+
+    let minLum = 255;
+    let maxLum = 0;
+    let nonBlack = 0;
+    let nonWhite = 0;
+
+    for (let i = 0; i < data.length; i += 4) {
+      const r = data[i];
+      const g = data[i + 1];
+      const b = data[i + 2];
+      const lum = Math.round(0.299 * r + 0.587 * g + 0.114 * b);
+      if (lum < minLum) minLum = lum;
+      if (lum > maxLum) maxLum = lum;
+      if (r > 4 || g > 4 || b > 4) nonBlack++;
+      if (r < 251 || g < 251 || b < 251) nonWhite++;
     }
-    return true;
+
+    // Reject all-black, all-white, or flat single-color canvas (contrast range < 8)
+    if (nonBlack < 5 || nonWhite < 5 || maxLum - minLum < 8) {
+      return true;
+    }
+    return false;
   } catch {
     return false;
   }
@@ -143,7 +158,7 @@ export async function preparePassportFile(file: File, t: CheckinStrings): Promis
     ctx.fillRect(0, 0, targetW, targetH);
     source.draw(ctx, targetW, targetH);
 
-    if (isCanvasAllBlackOrTransparent(ctx, targetW, targetH)) {
+    if (isCanvasBlankOrFlat(canvas)) {
       throw new Error(t.errBlankImage);
     }
 

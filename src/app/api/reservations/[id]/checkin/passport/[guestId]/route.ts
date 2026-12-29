@@ -20,6 +20,9 @@ export async function GET(
 ) {
   try {
     const user = await requireRequestUser();
+    if (user.role === 'cleaner') {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    }
     const { id, guestId } = await ctx.params;
     const resId = Number(id);
     const gId = Number(guestId);

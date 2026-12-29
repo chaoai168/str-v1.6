@@ -23,6 +23,9 @@ function loadReservationPropertyId(resId: number): number | null {
 export async function GET(_request: Request, ctx: { params: Promise<{ id: string }> }) {
   try {
     const user = await requireRequestUser();
+    if (user.role === 'cleaner') {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    }
     const { id } = await ctx.params;
     const resId = Number(id);
     if (!Number.isInteger(resId) || resId <= 0) {
@@ -55,6 +58,9 @@ export async function GET(_request: Request, ctx: { params: Promise<{ id: string
 export async function POST(request: Request, ctx: { params: Promise<{ id: string }> }) {
   try {
     const user = await requireRequestUser();
+    if (user.role === 'cleaner') {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    }
     const { id } = await ctx.params;
     const resId = Number(id);
     if (!Number.isInteger(resId) || resId <= 0) {
