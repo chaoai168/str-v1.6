@@ -5,6 +5,7 @@ import { dispatchGuestMessage, isBeds24Configured, runIncrementalSync, syncMessa
 import { emitAppEvent } from './events';
 import { runSerializedForReservation } from './jobs';
 import { maybeRunDailyAvailabilityWindows } from './availability-window';
+import { runCheckinRetentionAndCleanup } from './checkin';
 import { maybeRunDailyIntegrityCheck } from './integrity';
 import { maybeRunScheduledLocalBackup } from './mirror';
 import { maybeSyncPier6ResLookup } from './pier6-lookup';
@@ -151,6 +152,8 @@ export async function processScheduledAutoSends(db: DatabaseSync, nowMs = Date.n
       const vars = buildReservationTemplateVars(
         prop,
         {
+          id: b.id,
+          status: b.status,
           guest_first: b.guest_first,
           guest_last: b.guest_last,
           checkin: b.checkin,
@@ -161,7 +164,8 @@ export async function processScheduledAutoSends(db: DatabaseSync, nowMs = Date.n
           adults: b.act_ttl !== null && b.act_ttl !== undefined ? b.act_ttl : b.adults,
           children: b.act_ttl !== null && b.act_ttl !== undefined ? 0 : b.children,
         },
-        b.guest_lang || 'en'
+        b.guest_lang || 'en',
+        { db }
       );
       const { rendered, unresolved } = renderTemplateBody(resolved.template.body, vars);
       if (unresolved.length > 0) continue;
@@ -294,6 +298,7 @@ export function rescheduleBackgroundTasks(): SchedulerStatus {
       await maybeRunDailyAvailabilityWindows(conn);
       void maybeSyncPier6ResLookup(conn);
       void maybeSyncBeds24Reviews(conn);
+      void runCheckinRetentionAndCleanup(conn).catch(() => {});
       st.lastSyncAt = new Date().toISOString();
       const sent = await processScheduledAutoSends(conn);
       if (sent > 0) st.lastAutoSendAt = new Date().toISOString();

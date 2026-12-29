@@ -173,9 +173,14 @@ export function formatGuestDate(isoDate: string | null | undefined, language: Me
   return `${d} ${EN_MONTHS[m - 1]} ${y} (${EN_WEEKDAYS[dow]})`;
 }
 
+import { ensureCheckinTokenForReservation } from './checkin';
+import { isCheckinCryptoConfigured } from './checkin-crypto';
+
 export function buildReservationTemplateVars(
   property: PropertyRecord,
   reservation: {
+    id?: number;
+    status?: string;
     guest_first: string;
     guest_last: string;
     checkin: string;
@@ -186,7 +191,8 @@ export function buildReservationTemplateVars(
     adults: number;
     children: number;
   },
-  language: MessageLang = 'en'
+  language: MessageLang = 'en',
+  options?: { db?: DatabaseSync }
 ): Record<string, string | number> {
   let propVars: Record<string, string | number> = {};
   try {
@@ -199,6 +205,26 @@ export function buildReservationTemplateVars(
     language === 'ja'
       ? String(propVars.property_display_name_ja || property.name_ja || property.name_en)
       : String(propVars.property_name || property.name_en);
+
+  let checkinUrl = '';
+  let checkinCode = '';
+  if (
+    options?.db &&
+    typeof reservation.id === 'number' &&
+    reservation.status === 'confirmed' &&
+    isCheckinCryptoConfigured()
+  ) {
+    try {
+      const tokenInfo = ensureCheckinTokenForReservation(options.db, reservation.id);
+      if (tokenInfo) {
+        checkinUrl = tokenInfo.checkinUrl;
+        checkinCode = tokenInfo.shortCode;
+      }
+    } catch {
+      checkinUrl = '';
+      checkinCode = '';
+    }
+  }
 
   return {
     ...propVars,
@@ -222,6 +248,8 @@ export function buildReservationTemplateVars(
     reservation_no: reservation.reservation_no,
     ota: reservation.ota,
     guests: reservation.adults + reservation.children,
+    checkin_url: checkinUrl,
+    checkin_code: checkinCode,
   };
 }
 

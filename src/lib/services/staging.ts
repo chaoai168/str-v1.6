@@ -365,6 +365,7 @@ export function reRenderStagedDrafts(db: DatabaseSync, reservationId: number, ac
     | {
         id: number;
         prop_id: number;
+        status: string;
         guest_first: string;
         guest_last: string;
         guest_lang: MessageLang;
@@ -398,6 +399,8 @@ export function reRenderStagedDrafts(db: DatabaseSync, reservationId: number, ac
     const vars = buildReservationTemplateVars(
       prop,
       {
+        id: res.id,
+        status: res.status,
         guest_first: res.guest_first,
         guest_last: res.guest_last,
         checkin: res.checkin,
@@ -408,7 +411,8 @@ export function reRenderStagedDrafts(db: DatabaseSync, reservationId: number, ac
         adults: res.act_ttl ?? res.adults,
         children: res.act_ttl ? 0 : res.children,
       },
-      res.guest_lang
+      res.guest_lang,
+      { db }
     );
     const { rendered } = renderTemplateBody(resolved.template.body, vars);
     db.prepare(

@@ -1033,6 +1033,91 @@ export const MIGRATIONS: Migration[] = [
         WHERE reminder_at_jst IS NOT NULL AND reminder_sent_at IS NULL;
     `,
   },
+  {
+    version: 22,
+    name: 'guest_checkin_v1',
+    sql: `
+      CREATE TABLE IF NOT EXISTS checkin_tokens (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        reservation_id INTEGER NOT NULL UNIQUE REFERENCES reservations(id) ON DELETE CASCADE,
+        token_version INTEGER NOT NULL DEFAULT 1,
+        token_hash TEXT NOT NULL UNIQUE,
+        short_code TEXT NOT NULL UNIQUE,
+        expires_at TEXT NOT NULL,
+        revoked_at TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_checkin_tokens_hash ON checkin_tokens(token_hash);
+      CREATE INDEX IF NOT EXISTS idx_checkin_tokens_short_code ON checkin_tokens(short_code);
+
+      CREATE TABLE IF NOT EXISTS checkin_submissions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        reservation_id INTEGER REFERENCES reservations(id) ON DELETE SET NULL,
+        property_id INTEGER REFERENCES properties(id) ON DELETE SET NULL,
+        property_code TEXT NOT NULL,
+        property_name TEXT NOT NULL,
+        permit_no TEXT NOT NULL DEFAULT '',
+        reservation_no TEXT NOT NULL,
+        checkin_date TEXT NOT NULL,
+        checkout_date TEXT NOT NULL,
+        version INTEGER NOT NULL DEFAULT 1,
+        is_latest INTEGER NOT NULL DEFAULT 1 CHECK (is_latest IN (0, 1)),
+        status TEXT NOT NULL DEFAULT 'submitted' CHECK (status IN ('submitted', 'verified', 'reopened')),
+        locale TEXT NOT NULL DEFAULT 'en',
+        reported_guest_count INTEGER NOT NULL DEFAULT 1,
+        consent_version TEXT NOT NULL DEFAULT 'v1',
+        consent_accepted_at TEXT NOT NULL,
+        idempotency_key TEXT UNIQUE,
+        submitted_ip_hash TEXT,
+        submitted_at TEXT NOT NULL DEFAULT (datetime('now')),
+        verified_by TEXT,
+        verified_at TEXT,
+        cancelled_detected_at TEXT,
+        retain_until TEXT NOT NULL,
+        purged_at TEXT
+      );
+
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_checkin_sub_latest_res
+        ON checkin_submissions(reservation_id)
+        WHERE is_latest = 1 AND reservation_id IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS idx_checkin_sub_res ON checkin_submissions(reservation_id, version DESC);
+      CREATE INDEX IF NOT EXISTS idx_checkin_sub_retain ON checkin_submissions(retain_until) WHERE purged_at IS NULL;
+      CREATE INDEX IF NOT EXISTS idx_checkin_sub_cancelled ON checkin_submissions(cancelled_detected_at) WHERE purged_at IS NULL AND cancelled_detected_at IS NOT NULL;
+
+      CREATE TABLE IF NOT EXISTS checkin_guests (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        submission_id INTEGER NOT NULL REFERENCES checkin_submissions(id) ON DELETE CASCADE,
+        guest_index INTEGER NOT NULL,
+        residency TEXT NOT NULL CHECK (residency IN ('jp_resident', 'non_resident')),
+        nationality TEXT NOT NULL,
+        full_name_enc TEXT NOT NULL,
+        address_enc TEXT NOT NULL,
+        contact_enc TEXT NOT NULL,
+        passport_no_enc TEXT,
+        passport_r2_key TEXT,
+        passport_mime TEXT,
+        passport_size_bytes INTEGER,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        UNIQUE(submission_id, guest_index)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_checkin_guests_sub ON checkin_guests(submission_id);
+
+      CREATE TABLE IF NOT EXISTS checkin_temp_uploads (
+        id TEXT PRIMARY KEY,
+        reservation_id INTEGER NOT NULL REFERENCES reservations(id) ON DELETE CASCADE,
+        r2_key TEXT NOT NULL UNIQUE,
+        mime_type TEXT NOT NULL,
+        size_bytes INTEGER NOT NULL,
+        committed_at TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_checkin_temp_res_created ON checkin_temp_uploads(reservation_id, created_at);
+      CREATE INDEX IF NOT EXISTS idx_checkin_temp_uncommitted ON checkin_temp_uploads(created_at) WHERE committed_at IS NULL;
+    `,
+  },
 ];
 
 export function runMigrations(db: DatabaseSync): void {

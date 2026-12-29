@@ -392,6 +392,8 @@ export function renderReservationTemplate(
   const vars = buildReservationTemplateVars(
     prop,
     {
+      id: res.id,
+      status: String(res.status || ''),
       guest_first: res.guest_first,
       guest_last: res.guest_last,
       checkin: res.checkin,
@@ -402,7 +404,8 @@ export function renderReservationTemplate(
       adults: res.adults,
       children: res.children,
     },
-    language
+    language,
+    { db }
   );
 
   const { rendered, unresolved } = renderTemplateBody(resolved.template.body, vars);

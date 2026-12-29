@@ -5,17 +5,18 @@
  */
 
 export async function register() {
-  if (process.env.NEXT_RUNTIME !== 'nodejs') return;
-  if (process.env.NEXT_PHASE === 'phase-production-build') return;
-  if (process.env.NODE_ENV === 'test' || process.env.STR_DB_PATH?.includes('str-unified-test-')) return;
+  if (process.env.NEXT_RUNTIME === 'nodejs') {
+    if (process.env.NEXT_PHASE === 'phase-production-build') return;
+    if (process.env.NODE_ENV === 'test' || process.env.STR_DB_PATH?.includes('str-unified-test-')) return;
 
-  try {
-    const { getDb, recoverInterruptedOperations } = await import('@/lib/db');
-    const { ensureBackgroundScheduler } = await import('@/lib/services/scheduler');
-    const db = getDb();
-    recoverInterruptedOperations(db);
-    ensureBackgroundScheduler();
-  } catch (err) {
-    console.error('[instrumentation] failed to boot background scheduler:', err);
+    try {
+      const { getDb, recoverInterruptedOperations } = await import('@/lib/db');
+      const { ensureBackgroundScheduler } = await import('@/lib/services/scheduler');
+      const db = getDb();
+      recoverInterruptedOperations(db);
+      ensureBackgroundScheduler();
+    } catch (err) {
+      console.error('[instrumentation] failed to boot background scheduler:', err);
+    }
   }
 }

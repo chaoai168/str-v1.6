@@ -64,6 +64,8 @@ Wants=network-online.target
 Type=simple
 User=$APP_USER
 WorkingDirectory=$APP_DIR
+# root:root 600 — loaded by systemd before dropping privileges (never backed up to Google Drive)
+EnvironmentFile=-$CFG_DIR/checkin.env
 Environment=NODE_ENV=production
 Environment=PORT=3140
 Environment=HOSTNAME=127.0.0.1
@@ -103,7 +105,7 @@ sqlite3 /opt/str-v1.5/data/str-unified.sqlite ".backup '${TMP}'"
 gzip -f "${TMP}"
 if rclone listremotes | grep -q '^gdrive:'; then
   rclone copy "${TMP}.gz" gdrive:STR-V15-Backups/ --transfers 1
-  rclone delete gdrive:STR-V15-Backups/ --min-age 30d
+  rclone delete gdrive:STR-V15-Backups/ --min-age 30d --drive-use-trash=false
 fi
 rm -f "${TMP}.gz"
 EOF
