@@ -14,6 +14,7 @@ import {
   getCheckinPiiKey,
   getCheckinTokenSecret,
   hashCheckinToken,
+  isCheckinCryptoConfigured,
   normalizeShortCode,
   todayJstDate,
 } from './checkin-crypto';
@@ -1256,3 +1257,426 @@ export async function runCheckinRetentionAndCleanup(
 
   return stats;
 }
+
+// ============================================================================
+// Phase 3: Authenticated Host Ops Service Functions & Statutory Register CSV
+// ============================================================================
+
+export interface HostCheckinGuest {
+  id: number;
+  guestIndex: number;
+  residency: 'jp_resident' | 'non_resident';
+  nationality: string;
+  fullName: string;
+  address: string;
+  contact: string;
+  passportNo: string | null;
+  hasPassportFile: boolean;
+  passportMime: string | null;
+  passportSizeBytes: number | null;
+}
+
+export interface HostCheckinSubmission {
+  id: number;
+  version: number;
+  status: 'submitted' | 'verified' | 'reopened';
+  locale: string;
+  reportedGuestCount: number;
+  submittedAt: string;
+  verifiedBy: string | null;
+  verifiedAt: string | null;
+  retainUntil: string;
+  purgedAt: string | null;
+  guests: HostCheckinGuest[];
+}
+
+export interface HostCheckinSummary {
+  configured: boolean;
+  reservationId: number;
+  reservationStatus: string;
+  status: 'none' | 'pending' | 'submitted' | 'verified' | 'reopened';
+  checkinUrl: string | null;
+  shortCode: string | null;
+  expiresAt: string | null;
+  tokenVersion: number | null;
+  submission: HostCheckinSubmission | null;
+}
+
+function safeDecryptHostPii(val: string | null | undefined): string {
+  if (!val) return '';
+  if (val === '[PURGED]' || val === '[SUPERSEDED]') return val;
+  try {
+    return decryptPii(val);
+  } catch {
+    return '[UNREADABLE]';
+  }
+}
+
+export function getHostCheckinSummary(
+  db: DatabaseSync,
+  reservationId: number,
+  actorEmail?: string
+): HostCheckinSummary | null {
+  const res = db
+    .prepare(`SELECT id, status, checkout FROM reservations WHERE id = ?`)
+    .get(reservationId) as { id: number; status: string; checkout: string } | undefined;
+  if (!res) return null;
+
+  const configured = isCheckinCryptoConfigured();
+  let checkinUrl: string | null = null;
+  let shortCode: string | null = null;
+  let expiresAt: string | null = null;
+  let tokenVersion: number | null = null;
+
+  const tok = db
+    .prepare(
+      `SELECT token_version, short_code, expires_at, revoked_at
+       FROM checkin_tokens
+       WHERE reservation_id = ?`
+    )
+    .get(reservationId) as
+    | { token_version: number; short_code: string; expires_at: string; revoked_at: string | null }
+    | undefined;
+
+  if (configured && tok && !tok.revoked_at && res.status === 'confirmed') {
+    const rawToken = deriveCheckinToken(reservationId, tok.token_version);
+    checkinUrl = `${getCheckinBaseUrl()}/c/${rawToken}`;
+    shortCode = tok.short_code;
+    expiresAt = tok.expires_at;
+    tokenVersion = tok.token_version;
+  }
+
+  const latest = db
+    .prepare(
+      `SELECT id, version, status, locale, reported_guest_count, submitted_at,
+              verified_by, verified_at, retain_until, purged_at
+       FROM checkin_submissions
+       WHERE reservation_id = ? AND is_latest = 1`
+    )
+    .get(reservationId) as
+    | {
+        id: number;
+        version: number;
+        status: 'submitted' | 'verified' | 'reopened';
+        locale: string;
+        reported_guest_count: number;
+        submitted_at: string;
+        verified_by: string | null;
+        verified_at: string | null;
+        retain_until: string;
+        purged_at: string | null;
+      }
+    | undefined;
+
+  let submission: HostCheckinSubmission | null = null;
+  if (latest) {
+    const guestRows = db
+      .prepare(
+        `SELECT id, guest_index, residency, nationality,
+                full_name_enc, address_enc, contact_enc,
+                passport_no_enc, passport_r2_key, passport_mime, passport_size_bytes
+         FROM checkin_guests
+         WHERE submission_id = ?
+         ORDER BY guest_index ASC`
+      )
+      .all(latest.id) as Array<{
+      id: number;
+      guest_index: number;
+      residency: 'jp_resident' | 'non_resident';
+      nationality: string;
+      full_name_enc: string;
+      address_enc: string;
+      contact_enc: string;
+      passport_no_enc: string | null;
+      passport_r2_key: string | null;
+      passport_mime: string | null;
+      passport_size_bytes: number | null;
+    }>;
+
+    submission = {
+      id: latest.id,
+      version: latest.version,
+      status: latest.status,
+      locale: latest.locale,
+      reportedGuestCount: latest.reported_guest_count,
+      submittedAt: latest.submitted_at,
+      verifiedBy: latest.verified_by,
+      verifiedAt: latest.verified_at,
+      retainUntil: latest.retain_until,
+      purgedAt: latest.purged_at,
+      guests: guestRows.map((g) => ({
+        id: g.id,
+        guestIndex: g.guest_index,
+        residency: g.residency,
+        nationality: g.nationality,
+        fullName: configured ? safeDecryptHostPii(g.full_name_enc) : '[LOCKED]',
+        address: configured ? safeDecryptHostPii(g.address_enc) : '[LOCKED]',
+        contact: configured ? safeDecryptHostPii(g.contact_enc) : '[LOCKED]',
+        passportNo: g.passport_no_enc
+          ? configured
+            ? safeDecryptHostPii(g.passport_no_enc)
+            : '[LOCKED]'
+          : null,
+        hasPassportFile: Boolean(g.passport_r2_key),
+        passportMime: g.passport_mime,
+        passportSizeBytes: g.passport_size_bytes,
+      })),
+    };
+
+    if (actorEmail) {
+      recordAudit(db, actorEmail, 'checkin_viewed', 'reservation', reservationId, null, {
+        submissionId: latest.id,
+      });
+    }
+  }
+
+  const status: HostCheckinSummary['status'] = latest
+    ? latest.status
+    : checkinUrl
+      ? 'pending'
+      : 'none';
+
+  return {
+    configured,
+    reservationId,
+    reservationStatus: res.status,
+    status,
+    checkinUrl,
+    shortCode,
+    expiresAt,
+    tokenVersion,
+    submission,
+  };
+}
+
+export function verifyCheckinSubmission(
+  db: DatabaseSync,
+  reservationId: number,
+  actorEmail: string,
+  nowMs = Date.now()
+): { submissionId: number; status: 'verified'; verifiedAt: string } {
+  const latest = db
+    .prepare(
+      `SELECT id, status, purged_at
+       FROM checkin_submissions
+       WHERE reservation_id = ? AND is_latest = 1`
+    )
+    .get(reservationId) as { id: number; status: string; purged_at: string | null } | undefined;
+
+  if (!latest || latest.purged_at) {
+    throw new CheckinHttpError(404, 'NO_SUBMISSION', 'No active check-in submission found.');
+  }
+
+  const nowIso = new Date(nowMs).toISOString();
+  db.prepare(
+    `UPDATE checkin_submissions
+     SET status = 'verified', verified_by = ?, verified_at = ?
+     WHERE id = ?`
+  ).run(actorEmail, nowIso, latest.id);
+
+  recordAudit(db, actorEmail, 'checkin_verified', 'reservation', reservationId, null, {
+    submissionId: latest.id,
+  });
+
+  return { submissionId: latest.id, status: 'verified', verifiedAt: nowIso };
+}
+
+export function reopenCheckinSubmission(
+  db: DatabaseSync,
+  reservationId: number,
+  actorEmail: string
+): { submissionId: number; status: 'reopened' } {
+  const latest = db
+    .prepare(
+      `SELECT id, status, purged_at
+       FROM checkin_submissions
+       WHERE reservation_id = ? AND is_latest = 1`
+    )
+    .get(reservationId) as { id: number; status: string; purged_at: string | null } | undefined;
+
+  if (!latest || latest.purged_at) {
+    throw new CheckinHttpError(404, 'NO_SUBMISSION', 'No active check-in submission found.');
+  }
+
+  db.prepare(
+    `UPDATE checkin_submissions
+     SET status = 'reopened', verified_by = NULL, verified_at = NULL
+     WHERE id = ?`
+  ).run(latest.id);
+
+  recordAudit(db, actorEmail, 'checkin_reopened', 'reservation', reservationId, null, {
+    submissionId: latest.id,
+  });
+
+  return { submissionId: latest.id, status: 'reopened' };
+}
+
+export function getHostPassportFileMeta(
+  db: DatabaseSync,
+  reservationId: number,
+  guestId: number
+): { r2Key: string; mime: string; sizeBytes: number; fileName: string; submissionId: number } | null {
+  const row = db
+    .prepare(
+      `SELECT g.passport_r2_key, g.passport_mime, g.passport_size_bytes, g.guest_index,
+              s.id AS submission_id, s.reservation_no, s.purged_at
+       FROM checkin_guests g
+       JOIN checkin_submissions s ON s.id = g.submission_id
+       WHERE g.id = ? AND s.reservation_id = ? AND s.is_latest = 1`
+    )
+    .get(guestId, reservationId) as
+    | {
+        passport_r2_key: string | null;
+        passport_mime: string | null;
+        passport_size_bytes: number | null;
+        guest_index: number;
+        submission_id: number;
+        reservation_no: string;
+        purged_at: string | null;
+      }
+    | undefined;
+
+  if (!row || row.purged_at || !row.passport_r2_key) return null;
+
+  const mime = row.passport_mime || 'application/octet-stream';
+  const ext = mimeToExt(mime);
+  const safeRef = row.reservation_no.replace(/[^A-Za-z0-9_-]/g, '_');
+  return {
+    r2Key: row.passport_r2_key,
+    mime,
+    sizeBytes: row.passport_size_bytes || 0,
+    fileName: `passport-${safeRef}-guest${row.guest_index}.${ext}`,
+    submissionId: row.submission_id,
+  };
+}
+
+function escapeCsvCell(value: string | number | null | undefined): string {
+  let s = String(value ?? '');
+  // Neutralize spreadsheet formula injection
+  if (/^[=+\-@\t\r]/.test(s)) {
+    s = `'${s}`;
+  }
+  if (/[",\r\n]/.test(s)) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
+}
+
+/**
+ * Exports Japan Ryokan-gyo Law statutory guest register as UTF-8 BOM CSV for Public Health Center audits.
+ * Only includes latest unpurged submissions; respects property-level access control.
+ */
+export function exportStatutoryRegisterCsv(
+  db: DatabaseSync,
+  options: {
+    propertyId?: number | null;
+    fromDate?: string | null;
+    toDate?: string | null;
+    allowedPropertyIds?: number[] | null;
+  } = {}
+): string {
+  getCheckinPiiKey();
+
+  const where: string[] = ['s.is_latest = 1', 's.purged_at IS NULL'];
+  const params: Array<string | number> = [];
+
+  if (options.propertyId) {
+    where.push('s.property_id = ?');
+    params.push(options.propertyId);
+  }
+  if (options.fromDate) {
+    where.push('s.checkin_date >= ?');
+    params.push(options.fromDate);
+  }
+  if (options.toDate) {
+    where.push('s.checkin_date <= ?');
+    params.push(options.toDate);
+  }
+  if (options.allowedPropertyIds && options.allowedPropertyIds.length > 0) {
+    const placeholders = options.allowedPropertyIds.map(() => '?').join(',');
+    where.push(`s.property_id IN (${placeholders})`);
+    params.push(...options.allowedPropertyIds);
+  }
+
+  const rows = db
+    .prepare(
+      `SELECT s.property_name, s.permit_no, s.reservation_no, s.checkin_date, s.checkout_date,
+              s.status, s.submitted_at, s.verified_by, s.retain_until,
+              g.guest_index, g.residency, g.nationality,
+              g.full_name_enc, g.address_enc, g.contact_enc,
+              g.passport_no_enc, g.passport_r2_key
+       FROM checkin_submissions s
+       JOIN checkin_guests g ON g.submission_id = s.id
+       WHERE ${where.join(' AND ')}
+       ORDER BY s.checkin_date DESC, s.id DESC, g.guest_index ASC`
+    )
+    .all(...params) as Array<{
+    property_name: string;
+    permit_no: string;
+    reservation_no: string;
+    checkin_date: string;
+    checkout_date: string;
+    status: string;
+    submitted_at: string;
+    verified_by: string | null;
+    retain_until: string;
+    guest_index: number;
+    residency: string;
+    nationality: string;
+    full_name_enc: string;
+    address_enc: string;
+    contact_enc: string;
+    passport_no_enc: string | null;
+    passport_r2_key: string | null;
+  }>;
+
+  const headers = [
+    'Property',
+    'Permit No',
+    'Booking Ref',
+    'Check-In',
+    'Check-Out',
+    'Status',
+    'Submitted At',
+    'Verified By',
+    'Guest #',
+    'Residency',
+    'Nationality',
+    'Full Name',
+    'Address',
+    'Contact',
+    'Passport No',
+    'Passport Copy On File',
+    'Retain Until',
+  ];
+
+  const lines = [headers.map(escapeCsvCell).join(',')];
+  for (const r of rows) {
+    lines.push(
+      [
+        r.property_name,
+        r.permit_no,
+        r.reservation_no,
+        r.checkin_date,
+        r.checkout_date,
+        r.status,
+        r.submitted_at,
+        r.verified_by || '',
+        r.guest_index,
+        r.residency === 'jp_resident' ? 'Resident in Japan' : 'Overseas Visitor',
+        r.nationality,
+        safeDecryptHostPii(r.full_name_enc),
+        safeDecryptHostPii(r.address_enc),
+        safeDecryptHostPii(r.contact_enc),
+        r.passport_no_enc ? safeDecryptHostPii(r.passport_no_enc) : '',
+        r.passport_r2_key ? 'Yes' : 'No',
+        r.retain_until,
+      ]
+        .map(escapeCsvCell)
+        .join(',')
+    );
+  }
+
+  return `\uFEFF${lines.join('\r\n')}\r\n`;
+}
+

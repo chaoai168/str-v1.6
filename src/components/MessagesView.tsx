@@ -14,6 +14,7 @@ import { extractAiInstructionFromCompose } from '@/lib/ai-instruction';
 import { reconcileComposeWithServer, type LocalComposeEntry } from '@/lib/compose-reconciliation';
 import { t } from '@/lib/i18n';
 import { formatReceivedJst } from '@/lib/date-jst';
+import { CheckinReservationRow } from './CheckinDrawerModal';
 import {
   CLEAN_VALUES,
   TEMPLATE_KEYS,
@@ -1843,6 +1844,13 @@ export function MessagesView({
                     className="apple-input w-full px-2 py-0.5 text-xs"
                   />
                 </dd>
+
+                <CheckinReservationRow
+                  reservationId={activeRes.id}
+                  propertyId={activeRes.property_id}
+                  reservationStatus={activeRes.status}
+                  onToast={(msg) => showBrief(msg)}
+                />
 
                 <dt
                   className="self-start pt-1 flex items-center gap-1.5"
