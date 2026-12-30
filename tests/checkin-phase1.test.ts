@@ -350,7 +350,7 @@ describe('Guest Pre-Arrival Check-In Phase 1 (Security, R2, DB & Lifecycle)', ()
         'en',
         { db }
       );
-      assert.equal(confirmedVars.checkin_url, t1.checkinUrl);
+      assert.equal(confirmedVars.checkin_url, `${t1.checkinUrl}?lang=en`);
       assert.equal(confirmedVars.checkin_code, t1.shortCode);
 
       const cancelledVars = buildReservationTemplateVars(

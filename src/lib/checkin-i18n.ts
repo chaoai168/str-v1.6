@@ -11,15 +11,14 @@ export const CHECKIN_LOCALES: Array<{ code: CheckinLocale; label: string }> = [
 export interface CheckinStrings {
   brandTitle: string;
   pageTitle: string;
-  trustBadge: string;
   noPaymentNote: string;
   legalBasisShort: string;
   webviewTip: string;
   loadingSession: string;
   fallbackTitle: string;
   fallbackSubtitle: string;
-  codeLabel: string;
-  codePlaceholder: string;
+  reservationNoLabel: string;
+  reservationNoPlaceholder: string;
   checkinDateLabel: string;
   continueBtn: string;
   lookupError: string;
@@ -27,12 +26,11 @@ export interface CheckinStrings {
   expiredSubtitle: string;
   emergencyLabel: string;
   stayLabel: string;
+  nightSingular: string;
   nightsSuffix: string;
   guestsLabel: string;
   addGuestBtn: string;
-  removeGuestBtn: string;
   guestCardTitle: string;
-  residencyLabel: string;
   residencyJp: string;
   residencyOverseas: string;
   residencyJpHint: string;
@@ -45,8 +43,6 @@ export interface CheckinStrings {
   addressPlaceholder: string;
   contactLabel: string;
   contactPlaceholder: string;
-  passportNoLabel: string;
-  passportNoPlaceholder: string;
   passportPhotoLabel: string;
   passportUploadBtn: string;
   passportReplaceBtn: string;
@@ -74,7 +70,6 @@ export interface CheckinStrings {
   errFullName: string;
   errAddress: string;
   errContact: string;
-  errPassportNo: string;
   errPassportFile: string;
   errHeicUnsupported: string;
   errFileTooLarge: string;
@@ -87,45 +82,41 @@ export interface CheckinStrings {
 
 export const CHECKIN_STRINGS: Record<CheckinLocale, CheckinStrings> = {
   en: {
-    brandTitle: 'HOKKAIDO SEASONS',
-    pageTitle: 'Pre-Arrival Guest Check-In',
-    trustBadge: 'Official Guest Registration · No payment required',
+    brandTitle: 'Hokkaido Seasons Check-In',
+    pageTitle: 'Hokkaido Seasons Check-In',
     noPaymentNote: 'We never ask for credit cards or payment on this page.',
-    legalBasisShort: 'Required by Japan Hotel Business Act (Ryokan-gyo Law Art. 6). Encrypted & stored privately.',
+    legalBasisShort: 'Required by Japan Hotel Business Act (Ryokan-gyoho) Art. 6.',
     webviewTip: 'Using an app browser? If photo upload stalls, open this link in Safari or Chrome.',
     loadingSession: 'Loading your reservation…',
-    fallbackTitle: 'Enter Booking Code',
-    fallbackSubtitle: 'Enter the 6-character code from your message and your check-in date.',
-    codeLabel: 'Check-In Code',
-    codePlaceholder: 'e.g. K7P-492',
+    fallbackTitle: 'Enter Reservation Detail',
+    fallbackSubtitle: 'Enter your booking reservation number and check-in date.',
+    reservationNoLabel: 'Reservation Number',
+    reservationNoPlaceholder: 'e.g. 5295361745 or HMQC23W3HY',
     checkinDateLabel: 'Check-In Date',
     continueBtn: 'Continue',
-    lookupError: 'Code or check-in date did not match. Please check your booking message.',
+    lookupError: 'Reservation number or check-in date did not match. Please check your booking confirmation.',
     expiredTitle: 'Check-In Link Unavailable',
     expiredSubtitle: 'This link has expired or is no longer active. Please message us via your booking platform.',
     emergencyLabel: 'Need help?',
     stayLabel: 'Stay',
+    nightSingular: 'night',
     nightsSuffix: 'nights',
     guestsLabel: 'Guests (incl. children & infants)',
     addGuestBtn: 'Add Guest',
-    removeGuestBtn: 'Remove',
     guestCardTitle: 'Guest',
-    residencyLabel: 'Residency Status',
-    residencyJp: 'Resident in Japan',
+    residencyJp: 'Japan Resident',
     residencyOverseas: 'Overseas Visitor',
-    residencyJpHint: 'Address in Japan (no passport photo needed)',
-    residencyOverseasHint: 'No address in Japan (passport required for non-Japanese)',
+    residencyJpHint: 'Residential Address in Japan',
+    residencyOverseasHint: 'Residential Address outside Japan',
     nationalityLabel: 'Nationality',
-    nationalityPlaceholder: 'e.g. Japan, Australia, Singapore',
+    nationalityPlaceholder: 'e.g. Japan, Australia',
     fullNameLabel: 'Full Name (as on ID / Passport)',
     fullNamePlaceholder: 'e.g. Taro Yamada',
     addressLabel: 'Residential Address',
     addressPlaceholder: 'Street, City, Country',
     contactLabel: 'Phone or Email',
-    contactPlaceholder: '+81 90-1234-5678 or email',
-    passportNoLabel: 'Passport Number',
-    passportNoPlaceholder: 'e.g. E1234567A',
-    passportPhotoLabel: 'Passport Photo Page (Image or PDF)',
+    contactPlaceholder: 'Phone or email',
+    passportPhotoLabel: 'Passport Photo Page',
     passportUploadBtn: 'Upload Photo or PDF',
     passportReplaceBtn: 'Replace File',
     passportUploading: 'Compressing & uploading…',
@@ -138,7 +129,7 @@ export const CHECKIN_STRINGS: Record<CheckinLocale, CheckinStrings> = {
     backToEditBtn: 'Back to Edit',
     submitBtn: 'Submit Check-In',
     submittingBtn: 'Submitting…',
-    consentText: 'I confirm these details are accurate for Japan statutory guest registration (Ryokan-gyo Law) and consent to secure encrypted storage for the legally required 3-year period.',
+    consentText: 'I confirm these details are accurate for Japan statutory guest registration (Ryokan-gyoho Art. 6) and consent to secure storage for the legally required 3-year period.',
     consentRequiredError: 'Please check the confirmation box before submitting.',
     completeTitle: 'Check-In Complete',
     completeBody: 'Thank you! Your guest registration has been securely received.',
@@ -152,7 +143,6 @@ export const CHECKIN_STRINGS: Record<CheckinLocale, CheckinStrings> = {
     errFullName: 'Enter a valid full name.',
     errAddress: 'Enter a complete residential address (5+ characters).',
     errContact: 'Enter a valid phone number or email address.',
-    errPassportNo: 'Enter a valid passport number (5–20 letters/digits).',
     errPassportFile: 'Please upload a passport photo or PDF.',
     errHeicUnsupported: 'This browser cannot read HEIC photos. Please take a new photo or upload a JPG, PNG, or PDF.',
     errFileTooLarge: 'File must be 8 MB or smaller.',
@@ -163,45 +153,41 @@ export const CHECKIN_STRINGS: Record<CheckinLocale, CheckinStrings> = {
     errSubmitFailed: 'Submission failed. Please review your details and try again.',
   },
   ja: {
-    brandTitle: 'HOKKAIDO SEASONS',
-    pageTitle: '事前チェックイン登録',
-    trustBadge: '公式宿泊者登録・お支払い不要',
+    brandTitle: 'Hokkaido Seasons Check-In',
+    pageTitle: 'Hokkaido Seasons チェックイン',
     noPaymentNote: 'この画面でクレジットカードや決済情報を求めることはありません。',
-    legalBasisShort: '旅館業法第6条に基づく宿泊者名簿登録です。情報は暗号化して安全に保管されます。',
+    legalBasisShort: '旅館業法第6条に基づく宿泊者名簿の登録です。',
     webviewTip: 'アプリ内ブラウザで写真アップロードが進まない場合は、SafariまたはChromeで開いてください。',
     loadingSession: 'ご予約情報を読み込んでいます…',
-    fallbackTitle: 'チェックインコード入力',
-    fallbackSubtitle: 'メッセージに記載の6桁コードとチェックイン日を入力してください。',
-    codeLabel: 'チェックインコード',
-    codePlaceholder: '例: K7P-492',
+    fallbackTitle: 'ご予約情報の入力',
+    fallbackSubtitle: '予約番号とチェックイン日を入力してください。',
+    reservationNoLabel: '予約番号',
+    reservationNoPlaceholder: '例: 5295361745 / HMQC23W3HY',
     checkinDateLabel: 'チェックイン日',
     continueBtn: '次へ進む',
-    lookupError: 'コードまたはチェックイン日が一致しません。ご予約メッセージをご確認ください。',
+    lookupError: '予約番号またはチェックイン日が一致しません。予約確認メールをご確認ください。',
     expiredTitle: 'リンクが無効です',
     expiredSubtitle: 'このリンクは有効期限切れか無効です。予約サイトのメッセージよりご連絡ください。',
     emergencyLabel: 'お困りの際はこちら',
     stayLabel: 'ご宿泊日程',
+    nightSingular: '泊',
     nightsSuffix: '泊',
     guestsLabel: 'ご宿泊人数（お子様・乳幼児含む）',
     addGuestBtn: '宿泊者を追加',
-    removeGuestBtn: '削除',
     guestCardTitle: '宿泊者',
-    residencyLabel: '居住区分',
     residencyJp: '日本国内在住',
     residencyOverseas: '海外在住',
-    residencyJpHint: '日本国内に住所がある方（パスポート写真不要）',
-    residencyOverseasHint: '日本国内に住所がない方（外国籍の方はパスポート必要）',
+    residencyJpHint: '日本国内に住所がある方',
+    residencyOverseasHint: '日本国外に住所がある方',
     nationalityLabel: '国籍',
     nationalityPlaceholder: '例: 日本、Australia',
     fullNameLabel: '氏名（身分証・パスポート表記）',
     fullNamePlaceholder: '例: 山田 太郎',
     addressLabel: '現住所',
     addressPlaceholder: '都道府県・市区町村・番地（または海外住所）',
-    contactLabel: '電話番号またはメールアドレス',
-    contactPlaceholder: '090-1234-5678 またはメール',
-    passportNoLabel: '旅券（パスポート）番号',
-    passportNoPlaceholder: '例: E1234567A',
-    passportPhotoLabel: 'パスポート顔写真ページ（画像またはPDF）',
+    contactLabel: '電話番号またはメール',
+    contactPlaceholder: '電話またはメール',
+    passportPhotoLabel: 'パスポート顔写真ページ',
     passportUploadBtn: '写真またはPDFを選択',
     passportReplaceBtn: 'ファイルを変更',
     passportUploading: '圧縮・アップロード中…',
@@ -214,7 +200,7 @@ export const CHECKIN_STRINGS: Record<CheckinLocale, CheckinStrings> = {
     backToEditBtn: '修正する',
     submitBtn: '登録を送信する',
     submittingBtn: '送信中…',
-    consentText: '旅館業法に基づく宿泊者名簿の記載内容に相違ないことを確認し、法定保存期間（3年間）の暗号化保管に同意します。',
+    consentText: '旅館業法第6条に基づく宿泊者名簿の記載内容に相違ないことを確認し、法定保存期間（3年間）の保管に同意します。',
     consentRequiredError: '送信前に同意チェックボックスにチェックを入れてください。',
     completeTitle: '事前チェックイン完了',
     completeBody: 'ご登録ありがとうございます。宿泊者情報を安全に受領いたしました。',
@@ -228,7 +214,6 @@ export const CHECKIN_STRINGS: Record<CheckinLocale, CheckinStrings> = {
     errFullName: '正しい氏名を入力してください。',
     errAddress: '正しい現住所を入力してください（5文字以上）。',
     errContact: '有効な電話番号またはメールアドレスを入力してください。',
-    errPassportNo: '正しいパスポート番号（英数字5〜20文字）を入力してください。',
     errPassportFile: 'パスポートの写真またはPDFをアップロードしてください。',
     errHeicUnsupported: 'このブラウザはHEIC形式に非対応です。新しく撮影するかJPG・PNG・PDFを選択してください。',
     errFileTooLarge: 'ファイルサイズは8MB以下にしてください。',
@@ -239,45 +224,41 @@ export const CHECKIN_STRINGS: Record<CheckinLocale, CheckinStrings> = {
     errSubmitFailed: '送信に失敗しました。入力内容をご確認のうえ再度お試しください。',
   },
   'zh-TW': {
-    brandTitle: 'HOKKAIDO SEASONS',
-    pageTitle: '行前線上入住登記',
-    trustBadge: '官方住客登記 · 無需付款',
+    brandTitle: 'Hokkaido Seasons Check-In',
+    pageTitle: 'Hokkaido Seasons 線上入住登記',
     noPaymentNote: '本頁面絕不會要求信用卡或任何付款資訊。',
-    legalBasisShort: '依日本《旅館業法》第6條規定辦理住客名冊登記，資料全程加密保護。',
+    legalBasisShort: '依日本旅館業法第6條規定辦理住客名冊登記。',
     webviewTip: '若在訂房 App 內無法上傳照片，請點擊右上角以 Safari 或 Chrome 開啟。',
     loadingSession: '正在載入您的預訂資料…',
-    fallbackTitle: '輸入入住登記碼',
-    fallbackSubtitle: '請輸入訊息中的 6 碼登記碼與入住日期。',
-    codeLabel: '入住登記碼',
-    codePlaceholder: '例如：K7P-492',
+    fallbackTitle: '輸入預訂資訊',
+    fallbackSubtitle: '請輸入您的預訂編號與入住日期。',
+    reservationNoLabel: '預訂編號',
+    reservationNoPlaceholder: '例如：5295361745 或 HMQC23W3HY',
     checkinDateLabel: '入住日期',
     continueBtn: '繼續',
-    lookupError: '登記碼或入住日期不符，請再次核對您的預訂訊息。',
+    lookupError: '預訂編號或入住日期不符，請再次核對您的預訂確認信。',
     expiredTitle: '登記連結已失效',
     expiredSubtitle: '此連結已過期或無效，請透過訂房平台訊息聯繫我們。',
     emergencyLabel: '需要協助？',
     stayLabel: '住宿日期',
+    nightSingular: '晚',
     nightsSuffix: '晚',
     guestsLabel: '入住人數（含兒童與嬰幼兒）',
     addGuestBtn: '新增住客',
-    removeGuestBtn: '移除',
     guestCardTitle: '住客',
-    residencyLabel: '居住身分',
     residencyJp: '日本境內居民',
     residencyOverseas: '海外旅客',
-    residencyJpHint: '於日本有住所者（免上傳護照照片）',
-    residencyOverseasHint: '於日本無住所者（非日籍旅客需提供護照）',
+    residencyJpHint: '居住地址位於日本',
+    residencyOverseasHint: '居住地址位於日本境外',
     nationalityLabel: '國籍',
-    nationalityPlaceholder: '例如：Taiwan, Hong Kong, Japan',
+    nationalityPlaceholder: '例如：Taiwan, Japan',
     fullNameLabel: '姓名（與證件／護照相同）',
     fullNamePlaceholder: '例如：Chen Mei-Ling',
     addressLabel: '居住地址',
     addressPlaceholder: '街道、城市、國家／地區',
     contactLabel: '電話或電子郵件',
-    contactPlaceholder: '+886 912-345-678 或 Email',
-    passportNoLabel: '護照號碼',
-    passportNoPlaceholder: '例如：301234567',
-    passportPhotoLabel: '護照個人資料頁（照片或 PDF）',
+    contactPlaceholder: '電話或 Email',
+    passportPhotoLabel: '護照個人資料頁',
     passportUploadBtn: '上傳照片或 PDF',
     passportReplaceBtn: '更換檔案',
     passportUploading: '壓縮並上傳中…',
@@ -290,7 +271,7 @@ export const CHECKIN_STRINGS: Record<CheckinLocale, CheckinStrings> = {
     backToEditBtn: '返回修改',
     submitBtn: '送出登記',
     submittingBtn: '送出中…',
-    consentText: '本人確認以上資料正確無誤，並同意依日本旅館業法規定加密保存 3 年。',
+    consentText: '本人確認以上資料正確無誤，並同意依日本旅館業法第6條規定安全保存 3 年。',
     consentRequiredError: '送出前請勾選同意確認欄。',
     completeTitle: '行前登記完成',
     completeBody: '感謝您！我們已安全收到您的入住登記資料。',
@@ -304,7 +285,6 @@ export const CHECKIN_STRINGS: Record<CheckinLocale, CheckinStrings> = {
     errFullName: '請輸入正確的姓名。',
     errAddress: '請輸入完整的居住地址（至少 5 字元）。',
     errContact: '請輸入有效的電話號碼或電子郵件。',
-    errPassportNo: '請輸入正確的護照號碼（5–20 位英數字）。',
     errPassportFile: '請上傳護照照片或 PDF。',
     errHeicUnsupported: '此瀏覽器不支援 HEIC 格式，請重新拍攝或上傳 JPG、PNG、PDF。',
     errFileTooLarge: '檔案大小不得超過 8 MB。',
@@ -315,45 +295,41 @@ export const CHECKIN_STRINGS: Record<CheckinLocale, CheckinStrings> = {
     errSubmitFailed: '送出失敗，請檢查資料後重試。',
   },
   'zh-CN': {
-    brandTitle: 'HOKKAIDO SEASONS',
-    pageTitle: '行前在线入住登记',
-    trustBadge: '官方住客登记 · 无需付款',
+    brandTitle: 'Hokkaido Seasons Check-In',
+    pageTitle: 'Hokkaido Seasons 在线入住登记',
     noPaymentNote: '本页面绝不会索取信用卡或任何付款信息。',
-    legalBasisShort: '依据日本《旅馆业法》第6条办理住客名册登记，信息全程加密保管。',
+    legalBasisShort: '依据日本旅馆业法第6条规定办理住客名册登记。',
     webviewTip: '如在预订 App 内无法上传照片，请使用 Safari 或 Chrome 浏览器打开此链接。',
     loadingSession: '正在加载您的预订信息…',
-    fallbackTitle: '输入入住登记码',
-    fallbackSubtitle: '请输入消息中的 6 位登记码和入住日期。',
-    codeLabel: '入住登记码',
-    codePlaceholder: '例如：K7P-492',
+    fallbackTitle: '输入预订信息',
+    fallbackSubtitle: '请输入您的预订编号和入住日期。',
+    reservationNoLabel: '预订编号',
+    reservationNoPlaceholder: '例如：5295361745 或 HMQC23W3HY',
     checkinDateLabel: '入住日期',
     continueBtn: '继续',
-    lookupError: '登记码或入住日期不匹配，请核对您的预订消息。',
+    lookupError: '预订编号或入住日期不匹配，请核对您的预订确认信。',
     expiredTitle: '登记链接已失效',
     expiredSubtitle: '此链接已过期或无效，请通过预订平台消息联系我们。',
     emergencyLabel: '需要帮助？',
     stayLabel: '住宿日期',
+    nightSingular: '晚',
     nightsSuffix: '晚',
     guestsLabel: '入住人数（含儿童及婴幼儿）',
     addGuestBtn: '添加住客',
-    removeGuestBtn: '删除',
     guestCardTitle: '住客',
-    residencyLabel: '居住身份',
     residencyJp: '日本境内居民',
     residencyOverseas: '海外旅客',
-    residencyJpHint: '在日本有住所者（无需上传护照照片）',
-    residencyOverseasHint: '在日本无住所者（非日籍旅客需提供护照）',
+    residencyJpHint: '居住地址位于日本',
+    residencyOverseasHint: '居住地址位于日本境外',
     nationalityLabel: '国籍',
-    nationalityPlaceholder: '例如：China, Singapore, Japan',
+    nationalityPlaceholder: '例如：China, Japan',
     fullNameLabel: '姓名（与证件/护照一致）',
     fullNamePlaceholder: '例如：Wang Wei',
     addressLabel: '居住地址',
     addressPlaceholder: '街道、城市、国家/地区',
     contactLabel: '电话或电子邮箱',
-    contactPlaceholder: '+86 138-0000-0000 或邮箱',
-    passportNoLabel: '护照号码',
-    passportNoPlaceholder: '例如：E12345678',
-    passportPhotoLabel: '护照个人信息页（照片或 PDF）',
+    contactPlaceholder: '电话或邮箱',
+    passportPhotoLabel: '护照个人信息页',
     passportUploadBtn: '上传照片或 PDF',
     passportReplaceBtn: '更换文件',
     passportUploading: '正在压缩并上传…',
@@ -366,7 +342,7 @@ export const CHECKIN_STRINGS: Record<CheckinLocale, CheckinStrings> = {
     backToEditBtn: '返回修改',
     submitBtn: '提交登记',
     submittingBtn: '提交中…',
-    consentText: '本人确认以上信息真实准确，同意依据日本旅馆业法规定加密保存 3 年。',
+    consentText: '本人确认以上信息真实准确，同意依据日本旅馆业法第6条规定安全保存 3 年。',
     consentRequiredError: '提交前请勾选同意确认框。',
     completeTitle: '行前登记已完成',
     completeBody: '感谢您！我们已安全收到您的入住登记信息。',
@@ -380,7 +356,6 @@ export const CHECKIN_STRINGS: Record<CheckinLocale, CheckinStrings> = {
     errFullName: '请输入有效的姓名。',
     errAddress: '请输入完整的居住地址（至少 5 个字符）。',
     errContact: '请输入有效的电话号码或电子邮箱。',
-    errPassportNo: '请输入有效的护照号码（5–20 位字母或数字）。',
     errPassportFile: '请上传护照照片或 PDF。',
     errHeicUnsupported: '当前浏览器不支持 HEIC 格式，请重新拍照或上传 JPG、PNG、PDF。',
     errFileTooLarge: '文件大小不能超过 8 MB。',
@@ -391,34 +366,32 @@ export const CHECKIN_STRINGS: Record<CheckinLocale, CheckinStrings> = {
     errSubmitFailed: '提交失败，请检查信息后重试。',
   },
   ko: {
-    brandTitle: 'HOKKAIDO SEASONS',
-    pageTitle: '사전 온라인 체크인',
-    trustBadge: '공식 투숙객 등록 · 결제 불필요',
+    brandTitle: 'Hokkaido Seasons Check-In',
+    pageTitle: 'Hokkaido Seasons 체크인',
     noPaymentNote: '이 페이지에서는 카드 정보나 결제를 절대 요구하지 않습니다.',
-    legalBasisShort: '일본 여관업법 제6조에 따른 숙박부 등록이며 모든 정보는 암호화되어 보관됩니다.',
+    legalBasisShort: '일본 여관업법 제6조에 따른 숙박부 등록입니다.',
     webviewTip: '예약 앱 브라우저에서 사진 업로드가 멈추면 Safari 또는 Chrome에서 열어주세요.',
     loadingSession: '예약 정보를 불러오는 중…',
-    fallbackTitle: '체크인 코드 입력',
-    fallbackSubtitle: '메시지로 받은 6자리 코드와 체크인 날짜를 입력해 주세요.',
-    codeLabel: '체크인 코드',
-    codePlaceholder: '예: K7P-492',
+    fallbackTitle: '예약 정보 입력',
+    fallbackSubtitle: '예약 번호와 체크인 날짜를 입력해 주세요.',
+    reservationNoLabel: '예약 번호',
+    reservationNoPlaceholder: '예: 5295361745 또는 HMQC23W3HY',
     checkinDateLabel: '체크인 날짜',
     continueBtn: '계속하기',
-    lookupError: '코드 또는 체크인 날짜가 일치하지 않습니다. 예약 메시지를 확인해 주세요.',
+    lookupError: '예약 번호 또는 체크인 날짜가 일치하지 않습니다. 예약 확인서를 확인해 주세요.',
     expiredTitle: '링크를 사용할 수 없습니다',
     expiredSubtitle: '이 링크는 만료되었거나 유효하지 않습니다. 예약 플랫폼 메시지로 문의해 주세요.',
     emergencyLabel: '도움이 필요하신가요?',
     stayLabel: '숙박 일정',
+    nightSingular: '박',
     nightsSuffix: '박',
     guestsLabel: '투숙 인원 (아동·유아 포함)',
     addGuestBtn: '투숙객 추가',
-    removeGuestBtn: '삭제',
     guestCardTitle: '투숙객',
-    residencyLabel: '거주 구분',
     residencyJp: '일본 거주자',
     residencyOverseas: '해외 방문객',
-    residencyJpHint: '일본 내 주소지 보유 (여권 사진 불필요)',
-    residencyOverseasHint: '일본 외 거주자 (외국 국적자는 여권 필수)',
+    residencyJpHint: '일본 내 거주지 보유',
+    residencyOverseasHint: '일본 외 지역 거주',
     nationalityLabel: '국적',
     nationalityPlaceholder: '예: South Korea, Japan',
     fullNameLabel: '성명 (여권/신분증 표기)',
@@ -426,10 +399,8 @@ export const CHECKIN_STRINGS: Record<CheckinLocale, CheckinStrings> = {
     addressLabel: '거주지 주소',
     addressPlaceholder: '도로명, 도시, 국가',
     contactLabel: '전화번호 또는 이메일',
-    contactPlaceholder: '+82 10-1234-5678 또는 이메일',
-    passportNoLabel: '여권 번호',
-    passportNoPlaceholder: '예: M12345678',
-    passportPhotoLabel: '여권 신원정보면 (사진 또는 PDF)',
+    contactPlaceholder: '전화 또는 이메일',
+    passportPhotoLabel: '여권 신원정보면',
     passportUploadBtn: '사진 또는 PDF 업로드',
     passportReplaceBtn: '파일 변경',
     passportUploading: '압축 및 업로드 중…',
@@ -442,7 +413,7 @@ export const CHECKIN_STRINGS: Record<CheckinLocale, CheckinStrings> = {
     backToEditBtn: '수정하기',
     submitBtn: '체크인 제출',
     submittingBtn: '제출 중…',
-    consentText: '일본 여관업법에 따른 숙박부 기재 내용이 정확함을 확인하며, 법정 보관 기간(3년) 동안 암호화 보관에 동의합니다.',
+    consentText: '일본 여관업법 제6조에 따른 숙박부 기재 내용이 정확함을 확인하며, 법정 보관 기간(3년) 동안 안전하게 보관하는 데 동의합니다.',
     consentRequiredError: '제출 전 동의 체크박스를 선택해 주세요.',
     completeTitle: '사전 체크인 완료',
     completeBody: '감사합니다! 투숙객 등록이 안전하게 접수되었습니다.',
@@ -456,7 +427,6 @@ export const CHECKIN_STRINGS: Record<CheckinLocale, CheckinStrings> = {
     errFullName: '올바른 성명을 입력해 주세요.',
     errAddress: '거주지 주소를 입력해 주세요 (5자 이상).',
     errContact: '유효한 전화번호 또는 이메일을 입력해 주세요.',
-    errPassportNo: '올바른 여권 번호(영문·숫자 5~20자)를 입력해 주세요.',
     errPassportFile: '여권 사진 또는 PDF를 업로드해 주세요.',
     errHeicUnsupported: '이 브라우저는 HEIC 사진을 지원하지 않습니다. 새로 촬영하거나 JPG, PNG, PDF를 업로드해 주세요.',
     errFileTooLarge: '파일 크기는 8 MB 이하여야 합니다.',
@@ -468,11 +438,20 @@ export const CHECKIN_STRINGS: Record<CheckinLocale, CheckinStrings> = {
   },
 };
 
+export function parseRequestedLocale(raw?: string | null): CheckinLocale | null {
+  const val = String(raw || '').trim();
+  if (val === 'en' || val === 'ja' || val === 'zh-TW' || val === 'zh-CN' || val === 'ko') {
+    return val;
+  }
+  const lower = val.toLowerCase();
+  if (lower === 'zh-tw' || lower === 'zh-hk' || lower === 'zh-hant') return 'zh-TW';
+  if (lower === 'zh-cn' || lower === 'zh-hans' || lower === 'zh') return 'zh-CN';
+  if (lower.startsWith('ja')) return 'ja';
+  if (lower.startsWith('ko')) return 'ko';
+  if (lower.startsWith('en')) return 'en';
+  return null;
+}
+
 export function detectInitialLocale(browserLang?: string): CheckinLocale {
-  const raw = String(browserLang || '').toLowerCase();
-  if (raw.startsWith('ja')) return 'ja';
-  if (raw.startsWith('zh-tw') || raw.startsWith('zh-hk') || raw.startsWith('zh-hant')) return 'zh-TW';
-  if (raw.startsWith('zh')) return 'zh-CN';
-  if (raw.startsWith('ko')) return 'ko';
-  return 'en';
+  return parseRequestedLocale(browserLang) || 'en';
 }

@@ -129,7 +129,7 @@ describe('Guest Pre-Arrival Check-In Phase 3 (Host Ops, Verify/Reopen, Passport 
     const sum = getHostCheckinSummary(db, resA, 'owner@str.local')!;
     assert.equal(sum.configured, true);
     assert.equal(sum.status, 'submitted');
-    assert.equal(sum.checkinUrl, tokA.checkinUrl);
+    assert.equal(sum.checkinUrl, `${tokA.checkinUrl}?lang=en`);
     assert.equal(sum.submission?.guests[0].passportNo, 'E1234567A');
     assert.equal(sum.submission?.guests[0].hasPassportFile, true);
 

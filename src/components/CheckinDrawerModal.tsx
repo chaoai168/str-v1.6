@@ -124,7 +124,7 @@ export function CheckinReservationRow({
     try {
       await navigator.clipboard.writeText(target.checkinUrl);
       setCopied(true);
-      onToast?.(`Copied link (Code: ${target.shortCode})`);
+      onToast?.('Copied check-in link');
       setTimeout(() => setCopied(false), 1800);
     } catch {
       onToast?.('Copy failed');
@@ -165,7 +165,7 @@ export function CheckinReservationRow({
                 type="button"
                 disabled={actionBusy}
                 onClick={handleCopyLink}
-                title={summary?.checkinUrl ? `Copy link (${summary.shortCode})` : 'Generate & copy check-in link'}
+                title={summary?.checkinUrl ? 'Copy personal check-in link' : 'Generate & copy check-in link'}
                 className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium border border-black/10 dark:border-white/15 hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer disabled:opacity-50"
               >
                 {copied ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
@@ -187,16 +187,15 @@ export function CheckinReservationRow({
       {/* Progressive-Disclosure Check-In Review Modal */}
       {modalOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
           onClick={() => {
             setZoomPassportUrl(null);
             setModalOpen(false);
           }}
         >
           <div
-            className="w-full max-w-2xl max-h-[88dvh] overflow-y-auto rounded-2xl border shadow-2xl p-5"
+            className="w-full max-w-2xl max-h-[88dvh] overflow-y-auto rounded-2xl border shadow-2xl p-5 bg-white dark:bg-[#1c1c1e]"
             style={{
-              background: 'var(--surface-1)',
               borderColor: 'var(--border-subtle)',
               color: 'var(--text-primary)',
             }}
@@ -230,11 +229,11 @@ export function CheckinReservationRow({
               </div>
             </div>
 
-            {/* Check-In Link & Backup Code Bar */}
+            {/* Check-In Link Bar */}
             {isConfirmed && summary?.configured && (
               <div
-                className="mt-3 rounded-xl p-3 border text-xs space-y-2"
-                style={{ background: 'var(--surface-2)', borderColor: 'var(--border-subtle)' }}
+                className="mt-3 rounded-xl p-3 border text-xs space-y-2 bg-slate-50 dark:bg-[#26262a]"
+                style={{ borderColor: 'var(--border-subtle)' }}
               >
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div className="min-w-0 flex-1">
@@ -271,12 +270,9 @@ export function CheckinReservationRow({
                     )}
                   </div>
                 </div>
-                {summary.shortCode && (
-                  <div className="flex items-center gap-4 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                    <span>
-                      Backup Code: <strong className="font-mono text-current">{summary.shortCode}</strong>
-                    </span>
-                    {summary.expiresAt && <span>Expires: {summary.expiresAt.slice(0, 10)}</span>}
+                {summary.expiresAt && (
+                  <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                    Expires: {summary.expiresAt.slice(0, 10)}
                   </div>
                 )}
               </div>
@@ -325,8 +321,8 @@ export function CheckinReservationRow({
                     return (
                       <div
                         key={g.id}
-                        className="rounded-xl border p-3 text-xs space-y-1.5"
-                        style={{ background: 'var(--surface-2)', borderColor: 'var(--border-subtle)' }}
+                        className="rounded-xl border p-3 text-xs space-y-1.5 bg-slate-50 dark:bg-[#26262a]"
+                        style={{ borderColor: 'var(--border-subtle)' }}
                       >
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-semibold text-sm">

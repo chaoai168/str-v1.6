@@ -482,6 +482,68 @@ export function exchangeShortCode(
 }
 
 /**
+ * General entry lookup via OTA Reservation Number + exact Check-In Date (YYYY-MM-DD).
+ * Rate-limited per IP and per normalized reservation number. Rejects multi-unit collisions
+ * cleanly with 409 MULTI_UNIT_USE_LINK so rooms never mix.
+ */
+export function exchangeReservationLookup(
+  db: DatabaseSync,
+  reservationNoInput: string,
+  checkinDateInput: string,
+  clientIpKey: string,
+  nowMs = Date.now()
+): { reservationId: number; tokenVersion: number } {
+  getCheckinTokenSecret();
+  getCheckinPiiKey();
+
+  const windowMs = 15 * 60_000;
+  if (!checkRateLimit(`ip:${clientIpKey}`, 10, windowMs, nowMs)) {
+    throw new CheckinHttpError(429, 'RATE_LIMITED', 'Too many attempts. Please try again in 15 minutes.');
+  }
+
+  const normalizedResNo = String(reservationNoInput || '').trim();
+  const checkinDate = String(checkinDateInput || '').trim();
+  if (normalizedResNo.length < 3 || normalizedResNo.length > 64 || !/^\d{4}-\d{2}-\d{2}$/.test(checkinDate)) {
+    throw new CheckinHttpError(404, 'INVALID_RESERVATION', 'Reservation number or check-in date did not match.');
+  }
+
+  if (!checkRateLimit(`res:${normalizedResNo.toLowerCase()}`, 10, windowMs, nowMs)) {
+    throw new CheckinHttpError(429, 'RATE_LIMITED', 'Too many attempts for this reservation. Please try again later.');
+  }
+
+  const matches = db
+    .prepare(
+      `SELECT id, checkout
+       FROM reservations
+       WHERE LOWER(TRIM(reservation_no)) = LOWER(?)
+         AND checkin = ?
+         AND status = 'confirmed'`
+    )
+    .all(normalizedResNo, checkinDate) as Array<{ id: number; checkout: string }>;
+
+  if (matches.length === 0) {
+    throw new CheckinHttpError(404, 'INVALID_RESERVATION', 'Reservation number or check-in date did not match.');
+  }
+  if (matches.length > 1) {
+    throw new CheckinHttpError(
+      409,
+      'MULTI_UNIT_USE_LINK',
+      'Multiple rooms share this reservation number. Please open the personal check-in link from your booking message.'
+    );
+  }
+
+  const tokenInfo = ensureCheckinTokenForReservation(db, matches[0].id);
+  if (!tokenInfo) {
+    throw new CheckinHttpError(404, 'INVALID_RESERVATION', 'Reservation is not eligible for check-in.');
+  }
+  if (Date.parse(tokenInfo.expiresAt) < nowMs) {
+    throw new CheckinHttpError(410, 'TOKEN_EXPIRED', 'This check-in link has expired.');
+  }
+
+  return { reservationId: tokenInfo.reservationId, tokenVersion: tokenInfo.tokenVersion };
+}
+
+/**
  * Returns zero-PII session summary for an authenticated guest check-in cookie.
  */
 export function getPublicCheckinSession(
@@ -723,10 +785,10 @@ function validateAndNormalizeGuests(guests: GuestCheckinInput[]): Array<{
     let passportUploadId: string | null = null;
 
     if (needsPassport) {
-      const cleanedPassport = String(g.passportNo || '')
+      const rawPassport = String(g.passportNo || '')
         .toUpperCase()
         .replace(/[\s\-]/g, '');
-      if (!/^[A-Z0-9]{5,20}$/.test(cleanedPassport)) {
+      if (rawPassport && !/^[A-Z0-9]{5,20}$/.test(rawPassport)) {
         throw new CheckinHttpError(400, 'INVALID_PASSPORT_NO', `${label}: valid passport number (5–20 letters/digits) is required.`);
       }
       const uploadId = String(g.passportUploadId || '').trim();
@@ -737,7 +799,7 @@ function validateAndNormalizeGuests(guests: GuestCheckinInput[]): Array<{
         throw new CheckinHttpError(400, 'DUPLICATE_UPLOAD_ID', `${label}: each guest must upload their own passport file.`);
       }
       seenUploadIds.add(uploadId);
-      passportNo = cleanedPassport;
+      passportNo = rawPassport || null;
       passportUploadId = uploadId;
     }
 
@@ -1351,8 +1413,8 @@ export function getHostCheckinSummary(
   actorEmail?: string
 ): HostCheckinSummary | null {
   const res = db
-    .prepare(`SELECT id, status, checkout FROM reservations WHERE id = ?`)
-    .get(reservationId) as { id: number; status: string; checkout: string } | undefined;
+    .prepare(`SELECT id, status, checkout, guest_lang FROM reservations WHERE id = ?`)
+    .get(reservationId) as { id: number; status: string; checkout: string; guest_lang: string | null } | undefined;
   if (!res) return null;
 
   const configured = isCheckinCryptoConfigured();
@@ -1373,7 +1435,8 @@ export function getHostCheckinSummary(
 
   if (configured && tok && !tok.revoked_at && res.status === 'confirmed') {
     const rawToken = deriveCheckinToken(reservationId, tok.token_version);
-    checkinUrl = `${getCheckinBaseUrl()}/c/${rawToken}`;
+    const guestLang = res.guest_lang && ALLOWED_LOCALES.has(res.guest_lang) ? res.guest_lang : 'en';
+    checkinUrl = `${getCheckinBaseUrl()}/c/${rawToken}?lang=${encodeURIComponent(guestLang)}`;
     shortCode = tok.short_code;
     expiresAt = tok.expires_at;
     tokenVersion = tok.token_version;

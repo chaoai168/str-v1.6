@@ -217,7 +217,7 @@ export function buildReservationTemplateVars(
     try {
       const tokenInfo = ensureCheckinTokenForReservation(options.db, reservation.id);
       if (tokenInfo) {
-        checkinUrl = tokenInfo.checkinUrl;
+        checkinUrl = `${tokenInfo.checkinUrl}?lang=${encodeURIComponent(language)}`;
         checkinCode = tokenInfo.shortCode;
       }
     } catch {

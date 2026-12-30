@@ -3,6 +3,7 @@ import { getDb } from '@/lib/db';
 import {
   CheckinHttpError,
   exchangeCheckinToken,
+  exchangeReservationLookup,
   exchangeShortCode,
 } from '@/lib/services/checkin';
 import {
@@ -28,6 +29,7 @@ export async function POST(req: NextRequest) {
 
     const body = (await req.json().catch(() => null)) as {
       token?: string;
+      reservationNo?: string;
       code?: string;
       checkinDate?: string;
     } | null;
@@ -41,12 +43,15 @@ export async function POST(req: NextRequest) {
 
     if (typeof body.token === 'string' && body.token.trim()) {
       result = exchangeCheckinToken(db, body.token);
+    } else if (typeof body.reservationNo === 'string' && typeof body.checkinDate === 'string') {
+      const ipKey = hashClientIp(getClientIp(req));
+      result = exchangeReservationLookup(db, body.reservationNo, body.checkinDate, ipKey);
     } else if (typeof body.code === 'string' && typeof body.checkinDate === 'string') {
       const ipKey = hashClientIp(getClientIp(req));
       result = exchangeShortCode(db, body.code, body.checkinDate, ipKey);
     } else {
       return NextResponse.json(
-        { error: 'Provide either token or code + checkinDate.' },
+        { error: 'Provide either token or reservationNo + checkinDate.' },
         { status: 400 }
       );
     }

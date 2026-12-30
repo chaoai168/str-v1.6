@@ -89,10 +89,6 @@ export function validateGuestDraft(guest: GuestFormDraft, t: CheckinStrings): Gu
   }
 
   if (clientRequiresPassport(guest.residency, nationality)) {
-    const cleaned = normalizePassportNo(guest.passportNo);
-    if (!/^[A-Z0-9]{5,20}$/.test(cleaned)) {
-      errors.passportNo = t.errPassportNo;
-    }
     if (!guest.passportUploadId) {
       errors.passportUploadId = t.errPassportFile;
     }

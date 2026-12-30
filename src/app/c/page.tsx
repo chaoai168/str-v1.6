@@ -1,5 +1,10 @@
 import { GuestCheckinApp } from '@/components/checkin/GuestCheckinApp';
 
-export default function CheckinFallbackPage() {
-  return <GuestCheckinApp />;
+export default async function CheckinFallbackPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ lang?: string }>;
+}) {
+  const sp = await searchParams;
+  return <GuestCheckinApp initialLang={sp?.lang} />;
 }

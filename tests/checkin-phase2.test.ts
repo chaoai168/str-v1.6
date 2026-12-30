@@ -78,15 +78,14 @@ describe('Guest Pre-Arrival Check-In Phase 2 (5-Language UI, Validation & WebVie
       contact: '+65 9123 4567',
     };
     const errs = validateGuestDraft(overseasMissingPass, t);
-    assert.ok(errs.passportNo);
+    assert.equal(errs.passportNo, undefined);
     assert.ok(errs.passportUploadId);
 
     const overseasValid = {
       ...overseasMissingPass,
-      passportNo: 'e1234-567a',
       passportUploadId: 'upload-uuid-1',
     };
-    assert.equal(normalizePassportNo(overseasValid.passportNo), 'E1234567A');
+    assert.equal(normalizePassportNo('e1234-567a'), 'E1234567A');
     assert.deepEqual(validateGuestDraft(overseasValid, t), {});
 
     // 4. Rejects gibberish and invalid contacts

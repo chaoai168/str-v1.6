@@ -4,27 +4,28 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   FileText,
   Info,
   Loader2,
+  Mail,
   Minus,
-  Phone,
   Plus,
-  ShieldCheck,
-  Trash2,
   Upload,
 } from 'lucide-react';
+import hsLogo from '@/assets/hs-logo.jpg';
 import {
   CHECKIN_LOCALES,
   CHECKIN_STRINGS,
   detectInitialLocale,
+  parseRequestedLocale,
   type CheckinLocale,
 } from '@/lib/checkin-i18n';
 import {
   clientRequiresPassport,
   createEmptyGuestDraft,
   isRestrictedInAppWebView,
-  normalizePassportNo,
   validateGuestDraft,
   type GuestFormDraft,
   type GuestValidationErrors,
@@ -52,6 +53,8 @@ interface SessionResponse {
 
 type Screen = 'loading' | 'fallback' | 'expired' | 'status' | 'form' | 'review' | 'complete';
 
+const SUPPORT_EMAIL = 'info@hokkaidoseasons.com';
+
 const COMMON_NATIONALITIES = [
   'Japan',
   'Australia',
@@ -75,20 +78,27 @@ function getDraftStorageKey(session: SessionResponse): string {
   return `hs_checkin_draft_v1:${session.propertyName}:${session.checkinDate}`;
 }
 
-export function GuestCheckinApp({ initialToken }: { initialToken?: string }) {
-  const [locale, setLocale] = useState<CheckinLocale>('en');
+export function GuestCheckinApp({
+  initialToken,
+  initialLang,
+}: {
+  initialToken?: string;
+  initialLang?: string;
+}) {
+  const [locale, setLocale] = useState<CheckinLocale>(() => parseRequestedLocale(initialLang) || 'en');
   const [isWebView, setIsWebView] = useState(false);
   const [screen, setScreen] = useState<Screen>('loading');
   const [session, setSession] = useState<SessionResponse | null>(null);
 
-  // Fallback manual code form
-  const [codeInput, setCodeInput] = useState('');
+  // General reservation lookup form
+  const [reservationNoInput, setReservationNoInput] = useState('');
   const [checkinDateInput, setCheckinDateInput] = useState('');
   const [lookupBusy, setLookupBusy] = useState(false);
   const [lookupError, setLookupError] = useState<string | null>(null);
 
   // Guest form state
   const [guests, setGuests] = useState<GuestFormDraft[]>([]);
+  const [collapsedGuests, setCollapsedGuests] = useState<Record<string, boolean>>({});
   const [errorsByGuest, setErrorsByGuest] = useState<Record<string, GuestValidationErrors>>({});
   const [uploadingGuestId, setUploadingGuestId] = useState<string | null>(null);
   const [uploadErrorByGuest, setUploadErrorByGuest] = useState<Record<string, string>>({});
@@ -102,11 +112,17 @@ export function GuestCheckinApp({ initialToken }: { initialToken?: string }) {
 
   const t = CHECKIN_STRINGS[locale];
 
-  // Detect browser locale & in-app WebView on mount
+  // Respect explicit ?lang= first; otherwise detect browser locale on mount
   useEffect(() => {
-    setLocale(detectInitialLocale(navigator.language));
+    const requested = parseRequestedLocale(initialLang);
+    if (requested) {
+      setLocale(requested);
+    } else {
+      const urlParam = new URLSearchParams(window.location.search).get('lang');
+      setLocale(parseRequestedLocale(urlParam) || detectInitialLocale(navigator.language));
+    }
     setIsWebView(isRestrictedInAppWebView(navigator.userAgent));
-  }, []);
+  }, [initialLang]);
 
   const hydrateGuestsForSession = useCallback((sess: SessionResponse) => {
     const storageKey = getDraftStorageKey(sess);
@@ -162,9 +178,10 @@ export function GuestCheckinApp({ initialToken }: { initialToken?: string }) {
     (async () => {
       try {
         if (initialToken) {
-          // Strip raw token from browser history immediately
           try {
-            window.history.replaceState(null, '', '/c');
+            const requested = parseRequestedLocale(initialLang);
+            const cleanUrl = requested ? `/c?lang=${encodeURIComponent(requested)}` : '/c';
+            window.history.replaceState(null, '', cleanUrl);
           } catch {
             // Ignore history restrictions
           }
@@ -201,7 +218,7 @@ export function GuestCheckinApp({ initialToken }: { initialToken?: string }) {
     return () => {
       cancelled = true;
     };
-  }, [initialToken, loadSession]);
+  }, [initialToken, initialLang, loadSession]);
 
   // Persist text draft to sessionStorage so Android WebView camera reloads don't wipe form
   useEffect(() => {
@@ -227,7 +244,7 @@ export function GuestCheckinApp({ initialToken }: { initialToken?: string }) {
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          code: codeInput.trim(),
+          reservationNo: reservationNoInput.trim(),
           checkinDate: checkinDateInput.trim(),
         }),
       });
@@ -261,6 +278,10 @@ export function GuestCheckinApp({ initialToken }: { initialToken?: string }) {
     });
   };
 
+  const toggleGuestCollapsed = (guestId: string) => {
+    setCollapsedGuests((prev) => ({ ...prev, [guestId]: !prev[guestId] }));
+  };
+
   const setGuestCount = (nextCount: number) => {
     const clamped = Math.max(1, Math.min(20, nextCount));
     setGuests((prev) => {
@@ -287,7 +308,6 @@ export function GuestCheckinApp({ initialToken }: { initialToken?: string }) {
     try {
       const prepared = await preparePassportFile(file, t);
 
-      // 1. Request short-lived presigned R2 PUT URL
       const urlRes = await fetch('/api/public/checkin/upload-url', {
         method: 'POST',
         credentials: 'same-origin',
@@ -306,7 +326,6 @@ export function GuestCheckinApp({ initialToken }: { initialToken?: string }) {
         putUrl: string;
       };
 
-      // 2. Upload directly from browser to Cloudflare R2 (browser sets exact Content-Length automatically)
       const putRes = await fetch(putUrl, {
         method: 'PUT',
         headers: {
@@ -334,16 +353,22 @@ export function GuestCheckinApp({ initialToken }: { initialToken?: string }) {
 
   const handleProceedToReview = () => {
     const allErrors: Record<string, GuestValidationErrors> = {};
+    const expandIds: Record<string, boolean> = {};
     let hasError = false;
     for (const g of guests) {
       const errs = validateGuestDraft(g, t);
       if (Object.keys(errs).length > 0) {
         allErrors[g.id] = errs;
+        expandIds[g.id] = false;
         hasError = true;
       }
     }
     setErrorsByGuest(allErrors);
-    if (hasError) return;
+    if (hasError) {
+      // Auto-expand any guest card that has validation errors
+      setCollapsedGuests((prev) => ({ ...prev, ...expandIds }));
+      return;
+    }
 
     idempotencyKeyRef.current =
       typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -382,7 +407,7 @@ export function GuestCheckinApp({ initialToken }: { initialToken?: string }) {
               fullName: g.fullName.trim(),
               address: g.address.trim(),
               contact: g.contact.trim(),
-              passportNo: needsPass ? normalizePassportNo(g.passportNo) : null,
+              passportNo: null,
               passportUploadId: needsPass ? g.passportUploadId : null,
             };
           }),
@@ -416,42 +441,42 @@ export function GuestCheckinApp({ initialToken }: { initialToken?: string }) {
     return locale === 'ja' && session.propertyNameJa ? session.propertyNameJa : session.propertyName;
   }, [locale, session]);
 
+  const nightsLabel = (n: number) => `${n} ${n === 1 ? t.nightSingular : t.nightsSuffix}`;
+
   return (
     <div className="min-h-dvh bg-[#F7F5F0] text-[#14191F]">
-      {/* Sticky Top Header with 5-Language Switcher */}
+      {/* Sticky Top Header: Row 1 (Logo + Title), Row 2 (Full-width 5-Language Bar) */}
       <header className="sticky top-0 z-20 border-b border-[#E2DCD1] bg-[#F7F5F0]/95 backdrop-blur-xs">
-        <div className="mx-auto flex max-w-lg flex-col gap-2 px-4 py-3">
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <p className="text-[11px] font-semibold tracking-[0.16em] text-[#1B365D] uppercase">
-                {t.brandTitle}
-              </p>
-              <h1 className="text-base font-semibold leading-tight text-[#14191F]">
-                {t.pageTitle}
-              </h1>
-            </div>
-            <div className="flex items-center gap-1 rounded-lg border border-[#E2DCD1] bg-white p-0.5">
-              {CHECKIN_LOCALES.map((loc) => (
-                <button
-                  key={loc.code}
-                  type="button"
-                  onClick={() => setLocale(loc.code)}
-                  className={`rounded-md px-2 py-1 text-xs font-medium transition-colors ${
-                    locale === loc.code
-                      ? 'bg-[#1B365D] text-white'
-                      : 'text-[#4E5968] hover:bg-[#EFEAE0]'
-                  }`}
-                >
-                  {loc.label}
-                </button>
-              ))}
-            </div>
+        <div className="mx-auto flex max-w-lg flex-col gap-2.5 px-4 py-3">
+          {/* Row 1: Logo + Brand Title */}
+          <div className="flex items-center gap-2.5">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={hsLogo.src}
+              alt="Hokkaido Seasons"
+              className="h-9 w-9 shrink-0 rounded-lg border border-[#E2DCD1] bg-white object-contain p-0.5"
+            />
+            <h1 className="text-lg font-semibold leading-tight tracking-tight text-[#14191F]">
+              {t.pageTitle}
+            </h1>
           </div>
 
-          {/* Official Trust Badge */}
-          <div className="flex items-center gap-1.5 text-xs text-[#1B365D]">
-            <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-700" />
-            <span className="font-medium">{t.trustBadge}</span>
+          {/* Row 2: Full-Width 5-Language Bar Matching Row 1 */}
+          <div className="grid w-full grid-cols-5 gap-1 rounded-xl border border-[#E2DCD1] bg-white p-1">
+            {CHECKIN_LOCALES.map((loc) => (
+              <button
+                key={loc.code}
+                type="button"
+                onClick={() => setLocale(loc.code)}
+                className={`rounded-lg py-1.5 text-center text-xs font-medium transition-colors ${
+                  locale === loc.code
+                    ? 'bg-[#1B365D] text-white'
+                    : 'text-[#4E5968] hover:bg-[#EFEAE0]'
+                }`}
+              >
+                {loc.label}
+              </button>
+            ))}
           </div>
         </div>
       </header>
@@ -473,7 +498,7 @@ export function GuestCheckinApp({ initialToken }: { initialToken?: string }) {
           </div>
         )}
 
-        {/* Manual Code Fallback */}
+        {/* General Entry Page: Enter Reservation Detail */}
         {screen === 'fallback' && (
           <form
             onSubmit={handleFallbackSubmit}
@@ -485,17 +510,17 @@ export function GuestCheckinApp({ initialToken }: { initialToken?: string }) {
             <div className="mt-5 space-y-4">
               <div>
                 <label className="block text-xs font-semibold uppercase tracking-wide text-[#4E5968]">
-                  {t.codeLabel}
+                  {t.reservationNoLabel}
                 </label>
                 <input
                   type="text"
-                  value={codeInput}
-                  onChange={(e) => setCodeInput(e.target.value.toUpperCase())}
-                  placeholder={t.codePlaceholder}
+                  value={reservationNoInput}
+                  onChange={(e) => setReservationNoInput(e.target.value)}
+                  placeholder={t.reservationNoPlaceholder}
                   autoCapitalize="characters"
                   autoComplete="off"
                   required
-                  className="mt-1.5 w-full rounded-xl border border-[#E2DCD1] bg-[#FAF9F6] px-3.5 py-3 font-mono text-base tracking-wider text-[#14191F] focus:border-[#1B365D] focus:bg-white focus:outline-hidden"
+                  className="mt-1.5 w-full rounded-xl border border-[#E2DCD1] bg-[#FAF9F6] px-3.5 py-3 font-mono text-base tracking-wide text-[#14191F] focus:border-[#1B365D] focus:bg-white focus:outline-hidden"
                 />
               </div>
 
@@ -555,7 +580,7 @@ export function GuestCheckinApp({ initialToken }: { initialToken?: string }) {
 
               <h2 className="mt-3 text-lg font-semibold text-[#14191F]">{displayPropertyName}</h2>
               <p className="mt-1 text-sm text-[#4E5968]">
-                {session.checkinDate} → {session.checkoutDate} ({session.nights} {t.nightsSuffix})
+                {session.checkinDate} → {session.checkoutDate} ({nightsLabel(session.nights)})
               </p>
 
               {session.guestSummary.length > 0 && (
@@ -603,8 +628,8 @@ export function GuestCheckinApp({ initialToken }: { initialToken?: string }) {
               <h2 className="text-lg font-semibold text-[#14191F]">{displayPropertyName}</h2>
               <p className="mt-0.5 text-sm text-[#4E5968]">
                 {t.stayLabel}: <span className="font-medium text-[#14191F]">{session.checkinDate}</span> →{' '}
-                <span className="font-medium text-[#14191F]">{session.checkoutDate}</span> ({session.nights}{' '}
-                {t.nightsSuffix})
+                <span className="font-medium text-[#14191F]">{session.checkoutDate}</span> (
+                {nightsLabel(session.nights)})
               </p>
 
               {/* Guest Count Stepper */}
@@ -642,159 +667,161 @@ export function GuestCheckinApp({ initialToken }: { initialToken?: string }) {
               ))}
             </datalist>
 
-            {/* Per-Guest Cards */}
+            {/* Per-Guest Collapsible Cards */}
             {guests.map((guest, idx) => {
               const errs = errorsByGuest[guest.id] || {};
               const needsPassport = clientRequiresPassport(guest.residency, guest.nationality);
               const isUploading = uploadingGuestId === guest.id;
               const uploadErr = uploadErrorByGuest[guest.id];
+              const isCollapsed = Boolean(collapsedGuests[guest.id]);
 
               return (
                 <section
                   key={guest.id}
                   className="rounded-2xl border border-[#E2DCD1] bg-white p-4 shadow-xs"
                 >
-                  <div className="flex items-center justify-between border-b border-[#EFEAE0] pb-2.5">
-                    <h3 className="text-sm font-semibold text-[#1B365D]">
-                      {t.guestCardTitle} {idx + 1}
-                    </h3>
-                    {guests.length > 1 && (
-                      <button
-                        type="button"
-                        onClick={() => setGuests((prev) => prev.filter((x) => x.id !== guest.id))}
-                        className="inline-flex items-center gap-1 text-xs text-[#4E5968] hover:text-red-700"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                        {t.removeGuestBtn}
-                      </button>
-                    )}
-                  </div>
-
-                  <div className="mt-3.5 space-y-3.5">
-                    {/* Residency Toggle */}
-                    <div>
-                      <label className="block text-xs font-semibold text-[#4E5968]">
-                        {t.residencyLabel}
-                      </label>
-                      <div className="mt-1.5 grid grid-cols-2 gap-2">
-                        <button
-                          type="button"
-                          onClick={() => updateGuest(guest.id, { residency: 'jp_resident' })}
-                          className={`rounded-xl border px-3 py-2.5 text-left text-xs font-semibold transition-colors ${
-                            guest.residency === 'jp_resident'
-                              ? 'border-[#1B365D] bg-[#1B365D] text-white'
-                              : 'border-[#E2DCD1] bg-[#FAF9F6] text-[#14191F]'
-                          }`}
-                        >
-                          {t.residencyJp}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => updateGuest(guest.id, { residency: 'non_resident' })}
-                          className={`rounded-xl border px-3 py-2.5 text-left text-xs font-semibold transition-colors ${
-                            guest.residency === 'non_resident'
-                              ? 'border-[#A97142] bg-[#A97142] text-white'
-                              : 'border-[#E2DCD1] bg-[#FAF9F6] text-[#14191F]'
-                          }`}
-                        >
-                          {t.residencyOverseas}
-                        </button>
-                      </div>
-                      <p className="mt-1 text-[11px] text-[#4E5968]">
-                        {guest.residency === 'jp_resident' ? t.residencyJpHint : t.residencyOverseasHint}
-                      </p>
-                    </div>
-
-                    {/* Nationality */}
-                    <div>
-                      <label className="block text-xs font-semibold text-[#4E5968]">
-                        {t.nationalityLabel}
-                      </label>
-                      <input
-                        type="text"
-                        list="hs-nationalities"
-                        value={guest.nationality}
-                        onChange={(e) => updateGuest(guest.id, { nationality: e.target.value })}
-                        placeholder={t.nationalityPlaceholder}
-                        className="mt-1 w-full rounded-xl border border-[#E2DCD1] bg-[#FAF9F6] px-3 py-2.5 text-sm text-[#14191F] focus:border-[#1B365D] focus:bg-white focus:outline-hidden"
-                      />
-                      {errs.nationality && (
-                        <p className="mt-1 text-xs text-red-700">{errs.nationality}</p>
+                  {/* Card Header with Expand / Shrink Chevron */}
+                  <button
+                    type="button"
+                    onClick={() => toggleGuestCollapsed(guest.id)}
+                    aria-expanded={!isCollapsed}
+                    className={`flex w-full items-center justify-between gap-2 text-left ${
+                      isCollapsed ? '' : 'border-b border-[#EFEAE0] pb-2.5'
+                    }`}
+                  >
+                    <div className="min-w-0 flex items-center gap-2">
+                      <h3 className="text-sm font-semibold text-[#1B365D] shrink-0">
+                        {t.guestCardTitle} {idx + 1}
+                      </h3>
+                      {isCollapsed && guest.fullName.trim() && (
+                        <span className="truncate text-xs text-[#4E5968]">
+                          · {guest.fullName.trim()}
+                        </span>
                       )}
                     </div>
+                    <span className="flex h-7 w-7 items-center justify-center rounded-lg text-[#4E5968] hover:bg-[#EFEAE0] shrink-0">
+                      {isCollapsed ? (
+                        <ChevronDown className="h-4 w-4" />
+                      ) : (
+                        <ChevronUp className="h-4 w-4" />
+                      )}
+                    </span>
+                  </button>
 
-                    {/* Full Name */}
-                    <div>
-                      <label className="block text-xs font-semibold text-[#4E5968]">
-                        {t.fullNameLabel}
-                      </label>
-                      <input
-                        type="text"
-                        value={guest.fullName}
-                        onChange={(e) => updateGuest(guest.id, { fullName: e.target.value })}
-                        placeholder={t.fullNamePlaceholder}
-                        className="mt-1 w-full rounded-xl border border-[#E2DCD1] bg-[#FAF9F6] px-3 py-2.5 text-sm text-[#14191F] focus:border-[#1B365D] focus:bg-white focus:outline-hidden"
-                      />
-                      {errs.fullName && <p className="mt-1 text-xs text-red-700">{errs.fullName}</p>}
-                    </div>
+                  {!isCollapsed && (
+                    <div className="mt-3.5 space-y-3.5">
+                      {/* Residency Toggle (no "Residency Status" heading) */}
+                      <div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            onClick={() => updateGuest(guest.id, { residency: 'jp_resident' })}
+                            className={`rounded-xl border px-3 py-2.5 text-center text-xs font-semibold transition-colors ${
+                              guest.residency === 'jp_resident'
+                                ? 'border-[#1B365D] bg-[#1B365D] text-white'
+                                : 'border-[#E2DCD1] bg-[#FAF9F6] text-[#14191F]'
+                            }`}
+                          >
+                            {t.residencyJp}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => updateGuest(guest.id, { residency: 'non_resident' })}
+                            className={`rounded-xl border px-3 py-2.5 text-center text-xs font-semibold transition-colors ${
+                              guest.residency === 'non_resident'
+                                ? 'border-[#A97142] bg-[#A97142] text-white'
+                                : 'border-[#E2DCD1] bg-[#FAF9F6] text-[#14191F]'
+                            }`}
+                          >
+                            {t.residencyOverseas}
+                          </button>
+                        </div>
+                        <p className="mt-1 text-[11px] text-[#4E5968]">
+                          {guest.residency === 'jp_resident'
+                            ? t.residencyJpHint
+                            : t.residencyOverseasHint}
+                        </p>
+                      </div>
 
-                    {/* Address */}
-                    <div>
-                      <label className="block text-xs font-semibold text-[#4E5968]">
-                        {t.addressLabel}
-                      </label>
-                      <input
-                        type="text"
-                        value={guest.address}
-                        onChange={(e) => updateGuest(guest.id, { address: e.target.value })}
-                        placeholder={t.addressPlaceholder}
-                        className="mt-1 w-full rounded-xl border border-[#E2DCD1] bg-[#FAF9F6] px-3 py-2.5 text-sm text-[#14191F] focus:border-[#1B365D] focus:bg-white focus:outline-hidden"
-                      />
-                      {errs.address && <p className="mt-1 text-xs text-red-700">{errs.address}</p>}
-                    </div>
+                      {/* 1. Full Name */}
+                      <div>
+                        <label className="block text-xs font-semibold text-[#4E5968]">
+                          {t.fullNameLabel}
+                        </label>
+                        <input
+                          type="text"
+                          value={guest.fullName}
+                          onChange={(e) => updateGuest(guest.id, { fullName: e.target.value })}
+                          placeholder={t.fullNamePlaceholder}
+                          className="mt-1 w-full rounded-xl border border-[#E2DCD1] bg-[#FAF9F6] px-3 py-2.5 text-sm text-[#14191F] focus:border-[#1B365D] focus:bg-white focus:outline-hidden"
+                        />
+                        {errs.fullName && (
+                          <p className="mt-1 text-xs text-red-700">{errs.fullName}</p>
+                        )}
+                      </div>
 
-                    {/* Contact */}
-                    <div>
-                      <label className="block text-xs font-semibold text-[#4E5968]">
-                        {t.contactLabel}
-                      </label>
-                      <input
-                        type="text"
-                        value={guest.contact}
-                        onChange={(e) => updateGuest(guest.id, { contact: e.target.value })}
-                        placeholder={t.contactPlaceholder}
-                        className="mt-1 w-full rounded-xl border border-[#E2DCD1] bg-[#FAF9F6] px-3 py-2.5 text-sm text-[#14191F] focus:border-[#1B365D] focus:bg-white focus:outline-hidden"
-                      />
-                      {errs.contact && <p className="mt-1 text-xs text-red-700">{errs.contact}</p>}
-                    </div>
+                      {/* 2. Residential Address */}
+                      <div>
+                        <label className="block text-xs font-semibold text-[#4E5968]">
+                          {t.addressLabel}
+                        </label>
+                        <input
+                          type="text"
+                          value={guest.address}
+                          onChange={(e) => updateGuest(guest.id, { address: e.target.value })}
+                          placeholder={t.addressPlaceholder}
+                          className="mt-1 w-full rounded-xl border border-[#E2DCD1] bg-[#FAF9F6] px-3 py-2.5 text-sm text-[#14191F] focus:border-[#1B365D] focus:bg-white focus:outline-hidden"
+                        />
+                        {errs.address && (
+                          <p className="mt-1 text-xs text-red-700">{errs.address}</p>
+                        )}
+                      </div>
 
-                    {/* Passport Section (only for non-resident non-Japanese nationals) */}
-                    {needsPassport ? (
-                      <div className="space-y-3 rounded-xl border border-[#E2DCD1] bg-[#FAF9F6] p-3.5">
+                      {/* 3. Same Row Half / Half: Phone or Email | Nationality */}
+                      <div className="grid grid-cols-2 gap-2.5">
                         <div>
                           <label className="block text-xs font-semibold text-[#4E5968]">
-                            {t.passportNoLabel}
+                            {t.contactLabel}
                           </label>
                           <input
                             type="text"
-                            value={guest.passportNo}
-                            onChange={(e) =>
-                              updateGuest(guest.id, { passportNo: e.target.value.toUpperCase() })
-                            }
-                            placeholder={t.passportNoPlaceholder}
-                            autoCapitalize="characters"
-                            className="mt-1 w-full rounded-xl border border-[#E2DCD1] bg-white px-3 py-2.5 font-mono text-sm tracking-wider text-[#14191F] focus:border-[#A97142] focus:outline-hidden"
+                            value={guest.contact}
+                            onChange={(e) => updateGuest(guest.id, { contact: e.target.value })}
+                            placeholder={t.contactPlaceholder}
+                            className="mt-1 w-full rounded-xl border border-[#E2DCD1] bg-[#FAF9F6] px-3 py-2.5 text-sm text-[#14191F] focus:border-[#1B365D] focus:bg-white focus:outline-hidden"
                           />
-                          {errs.passportNo && (
-                            <p className="mt-1 text-xs text-red-700">{errs.passportNo}</p>
+                          {errs.contact && (
+                            <p className="mt-1 text-xs text-red-700">{errs.contact}</p>
                           )}
                         </div>
 
                         <div>
                           <label className="block text-xs font-semibold text-[#4E5968]">
+                            {t.nationalityLabel}
+                          </label>
+                          <input
+                            type="text"
+                            list="hs-nationalities"
+                            value={guest.nationality}
+                            onChange={(e) => updateGuest(guest.id, { nationality: e.target.value })}
+                            placeholder={t.nationalityPlaceholder}
+                            className="mt-1 w-full rounded-xl border border-[#E2DCD1] bg-[#FAF9F6] px-3 py-2.5 text-sm text-[#14191F] focus:border-[#1B365D] focus:bg-white focus:outline-hidden"
+                          />
+                          {errs.nationality && (
+                            <p className="mt-1 text-xs text-red-700">{errs.nationality}</p>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* 4. Passport Photo Page (only for overseas non-Japanese visitors; no Passport Number) */}
+                      {needsPassport ? (
+                        <div className="rounded-xl border border-[#E2DCD1] bg-[#FAF9F6] p-3.5">
+                          <label className="block text-xs font-semibold text-[#4E5968]">
                             {t.passportPhotoLabel}
                           </label>
-                          <p className="mt-0.5 text-[11px] text-[#4E5968]">{t.passportFramingHint}</p>
+                          <p className="mt-0.5 text-[11px] text-[#4E5968]">
+                            {t.passportFramingHint}
+                          </p>
 
                           <label className="mt-2 flex cursor-pointer items-center justify-center gap-2 rounded-xl border-2 border-dashed border-[#A97142]/60 bg-white px-4 py-3 text-sm font-semibold text-[#8E5D34] transition-colors hover:bg-[#F7F5F0]">
                             {isUploading ? (
@@ -806,7 +833,9 @@ export function GuestCheckinApp({ initialToken }: { initialToken?: string }) {
                               <>
                                 <Upload className="h-4 w-4" />
                                 <span>
-                                  {guest.passportUploadId ? t.passportReplaceBtn : t.passportUploadBtn}
+                                  {guest.passportUploadId
+                                    ? t.passportReplaceBtn
+                                    : t.passportUploadBtn}
                                 </span>
                               </>
                             )}
@@ -830,10 +859,10 @@ export function GuestCheckinApp({ initialToken }: { initialToken?: string }) {
                                 <img
                                   src={guest.passportPreviewUrl}
                                   alt="Passport preview"
-                                  className="h-12 w-16 rounded-md object-cover border border-emerald-200"
+                                  className="h-12 w-16 rounded-md border border-emerald-200 object-cover"
                                 />
                               ) : (
-                                <div className="flex h-12 w-16 items-center justify-center rounded-md bg-white border border-emerald-200">
+                                <div className="flex h-12 w-16 items-center justify-center rounded-md border border-emerald-200 bg-white">
                                   <FileText className="h-5 w-5 text-emerald-700" />
                                 </div>
                               )}
@@ -853,13 +882,13 @@ export function GuestCheckinApp({ initialToken }: { initialToken?: string }) {
                             <p className="mt-1.5 text-xs text-red-700">{errs.passportUploadId}</p>
                           )}
                         </div>
-                      </div>
-                    ) : (
-                      <p className="rounded-lg bg-[#F7F5F0] px-3 py-2 text-xs text-[#4E5968]">
-                        {t.passportNotRequired}
-                      </p>
-                    )}
-                  </div>
+                      ) : (
+                        <p className="rounded-lg bg-[#F7F5F0] px-3 py-2 text-xs text-[#4E5968]">
+                          {t.passportNotRequired}
+                        </p>
+                      )}
+                    </div>
+                  )}
                 </section>
               );
             })}
@@ -908,15 +937,11 @@ export function GuestCheckinApp({ initialToken }: { initialToken?: string }) {
                         <span className="font-semibold text-[#1B365D]">
                           {t.guestCardTitle} {idx + 1} · {g.fullName}
                         </span>
-                        <span className="rounded-md bg-white px-2 py-0.5 text-[11px] font-medium text-[#4E5968] border border-[#E2DCD1]">
+                        <span className="rounded-md border border-[#E2DCD1] bg-white px-2 py-0.5 text-[11px] font-medium text-[#4E5968]">
                           {g.residency === 'jp_resident' ? t.residencyJp : t.residencyOverseas}
                         </span>
                       </div>
                       <dl className="mt-2 space-y-1 text-xs text-[#4E5968]">
-                        <div>
-                          <span className="font-medium text-[#14191F]">{t.nationalityLabel}:</span>{' '}
-                          {g.nationality}
-                        </div>
                         <div>
                           <span className="font-medium text-[#14191F]">{t.addressLabel}:</span>{' '}
                           {g.address}
@@ -925,13 +950,13 @@ export function GuestCheckinApp({ initialToken }: { initialToken?: string }) {
                           <span className="font-medium text-[#14191F]">{t.contactLabel}:</span>{' '}
                           {g.contact}
                         </div>
+                        <div>
+                          <span className="font-medium text-[#14191F]">{t.nationalityLabel}:</span>{' '}
+                          {g.nationality}
+                        </div>
                         {needsPass && (
-                          <div className="flex items-center justify-between pt-1">
-                            <span>
-                              <span className="font-medium text-[#14191F]">{t.passportNoLabel}:</span>{' '}
-                              <span className="font-mono">{normalizePassportNo(g.passportNo)}</span>
-                            </span>
-                            <span className="text-emerald-700 font-semibold">✓ {t.passportUploaded}</span>
+                          <div className="pt-1 text-emerald-700 font-semibold">
+                            ✓ {t.passportPhotoLabel}: {t.passportUploaded}
                           </div>
                         )}
                       </dl>
@@ -995,16 +1020,16 @@ export function GuestCheckinApp({ initialToken }: { initialToken?: string }) {
           </div>
         )}
 
-        {/* Footer Emergency Contact */}
+        {/* Footer Email Help Row (same on Home & Form) */}
         <footer className="mt-6 flex items-center justify-center gap-2 text-xs text-[#4E5968]">
-          <Phone className="h-3.5 w-3.5 text-[#1B365D]" />
+          <Mail className="h-3.5 w-3.5 text-[#1B365D]" />
           <span>
             {t.emergencyLabel}{' '}
             <a
-              href={`tel:${session?.emergencyPhone || '+81-90-2814-8500'}`}
-              className="font-mono font-semibold text-[#1B365D] underline"
+              href={`mailto:${SUPPORT_EMAIL}`}
+              className="font-medium text-[#1B365D] underline"
             >
-              {session?.emergencyPhone || '+81-90-2814-8500'}
+              {SUPPORT_EMAIL}
             </a>
           </span>
         </footer>
