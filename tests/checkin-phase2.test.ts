@@ -9,6 +9,7 @@ import {
 import {
   clientRequiresPassport,
   createEmptyGuestDraft,
+  defaultResidencyForLocale,
   isRestrictedInAppWebView,
   isValidClientContact,
   normalizePassportNo,
@@ -37,6 +38,13 @@ describe('Guest Pre-Arrival Check-In Phase 2 (5-Language UI, Validation & WebVie
     assert.equal(detectInitialLocale('zh-CN'), 'zh-CN');
     assert.equal(detectInitialLocale('ko-KR'), 'ko');
     assert.equal(detectInitialLocale('en-AU'), 'en');
+    assert.equal(defaultResidencyForLocale('ja'), 'jp_resident');
+    assert.equal(defaultResidencyForLocale('en'), 'non_resident');
+    assert.equal(defaultResidencyForLocale('zh-TW'), 'non_resident');
+    assert.equal(defaultResidencyForLocale('zh-CN'), 'non_resident');
+    assert.equal(defaultResidencyForLocale('ko'), 'non_resident');
+    assert.equal(createEmptyGuestDraft(0, 'ja').residency, 'jp_resident');
+    assert.equal(createEmptyGuestDraft(0, 'en').residency, 'non_resident');
   });
 
   it('validates mixed-residency guests, international names, phones, and conditional passport rules', () => {

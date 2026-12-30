@@ -25,6 +25,7 @@ import {
 import {
   clientRequiresPassport,
   createEmptyGuestDraft,
+  defaultResidencyForLocale,
   isRestrictedInAppWebView,
   validateGuestDraft,
   type GuestFormDraft,
@@ -86,6 +87,10 @@ export function GuestCheckinApp({
   initialLang?: string;
 }) {
   const [locale, setLocale] = useState<CheckinLocale>(() => parseRequestedLocale(initialLang) || 'en');
+  const localeRef = useRef<CheckinLocale>(locale);
+  localeRef.current = locale;
+  const touchedResidencyRef = useRef<Set<string>>(new Set());
+
   const [isWebView, setIsWebView] = useState(false);
   const [screen, setScreen] = useState<Screen>('loading');
   const [session, setSession] = useState<SessionResponse | null>(null);
@@ -112,17 +117,26 @@ export function GuestCheckinApp({
 
   const t = CHECKIN_STRINGS[locale];
 
+  const applyLocale = useCallback((nextLocale: CheckinLocale) => {
+    localeRef.current = nextLocale;
+    setLocale(nextLocale);
+    const defaultRes = defaultResidencyForLocale(nextLocale);
+    setGuests((prev) =>
+      prev.map((g) => (touchedResidencyRef.current.has(g.id) ? g : { ...g, residency: defaultRes }))
+    );
+  }, []);
+
   // Respect explicit ?lang= first; otherwise detect browser locale on mount
   useEffect(() => {
     const requested = parseRequestedLocale(initialLang);
     if (requested) {
-      setLocale(requested);
+      applyLocale(requested);
     } else {
       const urlParam = new URLSearchParams(window.location.search).get('lang');
-      setLocale(parseRequestedLocale(urlParam) || detectInitialLocale(navigator.language));
+      applyLocale(parseRequestedLocale(urlParam) || detectInitialLocale(navigator.language));
     }
     setIsWebView(isRestrictedInAppWebView(navigator.userAgent));
-  }, [initialLang]);
+  }, [initialLang, applyLocale]);
 
   const hydrateGuestsForSession = useCallback((sess: SessionResponse) => {
     const storageKey = getDraftStorageKey(sess);
@@ -133,7 +147,7 @@ export function GuestCheckinApp({
         if (Array.isArray(parsed.guests) && parsed.guests.length > 0) {
           setGuests(
             parsed.guests.map((g, idx) => ({
-              ...createEmptyGuestDraft(idx),
+              ...createEmptyGuestDraft(idx, localeRef.current),
               ...g,
               passportPreviewUrl: null,
             }))
@@ -145,7 +159,7 @@ export function GuestCheckinApp({
       // Ignore storage errors
     }
     const count = Math.max(1, Math.min(20, sess.expectedGuests || 1));
-    setGuests(Array.from({ length: count }, (_, idx) => createEmptyGuestDraft(idx)));
+    setGuests(Array.from({ length: count }, (_, idx) => createEmptyGuestDraft(idx, localeRef.current)));
   }, []);
 
   const loadSession = useCallback(async (): Promise<'ok' | 'unauth' | 'expired'> => {
@@ -269,6 +283,9 @@ export function GuestCheckinApp({
   };
 
   const updateGuest = (guestId: string, patch: Partial<GuestFormDraft>) => {
+    if (patch.residency !== undefined) {
+      touchedResidencyRef.current.add(guestId);
+    }
     setGuests((prev) => prev.map((g) => (g.id === guestId ? { ...g, ...patch } : g)));
     setErrorsByGuest((prev) => {
       if (!prev[guestId]) return prev;
@@ -288,7 +305,7 @@ export function GuestCheckinApp({
       if (clamped === prev.length) return prev;
       if (clamped > prev.length) {
         const extra = Array.from({ length: clamped - prev.length }, (_, i) =>
-          createEmptyGuestDraft(prev.length + i)
+          createEmptyGuestDraft(prev.length + i, localeRef.current)
         );
         return [...prev, ...extra];
       }
@@ -467,7 +484,7 @@ export function GuestCheckinApp({
               <button
                 key={loc.code}
                 type="button"
-                onClick={() => setLocale(loc.code)}
+                onClick={() => applyLocale(loc.code)}
                 className={`rounded-lg py-1.5 text-center text-xs font-medium transition-colors ${
                   locale === loc.code
                     ? 'bg-[#1B365D] text-white'

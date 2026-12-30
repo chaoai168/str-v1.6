@@ -114,10 +114,14 @@ export function isRestrictedInAppWebView(userAgent: string): boolean {
   return false;
 }
 
-export function createEmptyGuestDraft(index: number): GuestFormDraft {
+export function defaultResidencyForLocale(locale: string): ClientResidency {
+  return locale === 'ja' ? 'jp_resident' : 'non_resident';
+}
+
+export function createEmptyGuestDraft(index: number, locale: string = 'en'): GuestFormDraft {
   return {
     id: `guest-${index}-${Math.random().toString(36).slice(2, 8)}`,
-    residency: 'non_resident',
+    residency: defaultResidencyForLocale(locale),
     nationality: '',
     fullName: '',
     address: '',
