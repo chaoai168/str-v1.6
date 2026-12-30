@@ -726,21 +726,39 @@ export function GuestCheckinApp({
                         </p>
                       </div>
 
-                      {/* 1. Full Name */}
-                      <div>
-                        <label className="block text-xs font-semibold text-[#4E5968]">
-                          {t.fullNameLabel}
-                        </label>
-                        <input
-                          type="text"
-                          value={guest.fullName}
-                          onChange={(e) => updateGuest(guest.id, { fullName: e.target.value })}
-                          placeholder={t.fullNamePlaceholder}
-                          className="mt-1 w-full rounded-xl border border-[#E2DCD1] bg-[#FAF9F6] px-3 py-2.5 text-sm text-[#14191F] focus:border-[#1B365D] focus:bg-white focus:outline-hidden"
-                        />
-                        {errs.fullName && (
-                          <p className="mt-1 text-xs text-red-700">{errs.fullName}</p>
-                        )}
+                      {/* 1. Same Row Half / Half: Full Name | Phone or Email */}
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <div>
+                          <label className="block text-xs font-semibold text-[#4E5968]">
+                            {t.fullNameLabel}
+                          </label>
+                          <input
+                            type="text"
+                            value={guest.fullName}
+                            onChange={(e) => updateGuest(guest.id, { fullName: e.target.value })}
+                            placeholder={t.fullNamePlaceholder}
+                            className="mt-1 w-full rounded-xl border border-[#E2DCD1] bg-[#FAF9F6] px-3 py-2.5 text-sm text-[#14191F] focus:border-[#1B365D] focus:bg-white focus:outline-hidden"
+                          />
+                          {errs.fullName && (
+                            <p className="mt-1 text-xs text-red-700">{errs.fullName}</p>
+                          )}
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-semibold text-[#4E5968]">
+                            {t.contactLabel}
+                          </label>
+                          <input
+                            type="text"
+                            value={guest.contact}
+                            onChange={(e) => updateGuest(guest.id, { contact: e.target.value })}
+                            placeholder={t.contactPlaceholder}
+                            className="mt-1 w-full rounded-xl border border-[#E2DCD1] bg-[#FAF9F6] px-3 py-2.5 text-sm text-[#14191F] focus:border-[#1B365D] focus:bg-white focus:outline-hidden"
+                          />
+                          {errs.contact && (
+                            <p className="mt-1 text-xs text-red-700">{errs.contact}</p>
+                          )}
+                        </div>
                       </div>
 
                       {/* 2. Residential Address */}
@@ -758,41 +776,6 @@ export function GuestCheckinApp({
                         {errs.address && (
                           <p className="mt-1 text-xs text-red-700">{errs.address}</p>
                         )}
-                      </div>
-
-                      {/* 3. Same Row Half / Half: Phone or Email | Nationality */}
-                      <div className="grid grid-cols-2 gap-2.5">
-                        <div>
-                          <label className="block text-xs font-semibold text-[#4E5968]">
-                            {t.contactLabel}
-                          </label>
-                          <input
-                            type="text"
-                            value={guest.contact}
-                            onChange={(e) => updateGuest(guest.id, { contact: e.target.value })}
-                            placeholder={t.contactPlaceholder}
-                            className="mt-1 w-full rounded-xl border border-[#E2DCD1] bg-[#FAF9F6] px-3 py-2.5 text-sm text-[#14191F] focus:border-[#1B365D] focus:bg-white focus:outline-hidden"
-                          />
-                          {errs.contact && (
-                            <p className="mt-1 text-xs text-red-700">{errs.contact}</p>
-                          )}
-                        </div>
-
-                        <div>
-                          <label className="block text-xs font-semibold text-[#4E5968]">
-                            {t.nationalityLabel}
-                          </label>
-                          <input
-                            type="text"
-                            value={guest.nationality}
-                            onChange={(e) => updateGuest(guest.id, { nationality: e.target.value })}
-                            placeholder={t.nationalityPlaceholder}
-                            className="mt-1 w-full rounded-xl border border-[#E2DCD1] bg-[#FAF9F6] px-3 py-2.5 text-sm text-[#14191F] focus:border-[#1B365D] focus:bg-white focus:outline-hidden"
-                          />
-                          {errs.nationality && (
-                            <p className="mt-1 text-xs text-red-700">{errs.nationality}</p>
-                          )}
-                        </div>
                       </div>
 
                       {/* 4. Passport Photo Page (only for overseas non-Japanese visitors; no Passport Number) */}
@@ -931,10 +914,6 @@ export function GuestCheckinApp({
                         <div>
                           <span className="font-medium text-[#14191F]">{t.contactLabel}:</span>{' '}
                           {g.contact}
-                        </div>
-                        <div>
-                          <span className="font-medium text-[#14191F]">{t.nationalityLabel}:</span>{' '}
-                          {g.nationality}
                         </div>
                         {needsPass && (
                           <div className="pt-1 text-emerald-700 font-semibold">

@@ -761,7 +761,7 @@ function validateAndNormalizeGuests(guests: GuestCheckinInput[]): Array<{
     }
 
     const nationality = String(g.nationality || '').trim();
-    if (nationality.length < 2 || nationality.length > 80 || isDigitsOrPunctOnly(nationality) || isGibberishRepeated(nationality)) {
+    if (nationality && (nationality.length > 80 || isDigitsOrPunctOnly(nationality) || isGibberishRepeated(nationality))) {
       throw new CheckinHttpError(400, 'INVALID_NATIONALITY', `${label}: valid nationality is required.`);
     }
 

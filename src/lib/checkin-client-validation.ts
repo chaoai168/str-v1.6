@@ -70,11 +70,6 @@ export function normalizePassportNo(raw: string): string {
 export function validateGuestDraft(guest: GuestFormDraft, t: CheckinStrings): GuestValidationErrors {
   const errors: GuestValidationErrors = {};
 
-  const nationality = guest.nationality.trim();
-  if (nationality.length < 2 || nationality.length > 80 || isDigitsOrPunctOnly(nationality) || isGibberishRepeated(nationality)) {
-    errors.nationality = t.errNationality;
-  }
-
   const fullName = guest.fullName.trim();
   if (fullName.length < 1 || fullName.length > 120 || isDigitsOrPunctOnly(fullName) || isGibberishRepeated(fullName)) {
     errors.fullName = t.errFullName;
@@ -89,7 +84,7 @@ export function validateGuestDraft(guest: GuestFormDraft, t: CheckinStrings): Gu
     errors.contact = t.errContact;
   }
 
-  if (clientRequiresPassport(guest.residency, nationality)) {
+  if (clientRequiresPassport(guest.residency, guest.nationality)) {
     if (!guest.passportUploadId) {
       errors.passportUploadId = t.errPassportFile;
     }

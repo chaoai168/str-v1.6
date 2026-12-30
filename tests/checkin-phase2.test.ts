@@ -120,7 +120,6 @@ describe('Guest Pre-Arrival Check-In Phase 2 (5-Language UI, Validation & WebVie
       contact: 'bad',
     };
     const badErrs = validateGuestDraft(badGuest, t);
-    assert.ok(badErrs.nationality);
     assert.ok(badErrs.fullName);
     assert.ok(badErrs.address);
     assert.ok(badErrs.contact);
