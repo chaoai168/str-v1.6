@@ -26,6 +26,7 @@ import {
   clientRequiresPassport,
   createEmptyGuestDraft,
   defaultResidencyForLocale,
+  hydrateGuestDraftsFromStorage,
   isRestrictedInAppWebView,
   validateGuestDraft,
   type GuestFormDraft,
@@ -89,7 +90,6 @@ export function GuestCheckinApp({
   const [locale, setLocale] = useState<CheckinLocale>(() => parseRequestedLocale(initialLang) || 'en');
   const localeRef = useRef<CheckinLocale>(locale);
   localeRef.current = locale;
-  const touchedResidencyRef = useRef<Set<string>>(new Set());
 
   const [isWebView, setIsWebView] = useState(false);
   const [screen, setScreen] = useState<Screen>('loading');
@@ -122,7 +122,7 @@ export function GuestCheckinApp({
     setLocale(nextLocale);
     const defaultRes = defaultResidencyForLocale(nextLocale);
     setGuests((prev) =>
-      prev.map((g) => (touchedResidencyRef.current.has(g.id) ? g : { ...g, residency: defaultRes }))
+      prev.map((g) => (g.residencyTouched ? g : { ...g, residency: defaultRes }))
     );
   }, []);
 
@@ -140,26 +140,19 @@ export function GuestCheckinApp({
 
   const hydrateGuestsForSession = useCallback((sess: SessionResponse) => {
     const storageKey = getDraftStorageKey(sess);
+    let savedGuests: GuestFormDraft[] | null = null;
     try {
       const saved = sessionStorage.getItem(storageKey);
       if (saved) {
         const parsed = JSON.parse(saved) as { guests?: GuestFormDraft[] };
         if (Array.isArray(parsed.guests) && parsed.guests.length > 0) {
-          setGuests(
-            parsed.guests.map((g, idx) => ({
-              ...createEmptyGuestDraft(idx, localeRef.current),
-              ...g,
-              passportPreviewUrl: null,
-            }))
-          );
-          return;
+          savedGuests = parsed.guests;
         }
       }
     } catch {
       // Ignore storage errors
     }
-    const count = Math.max(1, Math.min(20, sess.expectedGuests || 1));
-    setGuests(Array.from({ length: count }, (_, idx) => createEmptyGuestDraft(idx, localeRef.current)));
+    setGuests(hydrateGuestDraftsFromStorage(savedGuests, sess.expectedGuests || 1, localeRef.current));
   }, []);
 
   const loadSession = useCallback(async (): Promise<'ok' | 'unauth' | 'expired'> => {
@@ -283,10 +276,9 @@ export function GuestCheckinApp({
   };
 
   const updateGuest = (guestId: string, patch: Partial<GuestFormDraft>) => {
-    if (patch.residency !== undefined) {
-      touchedResidencyRef.current.add(guestId);
-    }
-    setGuests((prev) => prev.map((g) => (g.id === guestId ? { ...g, ...patch } : g)));
+    const nextPatch: Partial<GuestFormDraft> =
+      patch.residency !== undefined ? { ...patch, residencyTouched: true } : patch;
+    setGuests((prev) => prev.map((g) => (g.id === guestId ? { ...g, ...nextPatch } : g)));
     setErrorsByGuest((prev) => {
       if (!prev[guestId]) return prev;
       const next = { ...prev };

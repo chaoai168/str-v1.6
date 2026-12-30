@@ -10,6 +10,7 @@ import {
   clientRequiresPassport,
   createEmptyGuestDraft,
   defaultResidencyForLocale,
+  hydrateGuestDraftsFromStorage,
   isRestrictedInAppWebView,
   isValidClientContact,
   normalizePassportNo,
@@ -45,6 +46,15 @@ describe('Guest Pre-Arrival Check-In Phase 2 (5-Language UI, Validation & WebVie
     assert.equal(defaultResidencyForLocale('ko'), 'non_resident');
     assert.equal(createEmptyGuestDraft(0, 'ja').residency, 'jp_resident');
     assert.equal(createEmptyGuestDraft(0, 'en').residency, 'non_resident');
+
+    // Stale untouched sessionStorage draft from English must still default to jp_resident when opened in Japanese
+    const staleEnglishDraft = [
+      { ...createEmptyGuestDraft(0, 'en'), residencyTouched: undefined },
+      { ...createEmptyGuestDraft(1, 'en'), residency: 'non_resident' as const, residencyTouched: true },
+    ];
+    const hydratedJa = hydrateGuestDraftsFromStorage(staleEnglishDraft, 2, 'ja');
+    assert.equal(hydratedJa[0].residency, 'jp_resident');
+    assert.equal(hydratedJa[1].residency, 'non_resident');
   });
 
   it('validates mixed-residency guests, international names, phones, and conditional passport rules', () => {

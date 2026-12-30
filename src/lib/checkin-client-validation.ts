@@ -5,6 +5,7 @@ export type ClientResidency = 'jp_resident' | 'non_resident';
 export interface GuestFormDraft {
   id: string;
   residency: ClientResidency;
+  residencyTouched?: boolean;
   nationality: string;
   fullName: string;
   address: string;
@@ -122,6 +123,7 @@ export function createEmptyGuestDraft(index: number, locale: string = 'en'): Gue
   return {
     id: `guest-${index}-${Math.random().toString(36).slice(2, 8)}`,
     residency: defaultResidencyForLocale(locale),
+    residencyTouched: false,
     nationality: '',
     fullName: '',
     address: '',
@@ -132,4 +134,28 @@ export function createEmptyGuestDraft(index: number, locale: string = 'en'): Gue
     passportPreviewUrl: null,
     passportMime: null,
   };
+}
+
+/**
+ * Restores guests from sessionStorage while guaranteeing that any guest whose residency
+ * was not explicitly clicked by the user follows the active language default
+ * (ja -> jp_resident, all others -> non_resident).
+ */
+export function hydrateGuestDraftsFromStorage(
+  savedGuests: GuestFormDraft[] | null | undefined,
+  expectedCount: number,
+  locale: string
+): GuestFormDraft[] {
+  const defaultRes = defaultResidencyForLocale(locale);
+  if (Array.isArray(savedGuests) && savedGuests.length > 0) {
+    return savedGuests.map((g, idx) => ({
+      ...createEmptyGuestDraft(idx, locale),
+      ...g,
+      residency: g.residencyTouched ? g.residency : defaultRes,
+      residencyTouched: Boolean(g.residencyTouched),
+      passportPreviewUrl: null,
+    }));
+  }
+  const count = Math.max(1, Math.min(20, expectedCount || 1));
+  return Array.from({ length: count }, (_, idx) => createEmptyGuestDraft(idx, locale));
 }
