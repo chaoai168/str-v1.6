@@ -57,25 +57,6 @@ type Screen = 'loading' | 'fallback' | 'expired' | 'status' | 'form' | 'review' 
 
 const SUPPORT_EMAIL = 'info@hokkaidoseasons.com';
 
-const COMMON_NATIONALITIES = [
-  'Japan',
-  'Australia',
-  'Singapore',
-  'Taiwan',
-  'Hong Kong',
-  'South Korea',
-  'China',
-  'United States',
-  'United Kingdom',
-  'Canada',
-  'Thailand',
-  'Malaysia',
-  'Indonesia',
-  'New Zealand',
-  'France',
-  'Germany',
-];
-
 function getDraftStorageKey(session: SessionResponse): string {
   return `hs_checkin_draft_v1:${session.propertyName}:${session.checkinDate}`;
 }
@@ -669,13 +650,6 @@ export function GuestCheckinApp({
               <p className="mt-2.5 text-[11px] text-[#4E5968]">{t.legalBasisShort}</p>
             </section>
 
-            {/* Nationality Datalist */}
-            <datalist id="hs-nationalities">
-              {COMMON_NATIONALITIES.map((n) => (
-                <option key={n} value={n} />
-              ))}
-            </datalist>
-
             {/* Per-Guest Collapsible Cards */}
             {guests.map((guest, idx) => {
               const errs = errorsByGuest[guest.id] || {};
@@ -810,7 +784,6 @@ export function GuestCheckinApp({
                           </label>
                           <input
                             type="text"
-                            list="hs-nationalities"
                             value={guest.nationality}
                             onChange={(e) => updateGuest(guest.id, { nationality: e.target.value })}
                             placeholder={t.nationalityPlaceholder}
