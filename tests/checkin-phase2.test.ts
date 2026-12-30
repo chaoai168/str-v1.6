@@ -72,18 +72,15 @@ describe('Guest Pre-Arrival Check-In Phase 2 (5-Language UI, Validation & WebVie
     };
     assert.deepEqual(validateGuestDraft(foreignJpResident, t), {});
 
-    // 2. Japanese national living abroad -> passport NOT required
-    assert.equal(clientRequiresPassport('non_resident', 'Japan'), false);
-    assert.equal(clientRequiresPassport('non_resident', '日本'), false);
-    const jpAbroad = {
-      ...createEmptyGuestDraft(1),
-      residency: 'non_resident' as const,
-      nationality: '日本',
-      fullName: '山田 太郎',
-      address: '42 Collins St, Melbourne, Australia',
-      contact: 'taro@example.com',
-    };
-    assert.deepEqual(validateGuestDraft(jpAbroad, t), {});
+    // 2. non_resident ALWAYS requires passport (nationality ignored so removed field cannot bypass upload)
+    assert.equal(clientRequiresPassport('non_resident', 'Japan'), true);
+    assert.equal(clientRequiresPassport('non_resident', '日本'), true);
+    const hydratedCleared = hydrateGuestDraftsFromStorage(
+      [{ ...createEmptyGuestDraft(0, 'en'), residency: 'non_resident', nationality: 'Japan', residencyTouched: true }],
+      1,
+      'en'
+    );
+    assert.equal(hydratedCleared[0].nationality, '');
 
     // 3. Overseas foreign visitor -> passport number + upload required
     assert.equal(clientRequiresPassport('non_resident', 'Singapore'), true);

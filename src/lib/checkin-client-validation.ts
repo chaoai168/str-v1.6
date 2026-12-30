@@ -38,8 +38,8 @@ export function isClientJapaneseNationality(nationality: string): boolean {
   );
 }
 
-export function clientRequiresPassport(residency: ClientResidency, nationality: string): boolean {
-  return residency === 'non_resident' && !isClientJapaneseNationality(nationality);
+export function clientRequiresPassport(residency: ClientResidency, _nationality?: string): boolean {
+  return residency === 'non_resident';
 }
 
 function isGibberishRepeated(value: string): boolean {
@@ -148,6 +148,7 @@ export function hydrateGuestDraftsFromStorage(
       ...g,
       residency: g.residencyTouched ? g.residency : defaultRes,
       residencyTouched: Boolean(g.residencyTouched),
+      nationality: '',
       passportPreviewUrl: null,
     }));
   }

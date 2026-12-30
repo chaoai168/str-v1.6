@@ -329,7 +329,8 @@ export function CheckinReservationRow({
                             #{g.guestIndex} · {g.fullName}
                           </span>
                           <span className="px-2 py-0.5 rounded bg-black/5 dark:bg-white/10 text-[11px]">
-                            {g.residency === 'jp_resident' ? 'Japan Resident' : 'Overseas'} · {g.nationality}
+                            {g.residency === 'jp_resident' ? 'Japan Resident' : 'Overseas'}
+                            {g.nationality ? ` · ${g.nationality}` : ''}
                           </span>
                         </div>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-1" style={{ color: 'var(--text-secondary)' }}>

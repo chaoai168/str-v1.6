@@ -304,5 +304,29 @@ describe('Guest Pre-Arrival Check-In Phase 3 (Host Ops, Verify/Reopen, Passport 
         ),
       (err: unknown) => err instanceof CheckinHttpError && err.statusCode === 409 && err.code === 'ALREADY_VERIFIED'
     );
+
+    // Fix #1 (Review v2): exchangeReservationLookup blocks already-submitted/verified (409) & revoked tokens (404), allows reopened
+    const { exchangeReservationLookup } = await import('../src/lib/services/checkin');
+    assert.throws(
+      () => exchangeReservationLookup(db, 'RES-HARDEN-1', '2026-12-30', 'ip-test', Date.parse('2026-12-29T01:00:00Z')),
+      (err: unknown) => err instanceof CheckinHttpError && err.statusCode === 409 && err.code === 'USE_PERSONAL_LINK'
+    );
+    reopenCheckinSubmission(db, resId, 'owner@str.local');
+    assert.deepEqual(
+      exchangeReservationLookup(db, 'RES-HARDEN-1', '2026-12-30', 'ip-test', Date.parse('2026-12-29T01:00:00Z')),
+      { reservationId: resId, tokenVersion: tok.tokenVersion }
+    );
+    db.prepare(`UPDATE checkin_tokens SET revoked_at = '2026-12-29T01:05:00Z' WHERE reservation_id = ?`).run(resId);
+    assert.throws(
+      () => exchangeReservationLookup(db, 'RES-HARDEN-1', '2026-12-30', 'ip-test', Date.parse('2026-12-29T01:10:00Z')),
+      (err: unknown) => err instanceof CheckinHttpError && err.statusCode === 404
+    );
+
+    // Fix #3 (Review v2): CSV outputs 'See Passport Copy' when nationality & passport_no are blank and passport copy exists
+    db.prepare(
+      `UPDATE checkin_guests SET nationality = '', passport_no_enc = NULL, passport_r2_key = 'passports/2026-12/test.jpg' WHERE submission_id = ?`
+    ).run(sub.submissionId);
+    const csvSub = exportStatutoryRegisterCsv(db, {});
+    assert.ok(csvSub.includes(',See Passport Copy,'));
   });
 });

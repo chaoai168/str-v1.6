@@ -59,6 +59,7 @@ export function middleware(req: NextRequest) {
     }
     if (pathname === '/') {
       const target = new URL(`https://${host}/c`);
+      target.search = req.nextUrl.search;
       return applyCheckinSecurityHeaders(NextResponse.redirect(target, 307), pathname);
     }
     return applyCheckinSecurityHeaders(NextResponse.next(), pathname);

@@ -125,6 +125,13 @@ export function resetCheckinRateLimitsForTest(): void {
 }
 
 function checkRateLimit(key: string, maxAttempts: number, windowMs: number, nowMs: number): boolean {
+  if (shortCodeRateLimits.size > 2000) {
+    for (const [k, b] of shortCodeRateLimits.entries()) {
+      if (b.resetAt <= nowMs) {
+        shortCodeRateLimits.delete(k);
+      }
+    }
+  }
   const existing = shortCodeRateLimits.get(key);
   if (!existing || existing.resetAt <= nowMs) {
     shortCodeRateLimits.set(key, { count: 1, resetAt: nowMs + windowMs });
@@ -160,8 +167,8 @@ export function isJapaneseNationality(nationality: string): boolean {
   );
 }
 
-export function requiresPassport(residency: 'jp_resident' | 'non_resident', nationality: string): boolean {
-  return residency === 'non_resident' && !isJapaneseNationality(nationality);
+export function requiresPassport(residency: 'jp_resident' | 'non_resident', _nationality?: string): boolean {
+  return residency === 'non_resident';
 }
 
 function isGibberishRepeated(value: string): boolean {
@@ -532,7 +539,32 @@ export function exchangeReservationLookup(
     );
   }
 
-  const tokenInfo = ensureCheckinTokenForReservation(db, matches[0].id);
+  const resId = matches[0].id;
+
+  // Never un-revoke an explicitly revoked check-in token via general lookup
+  const existingTok = db
+    .prepare(`SELECT revoked_at FROM checkin_tokens WHERE reservation_id = ?`)
+    .get(resId) as { revoked_at: string | null } | undefined;
+  if (existingTok?.revoked_at) {
+    throw new CheckinHttpError(404, 'INVALID_RESERVATION', 'Check-in link is no longer active. Please contact the host.');
+  }
+
+  // Prevent overwriting an already-submitted or verified check-in via public reservation number guessing
+  const latestSub = db
+    .prepare(
+      `SELECT status FROM checkin_submissions
+       WHERE reservation_id = ? AND is_latest = 1 AND purged_at IS NULL`
+    )
+    .get(resId) as { status: string } | undefined;
+  if (latestSub && (latestSub.status === 'submitted' || latestSub.status === 'verified')) {
+    throw new CheckinHttpError(
+      409,
+      'USE_PERSONAL_LINK',
+      'Check-in has already been submitted for this booking. Please use the personal check-in link from your booking message.'
+    );
+  }
+
+  const tokenInfo = ensureCheckinTokenForReservation(db, resId);
   if (!tokenInfo) {
     throw new CheckinHttpError(404, 'INVALID_RESERVATION', 'Reservation is not eligible for check-in.');
   }
@@ -1764,11 +1796,11 @@ export function exportStatutoryRegisterCsv(
         r.verified_by || '',
         r.guest_index,
         r.residency === 'jp_resident' ? 'Resident in Japan' : 'Overseas Visitor',
-        r.nationality,
+        r.nationality || (r.passport_r2_key ? 'See Passport Copy' : ''),
         safeDecryptHostPii(r.full_name_enc),
         safeDecryptHostPii(r.address_enc),
         safeDecryptHostPii(r.contact_enc),
-        r.passport_no_enc ? safeDecryptHostPii(r.passport_no_enc) : '',
+        r.passport_no_enc ? safeDecryptHostPii(r.passport_no_enc) : r.passport_r2_key ? 'See Passport Copy' : '',
         r.passport_r2_key ? 'Yes' : 'No',
         r.retain_until,
       ]

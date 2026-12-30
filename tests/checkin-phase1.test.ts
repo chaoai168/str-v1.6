@@ -277,13 +277,13 @@ describe('Guest Pre-Arrival Check-In Phase 1 (Security, R2, DB & Lifecycle)', ()
     });
     assert.equal(middleware(actionReq).status, 403);
 
-    // Root / on checkin host redirects to /c with security headers
-    const rootReq = new NextRequest('https://checkin.hokkaidoseasons.com/', {
+    // Root / on checkin host redirects to /c preserving query string (?lang=)
+    const rootReq = new NextRequest('https://checkin.hokkaidoseasons.com/?lang=ja', {
       headers: { host: 'checkin.hokkaidoseasons.com' },
     });
     const rootRes = middleware(rootReq);
     assert.equal(rootRes.status, 307);
-    assert.equal(rootRes.headers.get('location'), 'https://checkin.hokkaidoseasons.com/c');
+    assert.equal(rootRes.headers.get('location'), 'https://checkin.hokkaidoseasons.com/c?lang=ja');
     assert.equal(rootRes.headers.get('x-frame-options'), 'DENY');
     assert.equal(rootRes.headers.get('referrer-policy'), 'no-referrer');
     assert.equal(rootRes.headers.get('cache-control'), 'no-store');
@@ -448,7 +448,31 @@ describe('Guest Pre-Arrival Check-In Phase 1 (Security, R2, DB & Lifecycle)', ()
         (err: unknown) => err instanceof CheckinHttpError && err.statusCode === 403 && err.code === 'UPLOAD_FORBIDDEN'
       );
 
-      // 4. Valid mixed submission: Foreign resident in Japan + Japanese national abroad + Overseas foreign visitor
+      // 4a. Crafted non_resident + nationality='Japan' without passport MUST be rejected (Fix #2)
+      await assert.rejects(
+        () =>
+          submitGuestCheckin(
+            db,
+            resA,
+            1,
+            {
+              consentAccepted: true,
+              guests: [
+                {
+                  residency: 'non_resident',
+                  nationality: 'Japan',
+                  fullName: 'Bypass Attempt',
+                  address: '42 Collins St, Melbourne, Australia',
+                  contact: 'bypass@example.com',
+                },
+              ],
+            },
+            { r2Client: mockR2, nowMs: Date.parse('2026-12-29T00:55:00Z') }
+          ),
+        (err: unknown) => err instanceof CheckinHttpError && err.statusCode === 400 && err.code === 'MISSING_PASSPORT_UPLOAD'
+      );
+
+      // 4b. Valid mixed submission: Foreign resident in Japan + Japanese citizen + Overseas visitor
       const sub1 = await submitGuestCheckin(
         db,
         resA,
@@ -460,14 +484,14 @@ describe('Guest Pre-Arrival Check-In Phase 1 (Security, R2, DB & Lifecycle)', ()
           guests: [
             {
               residency: 'jp_resident',
-              nationality: 'Australia', // MUST stay Australia, never overwritten to Japan!
+              nationality: 'Australia',
               fullName: "Liam O'Connor",
               address: '1-2-3 Chuo-ku, Sapporo, Hokkaido',
               contact: '+81 90-1234-5678',
             },
             {
-              residency: 'non_resident',
-              nationality: 'Japan', // Japanese national living abroad -> no passport required
+              residency: 'jp_resident',
+              nationality: 'Japan',
               fullName: 'Hanako Sato',
               address: '42 Collins St, Melbourne, Australia',
               contact: 'hanako@example.com',

@@ -105,6 +105,13 @@ export function GuestCheckinApp({
     setGuests((prev) =>
       prev.map((g) => (g.residencyTouched ? g : { ...g, residency: defaultRes }))
     );
+    try {
+      if (typeof window !== 'undefined' && window.location.pathname === '/c') {
+        window.history.replaceState(null, '', `/c?lang=${encodeURIComponent(nextLocale)}`);
+      }
+    } catch {
+      // Ignore history restrictions
+    }
   }, []);
 
   // Respect explicit ?lang= first; otherwise detect browser locale on mount
@@ -737,7 +744,7 @@ export function GuestCheckinApp({
                             value={guest.fullName}
                             onChange={(e) => updateGuest(guest.id, { fullName: e.target.value })}
                             placeholder={t.fullNamePlaceholder}
-                            className="mt-1 w-full rounded-xl border border-[#E2DCD1] bg-[#FAF9F6] px-3 py-2.5 text-sm text-[#14191F] focus:border-[#1B365D] focus:bg-white focus:outline-hidden"
+                            className="mt-1 w-full rounded-xl border border-[#E2DCD1] bg-[#FAF9F6] px-3 py-2.5 text-base text-[#14191F] focus:border-[#1B365D] focus:bg-white focus:outline-hidden"
                           />
                           {errs.fullName && (
                             <p className="mt-1 text-xs text-red-700">{errs.fullName}</p>
@@ -753,7 +760,7 @@ export function GuestCheckinApp({
                             value={guest.contact}
                             onChange={(e) => updateGuest(guest.id, { contact: e.target.value })}
                             placeholder={t.contactPlaceholder}
-                            className="mt-1 w-full rounded-xl border border-[#E2DCD1] bg-[#FAF9F6] px-3 py-2.5 text-sm text-[#14191F] focus:border-[#1B365D] focus:bg-white focus:outline-hidden"
+                            className="mt-1 w-full rounded-xl border border-[#E2DCD1] bg-[#FAF9F6] px-3 py-2.5 text-base text-[#14191F] focus:border-[#1B365D] focus:bg-white focus:outline-hidden"
                           />
                           {errs.contact && (
                             <p className="mt-1 text-xs text-red-700">{errs.contact}</p>
@@ -771,7 +778,7 @@ export function GuestCheckinApp({
                           value={guest.address}
                           onChange={(e) => updateGuest(guest.id, { address: e.target.value })}
                           placeholder={t.addressPlaceholder}
-                          className="mt-1 w-full rounded-xl border border-[#E2DCD1] bg-[#FAF9F6] px-3 py-2.5 text-sm text-[#14191F] focus:border-[#1B365D] focus:bg-white focus:outline-hidden"
+                          className="mt-1 w-full rounded-xl border border-[#E2DCD1] bg-[#FAF9F6] px-3 py-2.5 text-base text-[#14191F] focus:border-[#1B365D] focus:bg-white focus:outline-hidden"
                         />
                         {errs.address && (
                           <p className="mt-1 text-xs text-red-700">{errs.address}</p>
