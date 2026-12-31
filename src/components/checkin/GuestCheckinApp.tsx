@@ -600,19 +600,9 @@ export function GuestCheckinApp({
                 </div>
               )}
 
-              {session.canResubmit ? (
-                <button
-                  type="button"
-                  onClick={() => setScreen('form')}
-                  className="mt-5 w-full rounded-xl bg-[#1B365D] px-4 py-3.5 text-sm font-semibold text-white transition-colors hover:bg-[#11243F]"
-                >
-                  {t.resubmitBtn}
-                </button>
-              ) : (
-                <p className="mt-4 rounded-xl bg-[#EFEAE0] px-3.5 py-2.5 text-xs text-[#4E5968]">
-                  {t.verifiedLockNote}
-                </p>
-              )}
+              <p className="mt-4 rounded-xl bg-[#EFEAE0] px-3.5 py-2.5 text-xs text-[#4E5968]">
+                {t.verifiedLockNote}
+              </p>
             </div>
           </div>
         )}

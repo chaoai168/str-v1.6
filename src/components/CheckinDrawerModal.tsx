@@ -8,11 +8,12 @@ import {
   Download,
   ExternalLink,
   FileText,
+  Pencil,
   RefreshCw,
-  RotateCcw,
+  Save,
   X,
 } from 'lucide-react';
-import type { HostCheckinSummary } from '@/lib/services/checkin';
+import type { HostCheckinSummary, HostGuestEditInput } from '@/lib/services/checkin';
 
 interface CheckinReservationRowProps {
   reservationId: number;
@@ -64,6 +65,8 @@ export function CheckinReservationRow({
   const [copied, setCopied] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [zoomPassportUrl, setZoomPassportUrl] = useState<string | null>(null);
+  const [isEditing, setIsEditing] = useState(false);
+  const [editDrafts, setEditDrafts] = useState<Record<number, HostGuestEditInput>>({});
 
   const loadSummary = useCallback(async () => {
     setLoading(true);
@@ -87,16 +90,21 @@ export function CheckinReservationRow({
     setSummary(null);
     setModalOpen(false);
     setZoomPassportUrl(null);
+    setIsEditing(false);
+    setEditDrafts({});
     void loadSummary();
   }, [loadSummary]);
 
-  const runAction = async (action: 'generate_link' | 'rotate_link' | 'verify' | 'reopen') => {
+  const runAction = async (
+    action: 'generate_link' | 'rotate_link' | 'verify' | 'update_guests',
+    extra?: { guests?: HostGuestEditInput[] }
+  ) => {
     setActionBusy(true);
     try {
       const res = await fetch(`/api/reservations/${reservationId}/checkin`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action }),
+        body: JSON.stringify({ action, ...extra }),
       });
       const data = (await res.json().catch(() => null)) as
         | (HostCheckinSummary & { error?: string })
@@ -107,11 +115,51 @@ export function CheckinReservationRow({
       }
       setSummary(data);
       if (action === 'verify') onToast?.('Check-in verified');
-      if (action === 'reopen') onToast?.('Check-in reopened');
+      if (action === 'update_guests') onToast?.('Guest details saved');
       if (action === 'rotate_link') onToast?.('New link created (old revoked)');
       return data;
     } finally {
       setActionBusy(false);
+    }
+  };
+
+  const handleStartEdit = () => {
+    if (!summary?.submission) return;
+    const next: Record<number, HostGuestEditInput> = {};
+    for (const g of summary.submission.guests) {
+      next[g.id] = {
+        id: g.id,
+        fullName: g.fullName,
+        residency: g.residency,
+        address: g.address,
+        contact: g.contact,
+      };
+    }
+    setEditDrafts(next);
+    setIsEditing(true);
+  };
+
+  const updateEditDraft = (guestId: number, patch: Partial<HostGuestEditInput>) => {
+    setEditDrafts((prev) => {
+      const cur = prev[guestId];
+      if (!cur) return prev;
+      return { ...prev, [guestId]: { ...cur, ...patch } };
+    });
+  };
+
+  const handleSaveGuests = async () => {
+    if (!summary?.submission) return;
+    const payload = summary.submission.guests.map((g) => editDrafts[g.id] || {
+      id: g.id,
+      fullName: g.fullName,
+      residency: g.residency,
+      address: g.address,
+      contact: g.contact,
+    });
+    const updated = await runAction('update_guests', { guests: payload });
+    if (updated) {
+      setIsEditing(false);
+      setEditDrafts({});
     }
   };
 
@@ -289,10 +337,32 @@ export function CheckinReservationRow({
                   </div>
 
                   <div className="flex items-center gap-2">
-                    {summary.submission.status !== 'verified' ? (
+                    {isEditing ? (
                       <button
                         type="button"
                         disabled={actionBusy}
+                        onClick={() => void handleSaveGuests()}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#1B365D] text-white text-xs font-semibold hover:opacity-90 cursor-pointer disabled:opacity-50"
+                      >
+                        <Save className="w-3.5 h-3.5" />
+                        <span>Save</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={actionBusy}
+                        onClick={handleStartEdit}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-black/15 dark:border-white/20 text-xs font-semibold hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer disabled:opacity-50"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        <span>Edit</span>
+                      </button>
+                    )}
+
+                    {summary.submission.status !== 'verified' ? (
+                      <button
+                        type="button"
+                        disabled={actionBusy || isEditing}
                         onClick={() => void runAction('verify')}
                         className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 cursor-pointer disabled:opacity-50"
                       >
@@ -300,15 +370,10 @@ export function CheckinReservationRow({
                         <span>Verify</span>
                       </button>
                     ) : (
-                      <button
-                        type="button"
-                        disabled={actionBusy}
-                        onClick={() => void runAction('reopen')}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-amber-500/40 text-amber-700 dark:text-amber-300 text-xs font-semibold hover:bg-amber-500/10 cursor-pointer disabled:opacity-50"
-                      >
-                        <RotateCcw className="w-3.5 h-3.5" />
-                        <span>Reopen</span>
-                      </button>
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-xs font-semibold">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>Verified</span>
+                      </span>
                     )}
                   </div>
                 </div>
@@ -318,35 +383,97 @@ export function CheckinReservationRow({
                   {summary.submission.guests.map((g) => {
                     const passportUrl = `/api/reservations/${reservationId}/checkin/passport/${g.id}`;
                     const isImage = Boolean(g.passportMime && g.passportMime.startsWith('image/'));
+                    const draft = editDrafts[g.id];
                     return (
                       <div
                         key={g.id}
                         className="rounded-xl border p-3 text-xs space-y-1.5 bg-slate-50 dark:bg-[#26262a]"
                         style={{ borderColor: 'var(--border-subtle)' }}
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-semibold text-sm">
-                            #{g.guestIndex} · {g.fullName}
-                          </span>
-                          <span className="px-2 py-0.5 rounded bg-black/5 dark:bg-white/10 text-[11px]">
-                            {g.residency === 'jp_resident' ? 'Japan Resident' : 'Overseas'}
-                            {g.nationality ? ` · ${g.nationality}` : ''}
-                          </span>
-                        </div>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1" style={{ color: 'var(--text-secondary)' }}>
-                          <div>
-                            <strong className="text-current">Address:</strong> {g.address}
-                          </div>
-                          <div>
-                            <strong className="text-current">Contact:</strong> {g.contact}
-                          </div>
-                          {g.passportNo && (
-                            <div>
-                              <strong className="text-current">Passport:</strong>{' '}
-                              <span className="font-mono text-current">{g.passportNo}</span>
+                        {isEditing && draft ? (
+                          <div className="space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-semibold text-sm">#{g.guestIndex}</span>
+                              <select
+                                value={draft.residency}
+                                onChange={(e) =>
+                                  updateEditDraft(g.id, {
+                                    residency: e.target.value as 'jp_resident' | 'non_resident',
+                                  })
+                                }
+                                className="px-2 py-1 rounded-lg border text-xs bg-white dark:bg-[#1c1c1e] text-slate-900 dark:text-slate-100"
+                                style={{ borderColor: 'var(--border-subtle)' }}
+                              >
+                                <option value="jp_resident">Japan Resident</option>
+                                <option value="non_resident">Overseas</option>
+                              </select>
                             </div>
-                          )}
-                        </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              <label className="block space-y-1">
+                                <span className="font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                                  Full Name
+                                </span>
+                                <input
+                                  type="text"
+                                  value={draft.fullName}
+                                  onChange={(e) => updateEditDraft(g.id, { fullName: e.target.value })}
+                                  className="w-full px-2.5 py-1.5 rounded-lg border text-xs bg-white dark:bg-[#1c1c1e] text-slate-900 dark:text-slate-100"
+                                  style={{ borderColor: 'var(--border-subtle)' }}
+                                />
+                              </label>
+                              <label className="block space-y-1">
+                                <span className="font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                                  Contact
+                                </span>
+                                <input
+                                  type="text"
+                                  value={draft.contact}
+                                  onChange={(e) => updateEditDraft(g.id, { contact: e.target.value })}
+                                  className="w-full px-2.5 py-1.5 rounded-lg border text-xs bg-white dark:bg-[#1c1c1e] text-slate-900 dark:text-slate-100"
+                                  style={{ borderColor: 'var(--border-subtle)' }}
+                                />
+                              </label>
+                            </div>
+                            <label className="block space-y-1">
+                              <span className="font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                                Address
+                              </span>
+                              <input
+                                type="text"
+                                value={draft.address}
+                                onChange={(e) => updateEditDraft(g.id, { address: e.target.value })}
+                                className="w-full px-2.5 py-1.5 rounded-lg border text-xs bg-white dark:bg-[#1c1c1e] text-slate-900 dark:text-slate-100"
+                                style={{ borderColor: 'var(--border-subtle)' }}
+                              />
+                            </label>
+                          </div>
+                        ) : (
+                          <>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-semibold text-sm">
+                                #{g.guestIndex} · {g.fullName}
+                              </span>
+                              <span className="px-2 py-0.5 rounded bg-black/5 dark:bg-white/10 text-[11px]">
+                                {g.residency === 'jp_resident' ? 'Japan Resident' : 'Overseas'}
+                                {g.nationality ? ` · ${g.nationality}` : ''}
+                              </span>
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1" style={{ color: 'var(--text-secondary)' }}>
+                              <div>
+                                <strong className="text-current">Address:</strong> {g.address}
+                              </div>
+                              <div>
+                                <strong className="text-current">Contact:</strong> {g.contact}
+                              </div>
+                              {g.passportNo && (
+                                <div>
+                                  <strong className="text-current">Passport:</strong>{' '}
+                                  <span className="font-mono text-current">{g.passportNo}</span>
+                                </div>
+                              )}
+                            </div>
+                          </>
+                        )}
 
                         {g.hasPassportFile && (
                           <div className="pt-1.5 flex items-center gap-3">

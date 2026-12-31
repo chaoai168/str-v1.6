@@ -6,8 +6,9 @@ import {
   CheckinHttpError,
   ensureCheckinTokenForReservation,
   getHostCheckinSummary,
-  reopenCheckinSubmission,
+  type HostGuestEditInput,
   rotateCheckinTokenForReservation,
+  updateHostCheckinGuests,
   verifyCheckinSubmission,
 } from '@/lib/services/checkin';
 import { CheckinNotConfiguredError } from '@/lib/services/checkin-crypto';
@@ -73,7 +74,8 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
     assertPropertyAccess(user, propertyId);
 
     const body = (await request.json().catch(() => null)) as {
-      action?: 'generate_link' | 'rotate_link' | 'verify' | 'reopen';
+      action?: 'generate_link' | 'rotate_link' | 'verify' | 'update_guests';
+      guests?: HostGuestEditInput[];
     } | null;
 
     const db = getDb();
@@ -103,8 +105,8 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
         emitAppEvent({ type: 'reservation_updated', reservationId: resId, propertyId });
         break;
       }
-      case 'reopen': {
-        reopenCheckinSubmission(db, resId, user.email);
+      case 'update_guests': {
+        updateHostCheckinGuests(db, resId, body.guests || [], user.email);
         emitAppEvent({ type: 'reservation_updated', reservationId: resId, propertyId });
         break;
       }

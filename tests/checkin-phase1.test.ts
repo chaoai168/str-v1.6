@@ -543,50 +543,47 @@ describe('Guest Pre-Arrival Check-In Phase 1 (Security, R2, DB & Lifecycle)', ()
       assert.equal(decryptPii(savedGuests[2].passport_no_enc!), 'E1234567A');
       assert.equal(savedGuests[2].passport_r2_key, uploadARow.r2_key);
 
-      // Zero-PII session returns masked initials only
+      // Zero-PII session returns masked initials only and auto-locks immediately on submit
       const sessAfter = getPublicCheckinSession(db, resA, 1, Date.parse('2026-12-29T02:00:00Z'));
       assert.equal(sessAfter.status, 'submitted');
+      assert.equal(sessAfter.canResubmit, false);
       assert.equal(sessAfter.guestSummary[0].initials, 'L.O.');
 
-      // 5. Fix #6: Guest resubmit deletes superseded v1 R2 object immediately and wipes v1 PII
-      const uploadA2 = createPresignedPassportUpload(
-        db,
-        resA,
-        1,
-        { contentType: 'application/pdf', sizeBytes: 8192 },
-        { r2Client: mockR2, nowMs: Date.parse('2026-12-29T02:00:00Z') }
+      // 5. Auto-lock on first submit: guest cannot upload or resubmit to overwrite existing data
+      assert.throws(
+        () =>
+          createPresignedPassportUpload(
+            db,
+            resA,
+            1,
+            { contentType: 'application/pdf', sizeBytes: 8192 },
+            { r2Client: mockR2, nowMs: Date.parse('2026-12-29T02:00:00Z') }
+          ),
+        (err: unknown) => err instanceof CheckinHttpError && err.statusCode === 409 && err.code === 'ALREADY_SUBMITTED'
       );
-      const uploadA2Row = db.prepare(`SELECT r2_key FROM checkin_temp_uploads WHERE id = ?`).get(uploadA2.uploadId) as { r2_key: string };
-      mockR2.putMockObject(uploadA2Row.r2_key, VALID_PDF_HEADER, 'application/pdf', 8192);
 
-      const sub2 = await submitGuestCheckin(
-        db,
-        resA,
-        1,
-        {
-          consentAccepted: true,
-          guests: [
+      await assert.rejects(
+        () =>
+          submitGuestCheckin(
+            db,
+            resA,
+            1,
             {
-              residency: 'non_resident',
-              nationality: 'Singapore',
-              fullName: 'Alice Tan',
-              address: '12 Orchard Rd, Singapore',
-              contact: '+65 9123 4567',
-              passportNo: 'E1234567A',
-              passportUploadId: uploadA2.uploadId,
+              consentAccepted: true,
+              guests: [
+                {
+                  residency: 'jp_resident',
+                  nationality: '',
+                  fullName: 'Overwrite Attempt',
+                  address: '123 Fake St, Tokyo',
+                  contact: '+81 90-0000-0000',
+                },
+              ],
             },
-          ],
-        },
-        { r2Client: mockR2, nowMs: Date.parse('2026-12-29T02:05:00Z') }
+            { r2Client: mockR2, nowMs: Date.parse('2026-12-29T02:05:00Z') }
+          ),
+        (err: unknown) => err instanceof CheckinHttpError && err.statusCode === 409 && err.code === 'ALREADY_SUBMITTED'
       );
-      assert.equal(sub2.version, 2);
-      assert.ok(mockR2.deletedKeys.includes(uploadARow.r2_key), 'Superseded v1 passport must be deleted from R2 on resubmit');
-      const oldGuestRow = db.prepare(`SELECT full_name_enc, passport_r2_key FROM checkin_guests WHERE submission_id = ? LIMIT 1`).get(sub1.submissionId) as {
-        full_name_enc: string;
-        passport_r2_key: string | null;
-      };
-      assert.equal(oldGuestRow.full_name_enc, '[SUPERSEDED]');
-      assert.equal(oldGuestRow.passport_r2_key, null);
 
       // 6. Token rotation revokes old link immediately
       const rotated = rotateCheckinTokenForReservation(db, resA, 'owner@str.local')!;
@@ -601,7 +598,7 @@ describe('Guest Pre-Arrival Check-In Phase 1 (Security, R2, DB & Lifecycle)', ()
       db.prepare(`DELETE FROM reservations WHERE id = ?`).run(resA);
       const survivingSub = db
         .prepare(`SELECT reservation_id, property_code, permit_no, reservation_no FROM checkin_submissions WHERE id = ?`)
-        .get(sub2.submissionId) as {
+        .get(sub1.submissionId) as {
         reservation_id: number | null;
         property_code: string;
         permit_no: string;

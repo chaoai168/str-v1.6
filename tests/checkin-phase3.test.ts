@@ -292,6 +292,7 @@ describe('Guest Pre-Arrival Check-In Phase 3 (Host Ops, Verify/Reopen, Passport 
     assert.equal(tombstone?.committed_at, 'orphan_deleted');
 
     // Fix #6: verified submission blocks new presigned upload URLs with 409
+    // Auto-lock on first submit: uploads and fallback lookup are both blocked immediately (409 ALREADY_SUBMITTED)
     verifyCheckinSubmission(db, resId, 'owner@str.local', Date.parse('2026-12-29T00:00:00Z'));
     assert.throws(
       () =>
@@ -302,20 +303,56 @@ describe('Guest Pre-Arrival Check-In Phase 3 (Host Ops, Verify/Reopen, Passport 
           { contentType: 'image/jpeg', sizeBytes: 4096 },
           { r2Client: r2, nowMs: Date.parse('2026-12-29T01:00:00Z') }
         ),
-      (err: unknown) => err instanceof CheckinHttpError && err.statusCode === 409 && err.code === 'ALREADY_VERIFIED'
+      (err: unknown) => err instanceof CheckinHttpError && err.statusCode === 409 && err.code === 'ALREADY_SUBMITTED'
     );
 
-    // Fix #1 (Review v2): exchangeReservationLookup blocks already-submitted/verified (409) & revoked tokens (404), allows reopened
-    const { exchangeReservationLookup } = await import('../src/lib/services/checkin');
+    const { exchangeReservationLookup, updateHostCheckinGuests } = await import('../src/lib/services/checkin');
     assert.throws(
       () => exchangeReservationLookup(db, 'RES-HARDEN-1', '2026-12-30', 'ip-test', Date.parse('2026-12-29T01:00:00Z')),
-      (err: unknown) => err instanceof CheckinHttpError && err.statusCode === 409 && err.code === 'USE_PERSONAL_LINK'
+      (err: unknown) => err instanceof CheckinHttpError && err.statusCode === 409 && err.code === 'ALREADY_SUBMITTED'
     );
-    reopenCheckinSubmission(db, resId, 'owner@str.local');
-    assert.deepEqual(
-      exchangeReservationLookup(db, 'RES-HARDEN-1', '2026-12-30', 'ip-test', Date.parse('2026-12-29T01:00:00Z')),
-      { reservationId: resId, tokenVersion: tok.tokenVersion }
+
+    // Host-side Edit & Save updates encrypted guest details in place and blocks cross-reservation guest IDOR
+    const beforeEdit = getHostCheckinSummary(db, resId)!;
+    const guestId = beforeEdit.submission!.guests[0].id;
+    updateHostCheckinGuests(
+      db,
+      resId,
+      [
+        {
+          id: guestId,
+          fullName: 'Updated Guest Name',
+          residency: 'jp_resident',
+          address: '1-2-3 Odori, Sapporo, Hokkaido',
+          contact: '+81 90-9999-8888',
+        },
+      ],
+      'owner@str.local'
     );
+    const afterEdit = getHostCheckinSummary(db, resId)!;
+    assert.equal(afterEdit.submission!.guests[0].fullName, 'Updated Guest Name');
+    assert.equal(afterEdit.submission!.guests[0].address, '1-2-3 Odori, Sapporo, Hokkaido');
+    assert.equal(afterEdit.submission!.guests[0].contact, '+81 90-9999-8888');
+    assert.throws(
+      () =>
+        updateHostCheckinGuests(
+          db,
+          resId,
+          [
+            {
+              id: 999999,
+              fullName: 'Cross Res Hack',
+              residency: 'jp_resident',
+              address: 'Tokyo',
+              contact: '090-0000-0000',
+            },
+          ],
+          'owner@str.local'
+        ),
+      (err: unknown) => err instanceof CheckinHttpError && err.statusCode === 400 && err.code === 'INVALID_GUEST_ID'
+    );
+
+    // Revoked token still returns 404 on fallback lookup
     db.prepare(`UPDATE checkin_tokens SET revoked_at = '2026-12-29T01:05:00Z' WHERE reservation_id = ?`).run(resId);
     assert.throws(
       () => exchangeReservationLookup(db, 'RES-HARDEN-1', '2026-12-30', 'ip-test', Date.parse('2026-12-29T01:10:00Z')),

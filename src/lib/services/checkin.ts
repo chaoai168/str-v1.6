@@ -549,18 +549,18 @@ export function exchangeReservationLookup(
     throw new CheckinHttpError(404, 'INVALID_RESERVATION', 'Check-in link is no longer active. Please contact the host.');
   }
 
-  // Prevent overwriting an already-submitted or verified check-in via public reservation number guessing
+  // Auto-lock on first submit: once submitted, fallback lookup cannot be used to edit or overwrite data
   const latestSub = db
     .prepare(
       `SELECT status FROM checkin_submissions
        WHERE reservation_id = ? AND is_latest = 1 AND purged_at IS NULL`
     )
     .get(resId) as { status: string } | undefined;
-  if (latestSub && (latestSub.status === 'submitted' || latestSub.status === 'verified')) {
+  if (latestSub) {
     throw new CheckinHttpError(
       409,
-      'USE_PERSONAL_LINK',
-      'Check-in has already been submitted for this booking. Please use the personal check-in link from your booking message.'
+      'ALREADY_SUBMITTED',
+      'Check-in has already been submitted for this booking. Please message us via your booking platform if changes are needed.'
     );
   }
 
@@ -672,7 +672,7 @@ export function getPublicCheckinSession(
     emergencyPhone: CHECKIN_EMERGENCY_PHONE,
     status,
     submittedAt: latest?.submitted_at ?? null,
-    canResubmit: status !== 'verified',
+    canResubmit: status === 'pending',
     guestSummary,
   };
 }
@@ -697,8 +697,8 @@ export function createPresignedPassportUpload(
   if (!session.canResubmit) {
     throw new CheckinHttpError(
       409,
-      'ALREADY_VERIFIED',
-      'Your check-in has already been verified. Uploads are closed.'
+      'ALREADY_SUBMITTED',
+      'Your check-in has already been submitted. Uploads are closed.'
     );
   }
 
@@ -897,8 +897,8 @@ export async function submitGuestCheckin(
   if (!session.canResubmit) {
     throw new CheckinHttpError(
       409,
-      'ALREADY_VERIFIED',
-      'Your check-in has already been verified. Please contact the host if you need to update details.'
+      'ALREADY_SUBMITTED',
+      'Your check-in has already been submitted. Please message us via your booking platform if you need to update details.'
     );
   }
 
@@ -1607,6 +1607,113 @@ export function verifyCheckinSubmission(
   });
 
   return { submissionId: latest.id, status: 'verified', verifiedAt: nowIso };
+}
+
+export interface HostGuestEditInput {
+  id: number;
+  fullName: string;
+  residency: 'jp_resident' | 'non_resident';
+  address: string;
+  contact: string;
+}
+
+export function updateHostCheckinGuests(
+  db: DatabaseSync,
+  reservationId: number,
+  guests: HostGuestEditInput[],
+  actorEmail: string
+): { submissionId: number; updatedCount: number } {
+  getCheckinPiiKey();
+
+  const latest = db
+    .prepare(
+      `SELECT id, status, purged_at
+       FROM checkin_submissions
+       WHERE reservation_id = ? AND is_latest = 1`
+    )
+    .get(reservationId) as { id: number; status: string; purged_at: string | null } | undefined;
+
+  if (!latest || latest.purged_at) {
+    throw new CheckinHttpError(404, 'NO_SUBMISSION', 'No active check-in submission found.');
+  }
+
+  if (!Array.isArray(guests) || guests.length === 0) {
+    throw new CheckinHttpError(400, 'INVALID_GUESTS', 'At least one guest record is required.');
+  }
+
+  const existingRows = db
+    .prepare(`SELECT id FROM checkin_guests WHERE submission_id = ?`)
+    .all(latest.id) as Array<{ id: number }>;
+  const allowedIds = new Set(existingRows.map((r) => r.id));
+
+  const validated: Array<{
+    id: number;
+    fullName: string;
+    residency: 'jp_resident' | 'non_resident';
+    address: string;
+    contact: string;
+  }> = [];
+
+  for (const item of guests) {
+    const guestId = Number(item?.id);
+    if (!Number.isInteger(guestId) || !allowedIds.has(guestId)) {
+      throw new CheckinHttpError(400, 'INVALID_GUEST_ID', 'Guest record does not belong to this submission.');
+    }
+    const residency = item.residency;
+    if (residency !== 'jp_resident' && residency !== 'non_resident') {
+      throw new CheckinHttpError(400, 'INVALID_RESIDENCY', 'Invalid residency status.');
+    }
+    const fullName = String(item.fullName || '').trim();
+    const address = String(item.address || '').trim();
+    const contact = String(item.contact || '').trim();
+    if (!fullName || fullName.length > 120) {
+      throw new CheckinHttpError(400, 'INVALID_NAME', 'Guest full name must be 1 to 120 characters.');
+    }
+    if (!address || address.length > 300) {
+      throw new CheckinHttpError(400, 'INVALID_ADDRESS', 'Guest address must be 1 to 300 characters.');
+    }
+    if (!contact || contact.length > 120) {
+      throw new CheckinHttpError(400, 'INVALID_CONTACT', 'Guest contact must be 1 to 120 characters.');
+    }
+    validated.push({ id: guestId, fullName, residency, address, contact });
+  }
+
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const updateStmt = db.prepare(
+      `UPDATE checkin_guests
+       SET residency = ?,
+           full_name_enc = ?,
+           address_enc = ?,
+           contact_enc = ?
+       WHERE id = ? AND submission_id = ?`
+    );
+    for (const g of validated) {
+      updateStmt.run(
+        g.residency,
+        encryptPii(g.fullName),
+        encryptPii(g.address),
+        encryptPii(g.contact),
+        g.id,
+        latest.id
+      );
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // ignore rollback errors
+    }
+    throw err;
+  }
+
+  recordAudit(db, actorEmail, 'checkin_guests_edited', 'reservation', reservationId, null, {
+    submissionId: latest.id,
+    updatedCount: validated.length,
+  });
+
+  return { submissionId: latest.id, updatedCount: validated.length };
 }
 
 export function reopenCheckinSubmission(
