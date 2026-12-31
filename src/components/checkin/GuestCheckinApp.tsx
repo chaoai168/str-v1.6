@@ -571,7 +571,7 @@ export function GuestCheckinApp({
               <div className="flex items-center gap-2">
                 <CheckCircle2 className="h-5 w-5 text-emerald-700" />
                 <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-800">
-                  {session.status === 'verified' ? t.verifiedBadge : t.alreadySubmittedBadge}
+                  {t.alreadySubmittedBadge}
                 </span>
               </div>
 
@@ -973,7 +973,6 @@ export function GuestCheckinApp({
           <div className="rounded-2xl border border-[#E2DCD1] bg-white p-6 text-center">
             <CheckCircle2 className="mx-auto h-12 w-12 text-emerald-700" />
             <h2 className="mt-3 text-xl font-semibold text-[#14191F]">{t.completeTitle}</h2>
-            <p className="mt-2 text-sm text-[#14191F]">{t.completeBody}</p>
             <p className="mt-2 text-xs text-[#4E5968]">{t.completeSubnote}</p>
           </div>
         )}
