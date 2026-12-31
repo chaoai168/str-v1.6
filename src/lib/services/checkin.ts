@@ -1625,24 +1625,30 @@ export interface HostGuestEditInput {
   contact: string;
 }
 
-export function updateHostCheckinGuests(
+function applyHostGuestUpdates(
   db: DatabaseSync,
-  reservationId: number,
+  submission: {
+    id: number;
+    reservation_id: number | null;
+    property_id: number | null;
+    status: string;
+    checkout_date: string;
+  },
   guests: HostGuestEditInput[],
-  actorEmail: string
-): { submissionId: number; updatedCount: number } {
+  actorEmail: string,
+  options: { actorRole?: 'owner' | 'manager' | 'cleaner'; nowMs?: number } = {}
+): { submissionId: number; reservationId: number | null; propertyId: number | null; updatedCount: number; changedFields: string[] } {
   getCheckinPiiKey();
 
-  const latest = db
-    .prepare(
-      `SELECT id, status, purged_at
-       FROM checkin_submissions
-       WHERE reservation_id = ? AND is_latest = 1`
-    )
-    .get(reservationId) as { id: number; status: string; purged_at: string | null } | undefined;
-
-  if (!latest || latest.purged_at) {
-    throw new CheckinHttpError(404, 'NO_SUBMISSION', 'No active check-in submission found.');
+  const nowMs = options.nowMs ?? Date.now();
+  const actorRole = options.actorRole ?? 'owner';
+  const isPastCheckout = submission.checkout_date < todayJstDate(nowMs);
+  if (actorRole !== 'owner' && (submission.status === 'verified' || isPastCheckout)) {
+    throw new CheckinHttpError(
+      403,
+      'OWNER_ONLY_EDIT',
+      'Only the owner can edit verified or past-checkout guest records.'
+    );
   }
 
   if (!Array.isArray(guests) || guests.length === 0) {
@@ -1650,9 +1656,19 @@ export function updateHostCheckinGuests(
   }
 
   const existingRows = db
-    .prepare(`SELECT id FROM checkin_guests WHERE submission_id = ?`)
-    .all(latest.id) as Array<{ id: number }>;
-  const allowedIds = new Set(existingRows.map((r) => r.id));
+    .prepare(
+      `SELECT id, residency, full_name_enc, address_enc, contact_enc
+       FROM checkin_guests
+       WHERE submission_id = ?`
+    )
+    .all(submission.id) as Array<{
+    id: number;
+    residency: string;
+    full_name_enc: string;
+    address_enc: string;
+    contact_enc: string;
+  }>;
+  const existingById = new Map(existingRows.map((r) => [r.id, r]));
 
   const validated: Array<{
     id: number;
@@ -1661,10 +1677,12 @@ export function updateHostCheckinGuests(
     address: string;
     contact: string;
   }> = [];
+  const changedFieldSet = new Set<string>();
 
   for (const item of guests) {
     const guestId = Number(item?.id);
-    if (!Number.isInteger(guestId) || !allowedIds.has(guestId)) {
+    const prev = Number.isInteger(guestId) ? existingById.get(guestId) : undefined;
+    if (!prev) {
       throw new CheckinHttpError(400, 'INVALID_GUEST_ID', 'Guest record does not belong to this submission.');
     }
     const residency = item.residency;
@@ -1673,7 +1691,7 @@ export function updateHostCheckinGuests(
     }
     const fullName = String(item.fullName || '').trim();
     const address = String(item.address || '').trim();
-    const contact = String(item.contact || '').trim();
+    const contact = normalizeContactInput(String(item.contact || ''));
     if (!fullName || fullName.length > 120) {
       throw new CheckinHttpError(400, 'INVALID_NAME', 'Guest full name must be 1 to 120 characters.');
     }
@@ -1683,6 +1701,12 @@ export function updateHostCheckinGuests(
     if (!contact || contact.length > 120) {
       throw new CheckinHttpError(400, 'INVALID_CONTACT', 'Guest contact must be 1 to 120 characters.');
     }
+
+    if (prev.residency !== residency) changedFieldSet.add('residency');
+    if (safeDecryptHostPii(prev.full_name_enc) !== fullName) changedFieldSet.add('fullName');
+    if (safeDecryptHostPii(prev.address_enc) !== address) changedFieldSet.add('address');
+    if (safeDecryptHostPii(prev.contact_enc) !== contact) changedFieldSet.add('contact');
+
     validated.push({ id: guestId, fullName, residency, address, contact });
   }
 
@@ -1703,7 +1727,7 @@ export function updateHostCheckinGuests(
         encryptPii(g.address),
         encryptPii(g.contact),
         g.id,
-        latest.id
+        submission.id
       );
     }
     db.exec('COMMIT');
@@ -1716,12 +1740,60 @@ export function updateHostCheckinGuests(
     throw err;
   }
 
-  recordAudit(db, actorEmail, 'checkin_guests_edited', 'reservation', reservationId, null, {
-    submissionId: latest.id,
-    updatedCount: validated.length,
-  });
+  const changedFields = Array.from(changedFieldSet).sort();
+  recordAudit(
+    db,
+    actorEmail,
+    'checkin_guests_edited',
+    submission.reservation_id ? 'reservation' : 'checkin_submission',
+    submission.reservation_id ?? submission.id,
+    null,
+    {
+      submissionId: submission.id,
+      updatedCount: validated.length,
+      changedFields,
+    }
+  );
 
-  return { submissionId: latest.id, updatedCount: validated.length };
+  return {
+    submissionId: submission.id,
+    reservationId: submission.reservation_id,
+    propertyId: submission.property_id,
+    updatedCount: validated.length,
+    changedFields,
+  };
+}
+
+export function updateHostCheckinGuests(
+  db: DatabaseSync,
+  reservationId: number,
+  guests: HostGuestEditInput[],
+  actorEmail: string,
+  options: { actorRole?: 'owner' | 'manager' | 'cleaner'; nowMs?: number } = {}
+): { submissionId: number; updatedCount: number; changedFields: string[] } {
+  const latest = db
+    .prepare(
+      `SELECT id, reservation_id, property_id, status, checkout_date, purged_at
+       FROM checkin_submissions
+       WHERE reservation_id = ? AND is_latest = 1`
+    )
+    .get(reservationId) as
+    | {
+        id: number;
+        reservation_id: number | null;
+        property_id: number | null;
+        status: string;
+        checkout_date: string;
+        purged_at: string | null;
+      }
+    | undefined;
+
+  if (!latest || latest.purged_at) {
+    throw new CheckinHttpError(404, 'NO_SUBMISSION', 'No active check-in submission found.');
+  }
+
+  const res = applyHostGuestUpdates(db, latest, guests, actorEmail, options);
+  return { submissionId: res.submissionId, updatedCount: res.updatedCount, changedFields: res.changedFields };
 }
 
 export function reopenCheckinSubmission(
@@ -1807,7 +1879,7 @@ function escapeCsvCell(value: string | number | null | undefined): string {
 
 /**
  * Exports Japan Ryokan-gyo Law statutory guest register as UTF-8 BOM CSV for Public Health Center audits.
- * Only includes latest unpurged submissions; respects property-level access control.
+ * Only includes latest unpurged non-cancelled submissions; respects property-level access control.
  */
 export function exportStatutoryRegisterCsv(
   db: DatabaseSync,
@@ -1815,12 +1887,17 @@ export function exportStatutoryRegisterCsv(
     propertyId?: number | null;
     fromDate?: string | null;
     toDate?: string | null;
+    status?: 'submitted' | 'verified' | null;
     allowedPropertyIds?: number[] | null;
   } = {}
 ): string {
   getCheckinPiiKey();
 
-  const where: string[] = ['s.is_latest = 1', 's.purged_at IS NULL'];
+  const where: string[] = [
+    's.is_latest = 1',
+    's.purged_at IS NULL',
+    's.cancelled_detected_at IS NULL',
+  ];
   const params: Array<string | number> = [];
 
   if (options.propertyId) {
@@ -1834,6 +1911,10 @@ export function exportStatutoryRegisterCsv(
   if (options.toDate) {
     where.push('s.checkin_date <= ?');
     params.push(options.toDate);
+  }
+  if (options.status === 'submitted' || options.status === 'verified') {
+    where.push('s.status = ?');
+    params.push(options.status);
   }
   if (Array.isArray(options.allowedPropertyIds)) {
     if (options.allowedPropertyIds.length === 0) {
@@ -1925,5 +2006,548 @@ export function exportStatutoryRegisterCsv(
   }
 
   return `\uFEFF${lines.join('\r\n')}\r\n`;
+}
+
+// ============================================================================
+// Reports -> Register (Submission-Keyed 3-Year Past Check-In & Passport Viewer)
+// ============================================================================
+
+export const REGISTER_SEARCH_SCAN_CAP = 10_000;
+
+export interface HostRegisterListItem {
+  submissionId: number;
+  reservationId: number | null;
+  propertyId: number | null;
+  propertyCode: string;
+  propertyName: string;
+  reservationNo: string;
+  checkinDate: string;
+  checkoutDate: string;
+  status: 'submitted' | 'verified' | 'reopened';
+  guestCount: number;
+  leadGuestName: string;
+  passportsUploaded: number;
+  passportsRequired: number;
+  submittedAt: string;
+  retainUntil: string;
+}
+
+export interface HostRegisterListResult {
+  items: HostRegisterListItem[];
+  total: number;
+  page: number;
+  pageSize: number;
+  truncated: boolean;
+}
+
+export interface HostRegisterSubmissionDetail {
+  submissionId: number;
+  reservationId: number | null;
+  propertyId: number | null;
+  propertyCode: string;
+  propertyName: string;
+  permitNo: string;
+  reservationNo: string;
+  checkinDate: string;
+  checkoutDate: string;
+  version: number;
+  status: 'submitted' | 'verified' | 'reopened';
+  reportedGuestCount: number;
+  submittedAt: string;
+  verifiedBy: string | null;
+  verifiedAt: string | null;
+  retainUntil: string;
+  canEdit: boolean;
+  guests: HostCheckinGuest[];
+}
+
+function assertSubmissionPropertyScope(
+  propertyId: number | null,
+  actorRole: 'owner' | 'manager' | 'cleaner',
+  allowedPropertyIds: number[] | null
+): void {
+  if (actorRole === 'cleaner') {
+    throw new CheckinHttpError(403, 'FORBIDDEN', 'Forbidden');
+  }
+  if (actorRole === 'owner') return;
+  if (!propertyId || !Array.isArray(allowedPropertyIds) || !allowedPropertyIds.includes(propertyId)) {
+    throw new CheckinHttpError(403, 'FORBIDDEN', 'You do not have access to this property record.');
+  }
+}
+
+/**
+ * Paginated 3-year Guest Register list for Reports -> Register.
+ * - Excludes purged, superseded, and cancelled bookings.
+ * - Fast path (no search): LIMIT/OFFSET in SQL using idx_checkin_sub_register, decrypts lead guest only.
+ * - Search path (q >= 2 chars): checks reservation_no before decrypting guests, scans up to 10,000 rows.
+ */
+export function listHostCheckinRegister(
+  db: DatabaseSync,
+  options: {
+    propertyId?: number | null;
+    fromDate?: string | null;
+    toDate?: string | null;
+    status?: 'submitted' | 'verified' | null;
+    q?: string | null;
+    page?: number;
+    pageSize?: number;
+    allowedPropertyIds?: number[] | null;
+  } = {}
+): HostRegisterListResult {
+  getCheckinPiiKey();
+
+  const page = Math.max(1, Math.floor(Number(options.page) || 1));
+  const pageSize = Math.max(1, Math.min(100, Math.floor(Number(options.pageSize) || 50)));
+  const qRaw = String(options.q || '').trim();
+  const qLower = qRaw.length >= 2 ? qRaw.toLowerCase() : '';
+
+  if (Array.isArray(options.allowedPropertyIds) && options.allowedPropertyIds.length === 0) {
+    return { items: [], total: 0, page, pageSize, truncated: false };
+  }
+
+  const where: string[] = [
+    's.is_latest = 1',
+    's.purged_at IS NULL',
+    's.cancelled_detected_at IS NULL',
+  ];
+  const params: Array<string | number> = [];
+
+  if (options.propertyId) {
+    where.push('s.property_id = ?');
+    params.push(options.propertyId);
+  }
+  if (options.fromDate) {
+    where.push('s.checkin_date >= ?');
+    params.push(options.fromDate);
+  }
+  if (options.toDate) {
+    where.push('s.checkin_date <= ?');
+    params.push(options.toDate);
+  }
+  if (options.status === 'submitted' || options.status === 'verified') {
+    where.push('s.status = ?');
+    params.push(options.status);
+  }
+  if (Array.isArray(options.allowedPropertyIds)) {
+    const placeholders = options.allowedPropertyIds.map(() => '?').join(',');
+    where.push(`s.property_id IN (${placeholders})`);
+    params.push(...options.allowedPropertyIds);
+  }
+
+  const whereSql = where.join(' AND ');
+
+  type SubRow = {
+    id: number;
+    reservation_id: number | null;
+    property_id: number | null;
+    property_code: string;
+    property_name: string;
+    reservation_no: string;
+    checkin_date: string;
+    checkout_date: string;
+    status: 'submitted' | 'verified' | 'reopened';
+    reported_guest_count: number;
+    submitted_at: string;
+    retain_until: string;
+  };
+
+  const hydratePageRows = (subRows: SubRow[]): HostRegisterListItem[] => {
+    if (subRows.length === 0) return [];
+    const ids = subRows.map((s) => s.id);
+    const ph = ids.map(() => '?').join(',');
+
+    const aggRows = db
+      .prepare(
+        `SELECT submission_id,
+                COUNT(*) AS guest_count,
+                SUM(CASE WHEN residency = 'non_resident' THEN 1 ELSE 0 END) AS passports_required,
+                SUM(CASE WHEN passport_r2_key IS NOT NULL THEN 1 ELSE 0 END) AS passports_uploaded
+         FROM checkin_guests
+         WHERE submission_id IN (${ph})
+         GROUP BY submission_id`
+      )
+      .all(...ids) as Array<{
+      submission_id: number;
+      guest_count: number;
+      passports_required: number;
+      passports_uploaded: number;
+    }>;
+    const aggBySub = new Map(aggRows.map((r) => [r.submission_id, r]));
+
+    const leadRows = db
+      .prepare(
+        `SELECT submission_id, full_name_enc
+         FROM checkin_guests
+         WHERE submission_id IN (${ph}) AND guest_index = 1`
+      )
+      .all(...ids) as Array<{ submission_id: number; full_name_enc: string }>;
+    const leadBySub = new Map(leadRows.map((r) => [r.submission_id, safeDecryptHostPii(r.full_name_enc)]));
+
+    return subRows.map((s) => {
+      const agg = aggBySub.get(s.id);
+      return {
+        submissionId: s.id,
+        reservationId: s.reservation_id,
+        propertyId: s.property_id,
+        propertyCode: s.property_code,
+        propertyName: s.property_name,
+        reservationNo: s.reservation_no,
+        checkinDate: s.checkin_date,
+        checkoutDate: s.checkout_date,
+        status: s.status,
+        guestCount: agg?.guest_count ?? s.reported_guest_count,
+        leadGuestName: leadBySub.get(s.id) || '—',
+        passportsUploaded: agg?.passports_uploaded ?? 0,
+        passportsRequired: agg?.passports_required ?? 0,
+        submittedAt: s.submitted_at,
+        retainUntil: s.retain_until,
+      };
+    });
+  };
+
+  // Fast path: no search query -> pure SQL pagination + <=50 lead-guest decrypts (<1ms)
+  if (!qLower) {
+    const countRow = db
+      .prepare(`SELECT COUNT(*) AS cnt FROM checkin_submissions s WHERE ${whereSql}`)
+      .get(...params) as { cnt: number };
+    const total = countRow?.cnt ?? 0;
+    const offset = (page - 1) * pageSize;
+
+    const subRows = db
+      .prepare(
+        `SELECT s.id, s.reservation_id, s.property_id, s.property_code, s.property_name,
+                s.reservation_no, s.checkin_date, s.checkout_date, s.status,
+                s.reported_guest_count, s.submitted_at, s.retain_until
+         FROM checkin_submissions s
+         WHERE ${whereSql}
+         ORDER BY s.checkin_date DESC, s.id DESC
+         LIMIT ? OFFSET ?`
+      )
+      .all(...params, pageSize, offset) as SubRow[];
+
+    return {
+      items: hydratePageRows(subRows),
+      total,
+      page,
+      pageSize,
+      truncated: false,
+    };
+  }
+
+  // Smart search path (q >= 2 chars): scan up to 10,000 rows, check reservation_no before decrypting guests
+  const scanned = db
+    .prepare(
+      `SELECT s.id, s.reservation_id, s.property_id, s.property_code, s.property_name,
+              s.reservation_no, s.checkin_date, s.checkout_date, s.status,
+              s.reported_guest_count, s.submitted_at, s.retain_until
+       FROM checkin_submissions s
+       WHERE ${whereSql}
+       ORDER BY s.checkin_date DESC, s.id DESC
+       LIMIT ?`
+    )
+    .all(...params, REGISTER_SEARCH_SCAN_CAP + 1) as SubRow[];
+
+  const truncated = scanned.length > REGISTER_SEARCH_SCAN_CAP;
+  const candidates = truncated ? scanned.slice(0, REGISTER_SEARCH_SCAN_CAP) : scanned;
+
+  const matched: SubRow[] = [];
+  const guestNameStmt = db.prepare(
+    `SELECT full_name_enc FROM checkin_guests WHERE submission_id = ? ORDER BY guest_index ASC`
+  );
+
+  for (const s of candidates) {
+    if (s.reservation_no.toLowerCase().includes(qLower)) {
+      matched.push(s);
+      continue;
+    }
+    const gRows = guestNameStmt.all(s.id) as Array<{ full_name_enc: string }>;
+    let found = false;
+    for (const g of gRows) {
+      if (safeDecryptHostPii(g.full_name_enc).toLowerCase().includes(qLower)) {
+        found = true;
+        break;
+      }
+    }
+    if (found) matched.push(s);
+  }
+
+  const total = matched.length;
+  const offset = (page - 1) * pageSize;
+  const pageRows = matched.slice(offset, offset + pageSize);
+
+  return {
+    items: hydratePageRows(pageRows),
+    total,
+    page,
+    pageSize,
+    truncated,
+  };
+}
+
+export function getHostCheckinSubmissionById(
+  db: DatabaseSync,
+  submissionId: number,
+  actorEmail?: string,
+  options: {
+    actorRole?: 'owner' | 'manager' | 'cleaner';
+    allowedPropertyIds?: number[] | null;
+    nowMs?: number;
+  } = {}
+): HostRegisterSubmissionDetail | null {
+  getCheckinPiiKey();
+
+  const row = db
+    .prepare(
+      `SELECT id, reservation_id, property_id, property_code, property_name, permit_no,
+              reservation_no, checkin_date, checkout_date, version, status,
+              reported_guest_count, submitted_at, verified_by, verified_at, retain_until
+       FROM checkin_submissions
+       WHERE id = ? AND is_latest = 1 AND purged_at IS NULL`
+    )
+    .get(submissionId) as
+    | {
+        id: number;
+        reservation_id: number | null;
+        property_id: number | null;
+        property_code: string;
+        property_name: string;
+        permit_no: string;
+        reservation_no: string;
+        checkin_date: string;
+        checkout_date: string;
+        version: number;
+        status: 'submitted' | 'verified' | 'reopened';
+        reported_guest_count: number;
+        submitted_at: string;
+        verified_by: string | null;
+        verified_at: string | null;
+        retain_until: string;
+      }
+    | undefined;
+
+  if (!row) return null;
+
+  const actorRole = options.actorRole ?? 'owner';
+  assertSubmissionPropertyScope(row.property_id, actorRole, options.allowedPropertyIds ?? null);
+
+  const guestRows = db
+    .prepare(
+      `SELECT id, guest_index, residency, nationality,
+              full_name_enc, address_enc, contact_enc, passport_no_enc,
+              passport_r2_key, passport_mime, passport_size_bytes
+       FROM checkin_guests
+       WHERE submission_id = ?
+       ORDER BY guest_index ASC`
+    )
+    .all(row.id) as Array<{
+    id: number;
+    guest_index: number;
+    residency: 'jp_resident' | 'non_resident';
+    nationality: string;
+    full_name_enc: string;
+    address_enc: string;
+    contact_enc: string;
+    passport_no_enc: string | null;
+    passport_r2_key: string | null;
+    passport_mime: string | null;
+    passport_size_bytes: number | null;
+  }>;
+
+  const guests: HostCheckinGuest[] = guestRows.map((g) => ({
+    id: g.id,
+    guestIndex: g.guest_index,
+    residency: g.residency,
+    nationality: g.nationality,
+    fullName: safeDecryptHostPii(g.full_name_enc),
+    address: safeDecryptHostPii(g.address_enc),
+    contact: safeDecryptHostPii(g.contact_enc),
+    passportNo: g.passport_no_enc ? safeDecryptHostPii(g.passport_no_enc) : null,
+    hasPassportFile: Boolean(g.passport_r2_key),
+    passportMime: g.passport_mime,
+    passportSizeBytes: g.passport_size_bytes,
+  }));
+
+  if (actorEmail) {
+    recordAudit(
+      db,
+      actorEmail,
+      'checkin_viewed',
+      row.reservation_id ? 'reservation' : 'checkin_submission',
+      row.reservation_id ?? row.id,
+      null,
+      { submissionId: row.id, guestCount: guests.length }
+    );
+  }
+
+  const nowMs = options.nowMs ?? Date.now();
+  const isPastCheckout = row.checkout_date < todayJstDate(nowMs);
+  const canEdit = actorRole === 'owner' || (row.status !== 'verified' && !isPastCheckout);
+
+  return {
+    submissionId: row.id,
+    reservationId: row.reservation_id,
+    propertyId: row.property_id,
+    propertyCode: row.property_code,
+    propertyName: row.property_name,
+    permitNo: row.permit_no,
+    reservationNo: row.reservation_no,
+    checkinDate: row.checkin_date,
+    checkoutDate: row.checkout_date,
+    version: row.version,
+    status: row.status,
+    reportedGuestCount: row.reported_guest_count,
+    submittedAt: row.submitted_at,
+    verifiedBy: row.verified_by,
+    verifiedAt: row.verified_at,
+    retainUntil: row.retain_until,
+    canEdit,
+    guests,
+  };
+}
+
+export function verifyCheckinSubmissionById(
+  db: DatabaseSync,
+  submissionId: number,
+  actorEmail: string,
+  options: {
+    actorRole?: 'owner' | 'manager' | 'cleaner';
+    allowedPropertyIds?: number[] | null;
+    nowMs?: number;
+  } = {}
+): { submissionId: number; reservationId: number | null; propertyId: number | null; status: 'verified'; verifiedAt: string } {
+  const row = db
+    .prepare(
+      `SELECT id, reservation_id, property_id
+       FROM checkin_submissions
+       WHERE id = ? AND is_latest = 1 AND purged_at IS NULL`
+    )
+    .get(submissionId) as { id: number; reservation_id: number | null; property_id: number | null } | undefined;
+
+  if (!row) {
+    throw new CheckinHttpError(404, 'NO_SUBMISSION', 'No active check-in submission found.');
+  }
+
+  assertSubmissionPropertyScope(row.property_id, options.actorRole ?? 'owner', options.allowedPropertyIds ?? null);
+
+  const nowIso = new Date(options.nowMs ?? Date.now()).toISOString();
+  db.prepare(
+    `UPDATE checkin_submissions
+     SET status = 'verified', verified_by = ?, verified_at = ?
+     WHERE id = ?`
+  ).run(actorEmail, nowIso, row.id);
+
+  recordAudit(
+    db,
+    actorEmail,
+    'checkin_verified',
+    row.reservation_id ? 'reservation' : 'checkin_submission',
+    row.reservation_id ?? row.id,
+    null,
+    { submissionId: row.id }
+  );
+
+  return {
+    submissionId: row.id,
+    reservationId: row.reservation_id,
+    propertyId: row.property_id,
+    status: 'verified',
+    verifiedAt: nowIso,
+  };
+}
+
+export function updateHostCheckinGuestsById(
+  db: DatabaseSync,
+  submissionId: number,
+  guests: HostGuestEditInput[],
+  actorEmail: string,
+  options: {
+    actorRole?: 'owner' | 'manager' | 'cleaner';
+    allowedPropertyIds?: number[] | null;
+    nowMs?: number;
+  } = {}
+): { submissionId: number; reservationId: number | null; propertyId: number | null; updatedCount: number; changedFields: string[] } {
+  const row = db
+    .prepare(
+      `SELECT id, reservation_id, property_id, status, checkout_date
+       FROM checkin_submissions
+       WHERE id = ? AND is_latest = 1 AND purged_at IS NULL`
+    )
+    .get(submissionId) as
+    | {
+        id: number;
+        reservation_id: number | null;
+        property_id: number | null;
+        status: string;
+        checkout_date: string;
+      }
+    | undefined;
+
+  if (!row) {
+    throw new CheckinHttpError(404, 'NO_SUBMISSION', 'No active check-in submission found.');
+  }
+
+  assertSubmissionPropertyScope(row.property_id, options.actorRole ?? 'owner', options.allowedPropertyIds ?? null);
+
+  return applyHostGuestUpdates(db, row, guests, actorEmail, {
+    actorRole: options.actorRole ?? 'owner',
+    nowMs: options.nowMs,
+  });
+}
+
+export function getHostPassportFileMetaBySubmission(
+  db: DatabaseSync,
+  submissionId: number,
+  guestId: number,
+  options: {
+    actorRole?: 'owner' | 'manager' | 'cleaner';
+    allowedPropertyIds?: number[] | null;
+  } = {}
+): {
+  r2Key: string;
+  mime: string;
+  sizeBytes: number;
+  fileName: string;
+  submissionId: number;
+  reservationId: number | null;
+} | null {
+  const row = db
+    .prepare(
+      `SELECT g.passport_r2_key, g.passport_mime, g.passport_size_bytes, g.guest_index,
+              s.id AS submission_id, s.reservation_id, s.property_id, s.reservation_no, s.purged_at
+       FROM checkin_guests g
+       JOIN checkin_submissions s ON s.id = g.submission_id
+       WHERE g.id = ? AND s.id = ? AND s.is_latest = 1 AND s.purged_at IS NULL`
+    )
+    .get(guestId, submissionId) as
+    | {
+        passport_r2_key: string | null;
+        passport_mime: string | null;
+        passport_size_bytes: number | null;
+        guest_index: number;
+        submission_id: number;
+        reservation_id: number | null;
+        property_id: number | null;
+        reservation_no: string;
+        purged_at: string | null;
+      }
+    | undefined;
+
+  if (!row) return null;
+
+  assertSubmissionPropertyScope(row.property_id, options.actorRole ?? 'owner', options.allowedPropertyIds ?? null);
+
+  if (!row.passport_r2_key) return null;
+
+  const mime = row.passport_mime || 'application/octet-stream';
+  const ext = mimeToExt(mime);
+  const safeRef = row.reservation_no.replace(/[^A-Za-z0-9_-]/g, '_');
+  return {
+    r2Key: row.passport_r2_key,
+    mime,
+    sizeBytes: row.passport_size_bytes || 0,
+    fileName: `passport-${safeRef}-guest${row.guest_index}.${ext}`,
+    submissionId: row.submission_id,
+    reservationId: row.reservation_id,
+  };
 }
 

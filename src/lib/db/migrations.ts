@@ -1118,6 +1118,15 @@ export const MIGRATIONS: Migration[] = [
       CREATE INDEX IF NOT EXISTS idx_checkin_temp_uncommitted ON checkin_temp_uploads(created_at) WHERE committed_at IS NULL;
     `,
   },
+  {
+    version: 23,
+    name: 'checkin_register_partial_index',
+    sql: `
+      CREATE INDEX IF NOT EXISTS idx_checkin_sub_register
+        ON checkin_submissions(checkin_date DESC, id DESC)
+        WHERE is_latest = 1 AND purged_at IS NULL;
+    `,
+  },
 ];
 
 export function runMigrations(db: DatabaseSync): void {

@@ -15,6 +15,8 @@ export async function GET(req: NextRequest) {
     const propParam = url.searchParams.get('propertyId');
     const fromDate = url.searchParams.get('from');
     const toDate = url.searchParams.get('to');
+    const rawStatus = url.searchParams.get('status');
+    const status = rawStatus === 'submitted' || rawStatus === 'verified' ? rawStatus : null;
 
     let propertyId: number | null = null;
     if (propParam && propParam.trim()) {
@@ -31,6 +33,7 @@ export async function GET(req: NextRequest) {
       propertyId,
       fromDate: fromDate && /^\d{4}-\d{2}-\d{2}$/.test(fromDate) ? fromDate : null,
       toDate: toDate && /^\d{4}-\d{2}-\d{2}$/.test(toDate) ? toDate : null,
+      status,
       allowedPropertyIds: user.role === 'owner' ? null : user.allowedPropertyIds,
     });
 
@@ -38,6 +41,7 @@ export async function GET(req: NextRequest) {
       propertyId,
       fromDate,
       toDate,
+      status,
     });
 
     const filename = `statutory-guest-register-${todayJstDate()}.csv`;

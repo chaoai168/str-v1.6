@@ -106,7 +106,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
         break;
       }
       case 'update_guests': {
-        updateHostCheckinGuests(db, resId, body.guests || [], user.email);
+        updateHostCheckinGuests(db, resId, body.guests || [], user.email, { actorRole: user.role });
         emitAppEvent({ type: 'reservation_updated', reservationId: resId, propertyId });
         break;
       }

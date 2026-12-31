@@ -1,21 +1,13 @@
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { apiErrorResponse } from '@/lib/api-helpers';
-import { getDb, recordAudit } from '@/lib/db';
+import { getDb } from '@/lib/db';
 import { assertPropertyAccess, requireRequestUser } from '@/lib/services/auth';
 import { getHostPassportFileMeta } from '@/lib/services/checkin';
 import { CheckinNotConfiguredError } from '@/lib/services/checkin-crypto';
-import { createR2Client } from '@/lib/services/r2-client';
+import { streamPassportResponse } from '@/lib/services/checkin-passport-stream';
 
-const INLINE_SAFE_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
-
-/**
- * Authenticated host passport viewer/download proxy.
- * Streams directly from private Cloudflare R2 without writing to VM disk.
- * SECURITY: Images may render inline with sandbox CSP + nosniff; PDFs ALWAYS force
- * Content-Disposition: attachment + sandbox CSP so untrusted PDF JS can never execute in Ops.
- */
 export async function GET(
-  _request: Request,
+  request: NextRequest,
   ctx: { params: Promise<{ id: string; guestId: string }> }
 ) {
   try {
@@ -44,32 +36,18 @@ export async function GET(
       return NextResponse.json({ error: 'Passport file not found' }, { status: 404 });
     }
 
-    const r2 = createR2Client();
-    const upstream = await r2.getObjectStream(meta.r2Key);
-    if (!upstream.body) {
-      return NextResponse.json({ error: 'Passport file unavailable' }, { status: 502 });
-    }
-
-    recordAudit(db, user.email, 'checkin_passport_viewed', 'reservation', resId, null, {
+    const forceDownload = request.nextUrl.searchParams.get('download') === '1';
+    return await streamPassportResponse({
+      db,
+      actorEmail: user.email,
+      entityType: 'reservation',
+      entityId: resId,
       submissionId: meta.submissionId,
       guestId: gId,
+      r2Key: meta.r2Key,
       mime: meta.mime,
-    });
-
-    const disposition = INLINE_SAFE_IMAGE_MIMES.has(meta.mime)
-      ? `inline; filename="${meta.fileName}"`
-      : `attachment; filename="${meta.fileName}"`;
-
-    return new NextResponse(upstream.body, {
-      status: 200,
-      headers: {
-        'Content-Type': meta.mime,
-        'Content-Disposition': disposition,
-        'X-Content-Type-Options': 'nosniff',
-        'Content-Security-Policy': "default-src 'none'; sandbox",
-        'Cache-Control': 'private, no-store',
-        'Referrer-Policy': 'no-referrer',
-      },
+      fileName: meta.fileName,
+      forceDownload,
     });
   } catch (error) {
     if (error instanceof CheckinNotConfiguredError) {

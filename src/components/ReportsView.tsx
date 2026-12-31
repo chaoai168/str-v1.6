@@ -13,8 +13,9 @@ import {
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { FinancialUnitRow, ReportPeriodKey } from '@/lib/services/reports';
 import type { UiLang, UserSessionInfo } from '@/lib/types';
+import { GuestRegisterView } from './GuestRegisterView';
 
-type ReportsSubTab = 'financial' | 'tax';
+type ReportsSubTab = 'financial' | 'tax' | 'register';
 type DotColor = 'green' | 'amber' | 'red';
 
 interface TrendPoint {
@@ -331,6 +332,7 @@ function MinimalCostBar({ kpis }: { kpis: NonNullable<FinancialResponse['kpis']>
 }
 
 export function ReportsView({
+  user,
   lang,
   sseTick,
   onOpenTaxSettings,
@@ -881,6 +883,19 @@ export function ReportsView({
               >
                 Tax
               </button>
+              {user.role !== 'cleaner' && (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={subTab === 'register'}
+                  onClick={() => setSubTab('register')}
+                  className={`px-2 sm:px-3 py-1 rounded-[10px] text-[12px] sm:text-[12.5px] font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                    subTab === 'register' ? 'bg-[var(--surface)] text-[var(--text)] shadow-sm' : 'text-[var(--text-secondary)]'
+                  }`}
+                >
+                  Register
+                </button>
+              )}
             </div>
             {subTab === 'financial' && financial && financial.issues.length > 0 && (
               <button
@@ -983,15 +998,25 @@ export function ReportsView({
       {/* BODY */}
       <div
         className={`flex-1 min-h-0 px-4 md:px-6 py-4 ${
-          subTab === 'tax' ? 'overflow-hidden flex flex-col' : 'overflow-y-auto lg:overflow-hidden'
+          subTab === 'tax'
+            ? 'overflow-hidden flex flex-col'
+            : subTab === 'register'
+              ? 'overflow-y-auto'
+              : 'overflow-y-auto lg:overflow-hidden'
         }`}
       >
         <div
           className={`max-w-[1320px] w-full mx-auto flex flex-col gap-4 ${
-            subTab === 'tax' ? 'flex-1 min-h-0 overflow-hidden' : 'lg:h-full pb-6 lg:pb-0'
+            subTab === 'tax'
+              ? 'flex-1 min-h-0 overflow-hidden'
+              : subTab === 'register'
+                ? 'pb-6'
+                : 'lg:h-full pb-6 lg:pb-0'
           }`}
         >
-          {subTab === 'financial' && financial?.kpis ? (
+          {subTab === 'register' && user.role !== 'cleaner' ? (
+            <GuestRegisterView sseTick={sseTick} onToast={showToast} />
+          ) : subTab === 'financial' && financial?.kpis ? (
             <div className="lg:flex-1 lg:min-h-0 grid grid-cols-1 lg:grid-cols-[1.25fr_1fr] gap-4 lg:overflow-hidden">
               {/* LEFT: 4 KPI TILES + 12M CHART + COST BAR */}
               <div className="flex flex-col gap-4 lg:min-h-0">
