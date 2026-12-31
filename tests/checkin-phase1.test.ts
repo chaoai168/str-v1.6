@@ -612,7 +612,7 @@ describe('Guest Pre-Arrival Check-In Phase 1 (Security, R2, DB & Lifecycle)', ()
     }
   });
 
-  it('enforces 24h per-reservation upload quota (max 15 files / 40 MB -> 429)', () => {
+  it('enforces 24h per-reservation upload quota (max 30 files / 60 MB -> 429)', () => {
     const tmp = setupTempDb();
     try {
       const db = getDb();
@@ -621,8 +621,8 @@ describe('Guest Pre-Arrival Check-In Phase 1 (Security, R2, DB & Lifecycle)', ()
       ensureCheckinTokenForReservation(db, reservationId);
       const nowMs = Date.parse('2026-12-29T00:00:00Z');
 
-      // 5 uploads of 8 MB = 40 MB (allowed); 6th upload exceeds 40 MB -> 429
-      for (let i = 0; i < 5; i++) {
+      // 7 uploads of 8 MB = 56 MB (allowed); 8th upload of 8 MB (64 MB > 60 MB) -> 429
+      for (let i = 0; i < 7; i++) {
         createPresignedPassportUpload(
           db,
           reservationId,
@@ -637,7 +637,7 @@ describe('Guest Pre-Arrival Check-In Phase 1 (Security, R2, DB & Lifecycle)', ()
             db,
             reservationId,
             1,
-            { contentType: 'image/jpeg', sizeBytes: 2048 },
+            { contentType: 'image/jpeg', sizeBytes: 8 * 1024 * 1024 },
             { r2Client: mockR2, nowMs }
           ),
         (err: unknown) => err instanceof CheckinHttpError && err.statusCode === 429 && err.code === 'UPLOAD_QUOTA_EXCEEDED'

@@ -51,8 +51,16 @@ function isDigitsOrPunctOnly(value: string): boolean {
   return /^[\d\s\-_.,/+()]+$/.test(value);
 }
 
+export function normalizeContactInput(raw: string): string {
+  return String(raw || '')
+    .replace(/[\uFF01-\uFF5E]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+    .replace(/[\u3000]/g, ' ')
+    .replace(/[ー―‐−]/g, '-')
+    .trim();
+}
+
 export function isValidClientContact(contact: string): boolean {
-  const trimmed = String(contact || '').trim();
+  const trimmed = normalizeContactInput(contact);
   if (!trimmed || trimmed.length > 120) return false;
   if (trimmed.includes('@')) {
     return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(trimmed);

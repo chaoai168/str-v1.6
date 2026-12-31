@@ -140,4 +140,21 @@ describe('Guest Pre-Arrival Check-In Phase 2 (5-Language UI, Validation & WebVie
       false
     );
   });
+
+  it('accepts Japanese full-width phone/email while keeping 5-character address minimum', () => {
+    assert.equal(isValidClientContact('０９０－１２３４－５６７８'), true);
+    assert.equal(isValidClientContact('＋８１　９０ー１２３４ー５６７８'), true);
+    assert.equal(isValidClientContact('ｔａｒｏ＠ｅｘａｍｐｌｅ．ｊｐ'), true);
+    const shortAddr = validateGuestDraft(
+      {
+        ...createEmptyGuestDraft(0, 'ja'),
+        fullName: '山田 太郎',
+        address: '東京都',
+        contact: '０９０－１２３４－５６７８',
+      },
+      CHECKIN_STRINGS.ja
+    );
+    assert.ok(shortAddr.address, 'Address under 5 characters must remain rejected');
+    assert.equal(shortAddr.contact, undefined, 'Full-width Japanese phone must be accepted');
+  });
 });

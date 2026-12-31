@@ -530,7 +530,7 @@ export function GuestCheckinApp({
                   value={checkinDateInput}
                   onChange={(e) => setCheckinDateInput(e.target.value)}
                   required
-                  className="mt-1.5 w-full rounded-xl border border-[#E2DCD1] bg-[#FAF9F6] px-3.5 py-3 text-base text-[#14191F] focus:border-[#1B365D] focus:bg-white focus:outline-hidden"
+                  className="mt-1.5 block w-full min-w-0 max-w-full appearance-none rounded-xl border border-[#E2DCD1] bg-[#FAF9F6] px-3.5 py-3 text-base text-[#14191F] focus:border-[#1B365D] focus:bg-white focus:outline-hidden"
                 />
               </div>
 
@@ -724,8 +724,8 @@ export function GuestCheckinApp({
                       </div>
 
                       {/* 1. Same Row Half / Half: Full Name | Phone or Email */}
-                      <div className="grid grid-cols-2 gap-2.5">
-                        <div>
+                      <div className="grid grid-cols-2 items-end gap-2.5">
+                        <div className="min-w-0">
                           <label className="block text-xs font-semibold text-[#4E5968]">
                             {t.fullNameLabel}
                           </label>
@@ -734,14 +734,14 @@ export function GuestCheckinApp({
                             value={guest.fullName}
                             onChange={(e) => updateGuest(guest.id, { fullName: e.target.value })}
                             placeholder={t.fullNamePlaceholder}
-                            className="mt-1 w-full rounded-xl border border-[#E2DCD1] bg-[#FAF9F6] px-3 py-2.5 text-base text-[#14191F] focus:border-[#1B365D] focus:bg-white focus:outline-hidden"
+                            className="mt-1 w-full min-w-0 rounded-xl border border-[#E2DCD1] bg-[#FAF9F6] px-3 py-2.5 text-base text-[#14191F] focus:border-[#1B365D] focus:bg-white focus:outline-hidden"
                           />
                           {errs.fullName && (
                             <p className="mt-1 text-xs text-red-700">{errs.fullName}</p>
                           )}
                         </div>
 
-                        <div>
+                        <div className="min-w-0">
                           <label className="block text-xs font-semibold text-[#4E5968]">
                             {t.contactLabel}
                           </label>
@@ -750,7 +750,7 @@ export function GuestCheckinApp({
                             value={guest.contact}
                             onChange={(e) => updateGuest(guest.id, { contact: e.target.value })}
                             placeholder={t.contactPlaceholder}
-                            className="mt-1 w-full rounded-xl border border-[#E2DCD1] bg-[#FAF9F6] px-3 py-2.5 text-base text-[#14191F] focus:border-[#1B365D] focus:bg-white focus:outline-hidden"
+                            className="mt-1 w-full min-w-0 rounded-xl border border-[#E2DCD1] bg-[#FAF9F6] px-3 py-2.5 text-base text-[#14191F] focus:border-[#1B365D] focus:bg-white focus:outline-hidden"
                           />
                           {errs.contact && (
                             <p className="mt-1 text-xs text-red-700">{errs.contact}</p>

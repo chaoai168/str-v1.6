@@ -30,8 +30,8 @@ import {
   type CloudflareEmailPayload,
 } from './reminders';
 
-export const CHECKIN_MAX_UPLOADS_24H = 15;
-export const CHECKIN_MAX_BYTES_24H = 40 * 1024 * 1024; // 40 MB
+export const CHECKIN_MAX_UPLOADS_24H = 30;
+export const CHECKIN_MAX_BYTES_24H = 60 * 1024 * 1024; // 60 MB
 export const CHECKIN_ORPHAN_TTL_MS = 2 * 3_600_000; // 2 hours
 export const CHECKIN_CANCELLED_PURGE_DAYS = 14;
 export const CHECKIN_EMERGENCY_PHONE = (process.env.CHECKIN_EMERGENCY_PHONE || '+81-90-2814-8500').trim();
@@ -181,8 +181,16 @@ function isDigitsOrPunctOnly(value: string): boolean {
   return /^[\d\s\-_.,/+()]+$/.test(value);
 }
 
+function normalizeContactInput(raw: string): string {
+  return String(raw || '')
+    .replace(/[\uFF01-\uFF5E]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+    .replace(/[\u3000]/g, ' ')
+    .replace(/[ー―‐−]/g, '-')
+    .trim();
+}
+
 function isValidContact(contact: string): boolean {
-  const trimmed = contact.trim();
+  const trimmed = normalizeContactInput(contact);
   if (!trimmed || trimmed.length > 120) return false;
   if (trimmed.includes('@')) {
     return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(trimmed);
@@ -807,7 +815,7 @@ function validateAndNormalizeGuests(guests: GuestCheckinInput[]): Array<{
       throw new CheckinHttpError(400, 'INVALID_ADDRESS', `${label}: valid residential address is required.`);
     }
 
-    const contact = String(g.contact || '').trim();
+    const contact = normalizeContactInput(String(g.contact || ''));
     if (!isValidContact(contact)) {
       throw new CheckinHttpError(400, 'INVALID_CONTACT', `${label}: valid phone number or email address is required.`);
     }
