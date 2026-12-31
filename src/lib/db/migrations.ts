@@ -1127,6 +1127,15 @@ export const MIGRATIONS: Migration[] = [
         WHERE is_latest = 1 AND purged_at IS NULL;
     `,
   },
+  {
+    version: 24,
+    name: 'reservations_register_partial_index',
+    sql: `
+      CREATE INDEX IF NOT EXISTS idx_res_register_order
+        ON reservations(checkin DESC, id DESC)
+        WHERE status IN ('confirmed', 'archived');
+    `,
+  },
 ];
 
 export function runMigrations(db: DatabaseSync): void {

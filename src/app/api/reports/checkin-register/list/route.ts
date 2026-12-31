@@ -2,8 +2,14 @@ import { NextRequest, NextResponse } from 'next/server';
 import { apiErrorResponse } from '@/lib/api-helpers';
 import { getDb } from '@/lib/db';
 import { assertPropertyAccess, requireRequestUser } from '@/lib/services/auth';
-import { CheckinHttpError, listHostCheckinRegister } from '@/lib/services/checkin';
-import { CheckinNotConfiguredError } from '@/lib/services/checkin-crypto';
+import { CheckinHttpError } from '@/lib/services/checkin';
+import {
+  listAllReservationsRegister,
+  type RegisterCheckinStatus,
+  type RegisterScope,
+} from '@/lib/services/register';
+
+const VALID_CHECKIN_STATUSES = new Set(['all', 'verified', 'submitted', 'none', 'purged']);
 
 export async function GET(req: NextRequest) {
   try {
@@ -29,31 +35,33 @@ export async function GET(req: NextRequest) {
     const fromDate = fromRaw && /^\d{4}-\d{2}-\d{2}$/.test(fromRaw) ? fromRaw : null;
     const toDate = toRaw && /^\d{4}-\d{2}-\d{2}$/.test(toRaw) ? toRaw : null;
 
-    const statusRaw = sp.get('status');
-    const status = statusRaw === 'submitted' || statusRaw === 'verified' ? statusRaw : null;
+    const scope: RegisterScope = sp.get('scope') === 'past' ? 'past' : 'all';
+    const rawCheckinStatus = sp.get('checkinStatus') || sp.get('status') || 'all';
+    const checkinStatus = (
+      VALID_CHECKIN_STATUSES.has(rawCheckinStatus) ? rawCheckinStatus : 'all'
+    ) as 'all' | RegisterCheckinStatus;
 
     const q = sp.get('q') || '';
     const page = Math.max(1, Math.floor(Number(sp.get('page')) || 1));
     const pageSize = Math.max(1, Math.min(100, Math.floor(Number(sp.get('pageSize')) || 50)));
 
-    const result = listHostCheckinRegister(getDb(), {
+    const result = listAllReservationsRegister(getDb(), {
+      actorRole: user.role,
+      allowedPropertyIds: user.role === 'owner' ? null : user.allowedPropertyIds,
       propertyId,
       fromDate,
       toDate,
-      status,
+      scope,
+      checkinStatus,
       q,
       page,
       pageSize,
-      allowedPropertyIds: user.role === 'owner' ? null : user.allowedPropertyIds,
     });
 
     const res = NextResponse.json(result);
     res.headers.set('Cache-Control', 'no-store');
     return res;
   } catch (error) {
-    if (error instanceof CheckinNotConfiguredError) {
-      return NextResponse.json({ error: error.message }, { status: 503 });
-    }
     if (error instanceof CheckinHttpError) {
       return NextResponse.json({ error: error.message, code: error.code }, { status: error.statusCode });
     }

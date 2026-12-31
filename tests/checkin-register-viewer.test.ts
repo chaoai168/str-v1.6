@@ -18,6 +18,12 @@ import {
   verifyCheckinSubmissionById,
 } from '../src/lib/services/checkin';
 import { recordPassportViewAndCheckBurst } from '../src/lib/services/checkin-passport-stream';
+import {
+  getRegisterRecordDetail,
+  getRegisterRecordMessages,
+  listAllReservationsRegister,
+  parseRegisterKey,
+} from '../src/lib/services/register';
 import type { CheckinR2Client, HeadObjectResult } from '../src/lib/services/r2-client';
 
 const VALID_JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01]);
@@ -339,5 +345,169 @@ describe('Reports -> Register (3-Year Guest Register & Passport Viewer)', () => 
     assert.equal(recordPassportViewAndCheckBurst(actor, baseMs + 20_000), true);
     // 17th view within cooldown does not re-spam
     assert.equal(recordPassportViewAndCheckBurst(actor, baseMs + 25_000), false);
+  });
+
+  it('Register v2: lists all confirmed & archived reservations without check-in, strips manager financials, marks purged stays, escapes SQL LIKE, lazy-loads messages, and degrades gracefully without PII key', async () => {
+    const db = getDb();
+    db.exec('DELETE FROM reservations');
+    const r2 = makeMockR2();
+    const props = db.prepare(`SELECT id FROM properties ORDER BY id ASC LIMIT 2`).all() as Array<{ id: number }>;
+    const propA = props[0].id;
+    const propB = props[1].id;
+
+    // Verify migration v24 partial index exists
+    const idx24 = db
+      .prepare(`SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_res_register_order'`)
+      .get() as { name: string } | undefined;
+    assert.equal(idx24?.name, 'idx_res_register_order');
+
+    // 1. Past archived reservation WITHOUT online check-in (has financials, notes, email, phone, and a message)
+    const resNoCheckin = Number(
+      db
+        .prepare(
+          `INSERT INTO reservations (
+             beds24_ref, reservation_no, property_id, status, ota, checkin, checkout, nights,
+             guest_first, guest_last, guest_lang, adults, children, infants,
+             email, phone, payout, subtotal, cleaning_fee, margin, clean_status, manual_notes
+           ) VALUES ('B24-ARCH-1', 'ARCH-100', ?, 'archived', 'BKG', '2026-02-01', '2026-02-04', 3,
+                     'Emily', 'Watson', 'en', 2, 1, 0, 'emily@example.com', '+61-412-345-678',
+                     120000, 100000, 20000, 85000, 'Done', 'VIP repeat guest')`
+        )
+        .run(propA).lastInsertRowid
+    );
+    db.prepare(
+      `INSERT INTO messages (reservation_id, direction, source, sent_at, body_original)
+       VALUES (?, 'guest', 'beds24', '2026-01-20T09:00:00Z', 'Hi, attached our passport by email.')`
+    ).run(resNoCheckin);
+
+    // 2. Past confirmed reservation WITH a purged 3-year check-in submission
+    const resPurged = insertReservation({ propertyId: propA, resNo: 'RES-PURGED-2', checkin: '2023-01-05', checkout: '2023-01-07' });
+    const tokPurged = ensureCheckinTokenForReservation(db, resPurged)!;
+    const subPurged = await submitGuestCheckin(
+      db,
+      resPurged,
+      tokPurged.tokenVersion,
+      {
+        consentAccepted: true,
+        guests: [
+          {
+            residency: 'jp_resident',
+            nationality: '',
+            fullName: 'Old Guest',
+            address: '北海道札幌市1-1-1',
+            contact: '090-1111-2222',
+          },
+        ],
+      },
+      { r2Client: r2, nowMs: Date.parse('2023-01-01T00:00:00Z') }
+    );
+    db.prepare(`UPDATE checkin_submissions SET purged_at = '2026-03-01T00:00:00Z' WHERE id = ?`).run(subPurged.submissionId);
+
+    // 3. Future confirmed reservation WITH submitted check-in (companion CJK name) on propB
+    const resWithSub = insertReservation({ propertyId: propB, resNo: 'RES-ACTIVE-3', checkin: '2027-02-15', checkout: '2027-02-18' });
+    const tokWithSub = ensureCheckinTokenForReservation(db, resWithSub)!;
+    await submitGuestCheckin(
+      db,
+      resWithSub,
+      tokWithSub.tokenVersion,
+      {
+        consentAccepted: true,
+        guests: [
+          {
+            residency: 'jp_resident',
+            nationality: '',
+            fullName: '高橋 健太',
+            address: '東京都港区1-2-3',
+            contact: '080-9999-0000',
+          },
+        ],
+      },
+      { r2Client: r2, nowMs: Date.parse('2026-12-30T00:00:00Z') }
+    );
+
+    // 4. Cancelled & enquiry bookings must NOT appear in Register
+    db.prepare(
+      `INSERT INTO reservations (beds24_ref, reservation_no, property_id, status, ota, checkin, checkout, nights, guest_first, guest_last, guest_lang, adults, children, infants)
+       VALUES ('B24-CANC-9', 'CANC-999', ?, 'cancelled', 'ABB', '2026-05-01', '2026-05-02', 1, 'Ghost', 'Cancel', 'en', 2, 0, 0)`
+    ).run(propA);
+
+    const nowMs = Date.parse('2026-12-31T00:00:00Z');
+
+    // Owner sees all 3 non-cancelled reservations (including no-checkin + purged + active)
+    const ownerAll = listAllReservationsRegister(db, { actorRole: 'owner', nowMs });
+    assert.equal(ownerAll.total, 3);
+    const archItem = ownerAll.items.find((i) => i.reservationId === resNoCheckin)!;
+    assert.equal(archItem.checkinStatus, 'none');
+    assert.equal(archItem.payout, 120000);
+    const purgedItem = ownerAll.items.find((i) => i.reservationId === resPurged)!;
+    assert.equal(purgedItem.checkinStatus, 'purged');
+
+    // Scope = past returns only checkout < 2026-12-31 (excludes 2027-02-18)
+    const pastOnly = listAllReservationsRegister(db, { actorRole: 'owner', scope: 'past', nowMs });
+    assert.equal(pastOnly.total, 2);
+    assert.ok(!pastOnly.items.some((i) => i.reservationId === resWithSub));
+
+    // Fix #1: Non-owner manager gets payout=null in list and financials=null in detail
+    const mgrList = listAllReservationsRegister(db, {
+      actorRole: 'manager',
+      allowedPropertyIds: [propA],
+      nowMs,
+    });
+    assert.equal(mgrList.total, 2);
+    assert.equal(mgrList.items.find((i) => i.reservationId === resNoCheckin)!.payout, null);
+
+    const mgrDetail = getRegisterRecordDetail(db, `res:${resNoCheckin}`, 'mgr@str.local', {
+      actorRole: 'manager',
+      allowedPropertyIds: [propA],
+      nowMs,
+    })!;
+    assert.equal(mgrDetail.financials, null);
+    assert.equal(mgrDetail.manualNotes, 'VIP repeat guest');
+    assert.equal(mgrDetail.messageCount, 1);
+    assert.equal(mgrDetail.canCopyCheckinLink, false); // archived/past -> never show link
+
+    // Owner detail DOES include financials
+    const ownerDetail = getRegisterRecordDetail(db, `res:${resNoCheckin}`, 'owner@str.local', {
+      actorRole: 'owner',
+      nowMs,
+    })!;
+    assert.equal(ownerDetail.financials?.payout, 120000);
+    assert.equal(ownerDetail.financials?.margin, 85000);
+
+    // Fix #2: Single key validation & messages lazy-load + audit logs
+    assert.equal(parseRegisterKey('bad:123'), null);
+    assert.throws(
+      () => getRegisterRecordDetail(db, 'res:1&sub:2', 'owner@str.local'),
+      (err: unknown) => err instanceof CheckinHttpError && err.statusCode === 400
+    );
+    const msgs = getRegisterRecordMessages(db, resNoCheckin, 'owner@str.local', { actorRole: 'owner' })!;
+    assert.equal(msgs.length, 1);
+    assert.ok(msgs[0].bodyOriginal.includes('attached our passport'));
+    const msgAudit = db
+      .prepare(`SELECT action FROM audit_log WHERE action = 'register_messages_viewed' ORDER BY id DESC LIMIT 1`)
+      .get() as { action: string } | undefined;
+    assert.equal(msgAudit?.action, 'register_messages_viewed');
+
+    // Fix #4: Hybrid search matches email, encrypted CJK guest name, AND escapes SQL LIKE wildcards ('%%')
+    const byEmail = listAllReservationsRegister(db, { actorRole: 'owner', q: 'emily@example', nowMs });
+    assert.equal(byEmail.total, 1);
+    assert.equal(byEmail.items[0].reservationId, resNoCheckin);
+
+    const byEncryptedCjk = listAllReservationsRegister(db, { actorRole: 'owner', q: '高橋', nowMs });
+    assert.equal(byEncryptedCjk.total, 1);
+    assert.equal(byEncryptedCjk.items[0].reservationId, resWithSub);
+
+    const wildcardProbe = listAllReservationsRegister(db, { actorRole: 'owner', q: '%%', nowMs });
+    assert.equal(wildcardProbe.total, 0, 'SQL LIKE wildcards must be escaped');
+
+    // Fix #6: Missing CHECKIN_PII_KEY degrades gracefully to [LOCKED] instead of 503
+    delete process.env.CHECKIN_PII_KEY;
+    const lockedList = listAllReservationsRegister(db, { actorRole: 'owner', nowMs });
+    assert.equal(lockedList.total, 3);
+    const lockedDetail = getRegisterRecordDetail(db, `res:${resWithSub}`, 'owner@str.local', {
+      actorRole: 'owner',
+      nowMs,
+    })!;
+    assert.equal(lockedDetail.checkin?.guests[0].fullName, '[LOCKED]');
   });
 });

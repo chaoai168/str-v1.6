@@ -1015,7 +1015,7 @@ export function ReportsView({
           }`}
         >
           {subTab === 'register' && user.role !== 'cleaner' ? (
-            <GuestRegisterView sseTick={sseTick} onToast={showToast} />
+            <GuestRegisterView isOwner={user.role === 'owner'} sseTick={sseTick} onToast={showToast} />
           ) : subTab === 'financial' && financial?.kpis ? (
             <div className="lg:flex-1 lg:min-h-0 grid grid-cols-1 lg:grid-cols-[1.25fr_1fr] gap-4 lg:overflow-hidden">
               {/* LEFT: 4 KPI TILES + 12M CHART + COST BAR */}
