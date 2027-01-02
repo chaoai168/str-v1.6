@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Check,
   CheckCircle2,
@@ -68,21 +68,37 @@ export function CheckinReservationRow({
   const [isEditing, setIsEditing] = useState(false);
   const [editDrafts, setEditDrafts] = useState<Record<number, HostGuestEditInput>>({});
 
+  const activeResIdRef = useRef(reservationId);
+  const summaryAbortRef = useRef<AbortController | null>(null);
+  activeResIdRef.current = reservationId;
+
   const loadSummary = useCallback(async () => {
+    summaryAbortRef.current?.abort();
+    const ac = new AbortController();
+    summaryAbortRef.current = ac;
+    const reqResId = reservationId;
     setLoading(true);
     try {
-      const res = await fetch(`/api/reservations/${reservationId}/checkin`, {
+      const res = await fetch(`/api/reservations/${reqResId}/checkin`, {
         cache: 'no-store',
+        signal: ac.signal,
       });
+      if (activeResIdRef.current !== reqResId) return;
       if (res.ok) {
-        setSummary((await res.json()) as HostCheckinSummary);
+        const json = (await res.json()) as HostCheckinSummary;
+        if (activeResIdRef.current !== reqResId) return;
+        setSummary(json);
       } else {
         setSummary(null);
       }
-    } catch {
+    } catch (err) {
+      if ((err as { name?: string })?.name === 'AbortError') return;
+      if (activeResIdRef.current !== reqResId) return;
       setSummary(null);
     } finally {
-      setLoading(false);
+      if (activeResIdRef.current === reqResId) {
+        setLoading(false);
+      }
     }
   }, [reservationId]);
 
@@ -93,15 +109,19 @@ export function CheckinReservationRow({
     setIsEditing(false);
     setEditDrafts({});
     void loadSummary();
+    return () => {
+      summaryAbortRef.current?.abort();
+    };
   }, [loadSummary]);
 
   const runAction = async (
     action: 'generate_link' | 'rotate_link' | 'verify' | 'update_guests',
     extra?: { guests?: HostGuestEditInput[] }
   ) => {
+    const reqResId = reservationId;
     setActionBusy(true);
     try {
-      const res = await fetch(`/api/reservations/${reservationId}/checkin`, {
+      const res = await fetch(`/api/reservations/${reqResId}/checkin`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action, ...extra }),
@@ -109,6 +129,7 @@ export function CheckinReservationRow({
       const data = (await res.json().catch(() => null)) as
         | (HostCheckinSummary & { error?: string })
         | null;
+      if (activeResIdRef.current !== reqResId) return null;
       if (!res.ok || !data) {
         onToast?.(data?.error || 'Check-in action failed');
         return null;
@@ -119,7 +140,9 @@ export function CheckinReservationRow({
       if (action === 'rotate_link') onToast?.('New link created (old revoked)');
       return data;
     } finally {
-      setActionBusy(false);
+      if (activeResIdRef.current === reqResId) {
+        setActionBusy(false);
+      }
     }
   };
 
@@ -488,7 +511,7 @@ export function CheckinReservationRow({
                                   <span>Preview Passport Photo</span>
                                 </button>
                                 <a
-                                  href={passportUrl}
+                                  href={`${passportUrl}?download=1`}
                                   download
                                   className="inline-flex items-center gap-1 text-[11px] underline"
                                   style={{ color: 'var(--text-secondary)' }}
@@ -499,7 +522,7 @@ export function CheckinReservationRow({
                               </>
                             ) : (
                               <a
-                                href={passportUrl}
+                                href={`${passportUrl}?download=1`}
                                 download
                                 className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-black/15 dark:border-white/20 font-semibold hover:bg-black/5 dark:hover:bg-white/10"
                               >

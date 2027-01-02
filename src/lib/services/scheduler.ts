@@ -213,6 +213,7 @@ export async function processScheduledAutoSends(db: DatabaseSync, nowMs = Date.n
              ON CONFLICT(reservation_id, stage_key) DO UPDATE SET state = 'Y_Sent', sent_at = excluded.sent_at, updated_at = excluded.updated_at, updated_by = 'auto-scheduler'`
           ).run(b.id, rule.stageKey, nowIso, nowIso);
 
+          db.prepare(`DELETE FROM drafts WHERE reservation_id = ? AND state = 'draft'`).run(b.id);
           db.prepare(`UPDATE reservations SET needs_reply = 0, modified_at = ? WHERE id = ?`).run(nowIso, b.id);
           byStage.set(rule.stageKey, {
             id: cur?.id || 0,
@@ -289,21 +290,33 @@ export function rescheduleBackgroundTasks(): SchedulerStatus {
   st.syncTimer = setInterval(async () => {
     if (st.syncRunning || st.pollRunning) return;
     st.syncRunning = true;
+    const errors: string[] = [];
+    const runIsolated = async (label: string, fn: () => unknown | Promise<unknown>) => {
+      try {
+        await fn();
+      } catch (err) {
+        errors.push(`${label}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    };
     try {
       const conn = getDb();
-      maybeRunDailyIntegrityCheck(conn);
-      maybeRunScheduledLocalBackup(conn);
-      maybeRunProactivePricingAlerts(conn);
-      await runIncrementalSync(conn);
-      await maybeRunDailyAvailabilityWindows(conn);
+      await runIsolated('integrity', () => maybeRunDailyIntegrityCheck(conn));
+      await runIsolated('backup', () => maybeRunScheduledLocalBackup(conn));
+      await runIsolated('pricing_alerts', () => maybeRunProactivePricingAlerts(conn));
+      await runIsolated('incremental_sync', async () => {
+        await runIncrementalSync(conn);
+        st.lastSyncAt = new Date().toISOString();
+      });
+      await runIsolated('availability', () => maybeRunDailyAvailabilityWindows(conn));
       void maybeSyncPier6ResLookup(conn);
       void maybeSyncBeds24Reviews(conn);
-      void runCheckinRetentionAndCleanup(conn).catch(() => {});
-      st.lastSyncAt = new Date().toISOString();
-      const sent = await processScheduledAutoSends(conn);
-      if (sent > 0) st.lastAutoSendAt = new Date().toISOString();
-      await processDueReservationReminders(conn);
-      st.lastError = null;
+      await runIsolated('checkin_cleanup', () => runCheckinRetentionAndCleanup(conn));
+      await runIsolated('auto_send', async () => {
+        const sent = await processScheduledAutoSends(conn);
+        if (sent > 0) st.lastAutoSendAt = new Date().toISOString();
+      });
+      await runIsolated('reminders', () => processDueReservationReminders(conn));
+      st.lastError = errors.length > 0 ? errors.join(' | ').slice(0, 400) : null;
     } catch (err) {
       st.lastError = err instanceof Error ? err.message : String(err);
     } finally {
@@ -315,14 +328,26 @@ export function rescheduleBackgroundTasks(): SchedulerStatus {
   st.pollTimer = setInterval(async () => {
     if (st.syncRunning || st.pollRunning) return;
     st.pollRunning = true;
+    const errors: string[] = [];
+    const runIsolated = async (label: string, fn: () => unknown | Promise<unknown>) => {
+      try {
+        await fn();
+      } catch (err) {
+        errors.push(`${label}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    };
     try {
       const conn = getDb();
-      await syncMessagesOnly(conn);
-      st.lastPollAt = new Date().toISOString();
-      const sent = await processScheduledAutoSends(conn);
-      if (sent > 0) st.lastAutoSendAt = new Date().toISOString();
-      await processDueReservationReminders(conn);
-      st.lastError = null;
+      await runIsolated('messages_sync', async () => {
+        await syncMessagesOnly(conn);
+        st.lastPollAt = new Date().toISOString();
+      });
+      await runIsolated('auto_send', async () => {
+        const sent = await processScheduledAutoSends(conn);
+        if (sent > 0) st.lastAutoSendAt = new Date().toISOString();
+      });
+      await runIsolated('reminders', () => processDueReservationReminders(conn));
+      st.lastError = errors.length > 0 ? errors.join(' | ').slice(0, 400) : null;
     } catch (err) {
       st.lastError = err instanceof Error ? err.message : String(err);
     } finally {

@@ -976,6 +976,9 @@ export async function submitGuestCheckin(
     if (prevLatest && prevLatest.status === 'verified') {
       throw new CheckinHttpError(409, 'ALREADY_VERIFIED', 'Your check-in has already been verified.');
     }
+    if (prevLatest && prevLatest.status === 'submitted') {
+      throw new CheckinHttpError(409, 'ALREADY_SUBMITTED', 'Your check-in has already been submitted.');
+    }
 
     if (prevLatest) {
       version = prevLatest.version + 1;
@@ -1137,7 +1140,20 @@ export async function submitGuestCheckin(
  *  - Purges ALL unpurged submission versions regardless of is_latest.
  *  - Counts 14-day cancellation purge from cancelled_detected_at (not submitted_at).
  */
+let cleanupInFlight: Promise<CheckinCleanupStats> | null = null;
+
 export async function runCheckinRetentionAndCleanup(
+  db: DatabaseSync,
+  deps: { r2Client?: CheckinR2Client; nowMs?: number } = {}
+): Promise<CheckinCleanupStats> {
+  if (cleanupInFlight) return cleanupInFlight;
+  cleanupInFlight = runCheckinRetentionAndCleanupInner(db, deps).finally(() => {
+    cleanupInFlight = null;
+  });
+  return cleanupInFlight;
+}
+
+async function runCheckinRetentionAndCleanupInner(
   db: DatabaseSync,
   deps: { r2Client?: CheckinR2Client; nowMs?: number } = {}
 ): Promise<CheckinCleanupStats> {
@@ -1869,7 +1885,9 @@ export function exportStatutoryRegisterCsv(
               g.passport_no_enc, g.passport_r2_key
        FROM checkin_submissions s
        JOIN checkin_guests g ON g.submission_id = s.id
+       LEFT JOIN reservations r ON r.id = s.reservation_id
        WHERE ${where.join(' AND ')}
+         AND (r.id IS NULL OR r.status != 'cancelled')
        ORDER BY s.checkin_date DESC, s.id DESC, g.guest_index ASC`
     )
     .all(...params) as Array<{
@@ -2142,7 +2160,13 @@ export function listHostCheckinRegister(
   // Fast path: no search query -> pure SQL pagination + <=50 lead-guest decrypts (<1ms)
   if (!qLower) {
     const countRow = db
-      .prepare(`SELECT COUNT(*) AS cnt FROM checkin_submissions s WHERE ${whereSql}`)
+      .prepare(
+        `SELECT COUNT(*) AS cnt
+         FROM checkin_submissions s
+         LEFT JOIN reservations r ON r.id = s.reservation_id
+         WHERE ${whereSql}
+           AND (r.id IS NULL OR r.status != 'cancelled')`
+      )
       .get(...params) as { cnt: number };
     const total = countRow?.cnt ?? 0;
     const offset = (page - 1) * pageSize;
@@ -2153,7 +2177,9 @@ export function listHostCheckinRegister(
                 s.reservation_no, s.checkin_date, s.checkout_date, s.status,
                 s.reported_guest_count, s.submitted_at, s.retain_until
          FROM checkin_submissions s
+         LEFT JOIN reservations r ON r.id = s.reservation_id
          WHERE ${whereSql}
+           AND (r.id IS NULL OR r.status != 'cancelled')
          ORDER BY s.checkin_date DESC, s.id DESC
          LIMIT ? OFFSET ?`
       )
@@ -2175,7 +2201,9 @@ export function listHostCheckinRegister(
               s.reservation_no, s.checkin_date, s.checkout_date, s.status,
               s.reported_guest_count, s.submitted_at, s.retain_until
        FROM checkin_submissions s
+       LEFT JOIN reservations r ON r.id = s.reservation_id
        WHERE ${whereSql}
+         AND (r.id IS NULL OR r.status != 'cancelled')
        ORDER BY s.checkin_date DESC, s.id DESC
        LIMIT ?`
     )

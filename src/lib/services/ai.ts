@@ -299,7 +299,7 @@ export interface GuestReplyDraftInput {
   allowFallback?: boolean;
 }
 
-const SENSITIVE_VAR_KEY = /(code|pin|lockbox|password|pass|secret|keybox)/i;
+const SENSITIVE_VAR_KEY = /(code|pin|lockbox|password|pass|secret|keybox|access_key|co_key)/i;
 
 export function buildGuestReplyPrompt(
   input: GuestReplyDraftInput,
@@ -339,7 +339,9 @@ export function buildGuestReplyPrompt(
   const allowDoorCode =
     !isEnquiry &&
     input.status !== 'cancelled' &&
-    (daysUntilCheckin <= 1 || /\b(code|pin|lockbox|keybox|暗証|密碼|密码)\b/i.test(input.instruction || ''));
+    (daysUntilCheckin <= 1 ||
+      /\b(code|pin|lockbox|keybox)\b/i.test(input.instruction || '') ||
+      /(暗証|密碼|密码)/.test(input.instruction || ''));
 
   const safeVars = Object.entries(input.propertyVariables || {})
     .filter(([k, v]) => {

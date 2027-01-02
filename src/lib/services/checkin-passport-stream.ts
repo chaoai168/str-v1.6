@@ -68,8 +68,8 @@ export async function streamPassportResponse(params: StreamPassportParams): Prom
   });
 
   if (recordPassportViewAndCheckBurst(params.actorEmail) && isCloudflareEmailConfigured()) {
-    const fromEmail = (process.env.REMINDER_FROM_EMAIL || 'info@hokkaidoseasons.com').trim();
-    const toEmail = (process.env.REMINDER_TO_EMAIL || 'hokkaidoseasons@gmail.com').trim();
+    const fromEmail = (process.env.REMINDER_EMAIL_FROM || process.env.REMINDER_FROM_EMAIL || 'info@hokkaidoseasons.com').trim();
+    const toEmail = (process.env.REMINDER_EMAIL_TO || process.env.REMINDER_TO_EMAIL || 'hokkaidoseasons@gmail.com').trim();
     const lines = [
       `More than ${BURST_THRESHOLD} passport files were viewed within 5 minutes.`,
       `Account: ${params.actorEmail}`,

@@ -12,19 +12,40 @@ import {
 export async function POST(request: Request) {
   try {
     const db = getDb();
-    // Auto-seed on very first local boot if empty so first login works immediately
-    const userCount = db.prepare('SELECT COUNT(*) AS c FROM users').get() as { c: number };
-    if (userCount.c === 0) {
-      seedDatabase();
+    // Auto-seed on very first local boot if empty (disabled in production)
+    if (process.env.NODE_ENV !== 'production') {
+      const userCount = db.prepare('SELECT COUNT(*) AS c FROM users').get() as { c: number };
+      if (userCount.c === 0) {
+        seedDatabase();
+      }
     }
 
-    const body = (await request.json()) as { email?: string; password?: string; deviceLabel?: string };
-    if (!body.email || !body.password) {
+    const body = (await request.json().catch(() => null)) as {
+      email?: unknown;
+      password?: unknown;
+      deviceLabel?: unknown;
+    } | null;
+    if (!body || typeof body !== 'object') {
+      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
+    }
+    if (typeof body.email !== 'string' || typeof body.password !== 'string') {
       return NextResponse.json({ error: 'Email and password are required' }, { status: 400 });
     }
+    const email = body.email.trim();
+    const password = body.password;
+    if (!email || !password) {
+      return NextResponse.json({ error: 'Email and password are required' }, { status: 400 });
+    }
+    if (email.length > 256 || password.length > 256) {
+      return NextResponse.json({ error: 'Email or password is too long' }, { status: 400 });
+    }
+    const deviceLabel =
+      typeof body.deviceLabel === 'string' && body.deviceLabel.trim()
+        ? body.deviceLabel.trim().slice(0, 120)
+        : undefined;
 
     const clientIp = extractClientIp(request);
-    const limit = checkLoginRateLimit(clientIp, body.email);
+    const limit = checkLoginRateLimit(clientIp, email);
     if (!limit.allowed) {
       return NextResponse.json(
         { error: `Too many failed login attempts. Try again in ${Math.ceil(limit.retryAfterSec / 60)} min.` },
@@ -35,13 +56,13 @@ export async function POST(request: Request) {
       );
     }
 
-    const auth = authenticateEmailPassword(db, body.email, body.password, body.deviceLabel);
+    const auth = authenticateEmailPassword(db, email, password, deviceLabel);
     if (!auth) {
-      recordLoginFailure(clientIp, body.email);
+      recordLoginFailure(clientIp, email);
       return NextResponse.json({ error: 'Invalid email or password' }, { status: 401 });
     }
 
-    clearLoginFailures(clientIp, body.email);
+    clearLoginFailures(clientIp, email);
 
     const response = NextResponse.json({ user: auth.user });
     response.cookies.set(SESSION_COOKIE_NAME, auth.token, {

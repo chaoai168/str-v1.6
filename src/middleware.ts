@@ -8,14 +8,15 @@ const DEFAULT_OPS_HOST = 'ops.hokkaidoseasons.com';
  * Lowercases and strips any :port suffix.
  */
 export function normalizeRequestHost(rawHost: string | null): string {
-  const host = String(rawHost || '').trim().toLowerCase();
+  let host = String(rawHost || '').trim().toLowerCase();
   if (!host) return '';
-  // Strip IPv6 brackets or :port
+  // Strip :port (preserving IPv6 brackets)
   const colonIdx = host.lastIndexOf(':');
   if (colonIdx > -1 && !host.endsWith(']')) {
-    return host.slice(0, colonIdx);
+    host = host.slice(0, colonIdx);
   }
-  return host;
+  // Strip trailing DNS root dot(s) so "checkin.hokkaidoseasons.com." cannot bypass host checks
+  return host.replace(/\.+$/, '');
 }
 
 export function isAllowedCheckinPath(pathname: string): boolean {
@@ -43,8 +44,8 @@ function applyCheckinSecurityHeaders(res: NextResponse, pathname: string): NextR
 
 export function middleware(req: NextRequest) {
   const host = normalizeRequestHost(req.headers.get('host'));
-  const checkinHost = (process.env.CHECKIN_HOST || DEFAULT_CHECKIN_HOST).trim().toLowerCase();
-  const opsHost = (process.env.OPS_HOST || DEFAULT_OPS_HOST).trim().toLowerCase();
+  const checkinHost = normalizeRequestHost(process.env.CHECKIN_HOST || DEFAULT_CHECKIN_HOST);
+  const opsHost = normalizeRequestHost(process.env.OPS_HOST || DEFAULT_OPS_HOST);
   const pathname = req.nextUrl.pathname;
 
   // Block Next.js Server Action probes on check-in host or public check-in paths
@@ -66,11 +67,19 @@ export function middleware(req: NextRequest) {
   }
 
   // 2. Ops Host: mutually isolate from public check-in routes
-  if (host === opsHost && isPublicCheckinOnlyPath(pathname)) {
+  if (host === opsHost) {
+    if (isPublicCheckinOnlyPath(pathname)) {
+      return new NextResponse('Not Found', { status: 404 });
+    }
+    return NextResponse.next();
+  }
+
+  // 3. Local dev/test (localhost / 127.0.0.1) only in non-production; fail closed (404) in production
+  const isLocalHost = host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
+  if (process.env.NODE_ENV === 'production' || !isLocalHost) {
     return new NextResponse('Not Found', { status: 404 });
   }
 
-  // 3. Local dev/test (localhost / 127.0.0.1): allow both while still applying security headers to /c
   if (isPublicCheckinOnlyPath(pathname)) {
     return applyCheckinSecurityHeaders(NextResponse.next(), pathname);
   }

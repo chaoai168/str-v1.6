@@ -87,6 +87,14 @@ export async function sendCloudflareReminderEmail(
   return { messageId: json.result?.message_id || 'ok' };
 }
 
+const MAX_REMINDER_RETRIES = 5;
+const REMINDER_BACKOFF_MS = [5 * 60_000, 15 * 60_000, 30 * 60_000, 60 * 60_000, 120 * 60_000];
+const reminderRetryState = new Map<string, { attempts: number; nextRetryAtMs: number }>();
+
+export function resetReminderRetryStateForTest(): void {
+  reminderRetryState.clear();
+}
+
 /**
  * Delivers any due reservation reminders (`reminder_at_jst <= nowJst` and `reminder_sent_at IS NULL`).
  * Safe to invoke on the 3-minute background poll loop; deduplicated in-flight per reservation ID.
@@ -136,6 +144,11 @@ export async function processDueReservationReminders(
 
   for (const row of dueRows) {
     if (inFlightReminderIds.has(row.id)) continue;
+    const retryKey = `${row.id}:${row.reminder_at_jst}`;
+    const retryInfo = reminderRetryState.get(retryKey);
+    if (retryInfo && (retryInfo.attempts >= MAX_REMINDER_RETRIES || nowMs < retryInfo.nextRetryAtMs)) {
+      continue;
+    }
     inFlightReminderIds.add(row.id);
 
     try {
@@ -178,6 +191,7 @@ export async function processDueReservationReminders(
         html,
       });
 
+      reminderRetryState.delete(retryKey);
       const sentAt = new Date(nowMs).toISOString();
       // Only mark sent if reminder_at_jst hasn't been changed mid-flight
       db.prepare(
@@ -194,7 +208,12 @@ export async function processDueReservationReminders(
       emitAppEvent({ type: 'reservation_updated', reservationId: row.id, propertyId: row.property_id });
       sentCount++;
     } catch (err) {
-      const msg = (err instanceof Error ? err.message : String(err)).slice(0, 200);
+      const prevAttempts = reminderRetryState.get(retryKey)?.attempts ?? 0;
+      const attempts = prevAttempts + 1;
+      const backoffMs = REMINDER_BACKOFF_MS[Math.min(attempts - 1, REMINDER_BACKOFF_MS.length - 1)];
+      reminderRetryState.set(retryKey, { attempts, nextRetryAtMs: nowMs + backoffMs });
+      const rawMsg = (err instanceof Error ? err.message : String(err)).slice(0, 170);
+      const msg = attempts >= MAX_REMINDER_RETRIES ? `${rawMsg} (paused after ${attempts} attempts)` : rawMsg;
       db.prepare(
         `UPDATE reservations
          SET reminder_error = ?

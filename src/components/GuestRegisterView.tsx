@@ -160,11 +160,21 @@ export function GuestRegisterView({ isOwner, sseTick, onToast }: GuestRegisterVi
     };
   }, [loadList, sseTick]);
 
+  const activeKeyRef = useRef<string | null>(null);
+  const detailAbortRef = useRef<AbortController | null>(null);
+  const messagesAbortRef = useRef<AbortController | null>(null);
+
   const openDetail = async (recordKey: string) => {
+    detailAbortRef.current?.abort();
+    messagesAbortRef.current?.abort();
+    const ac = new AbortController();
+    detailAbortRef.current = ac;
+    activeKeyRef.current = recordKey;
     setSelectedKey(recordKey);
     setDetail(null);
     setModalTab('details');
     setMessages(null);
+    setMessagesLoading(false);
     setIsEditing(false);
     setEditDrafts({});
     setZoomPassportUrl(null);
@@ -173,26 +183,39 @@ export function GuestRegisterView({ isOwner, sseTick, onToast }: GuestRegisterVi
     try {
       const res = await fetch(`/api/reports/checkin-register/record?key=${encodeURIComponent(recordKey)}`, {
         cache: 'no-store',
+        signal: ac.signal,
       });
       const json = (await res.json().catch(() => null)) as (RegisterRecordDetail & { error?: string }) | null;
+      if (activeKeyRef.current !== recordKey) return;
       if (!res.ok || !json) {
         onToast?.(json?.error || 'Could not load reservation details');
+        activeKeyRef.current = null;
         setSelectedKey(null);
         return;
       }
       setDetail(json);
-    } catch {
+    } catch (err) {
+      if ((err as { name?: string })?.name === 'AbortError') return;
+      if (activeKeyRef.current !== recordKey) return;
       onToast?.('Could not load reservation details');
+      activeKeyRef.current = null;
       setSelectedKey(null);
     } finally {
-      setDetailLoading(false);
+      if (activeKeyRef.current === recordKey) {
+        setDetailLoading(false);
+      }
     }
   };
 
   const closeDetail = () => {
+    detailAbortRef.current?.abort();
+    messagesAbortRef.current?.abort();
+    activeKeyRef.current = null;
     setSelectedKey(null);
     setDetail(null);
     setMessages(null);
+    setMessagesLoading(false);
+    setDetailLoading(false);
     setIsEditing(false);
     setEditDrafts({});
     setZoomPassportUrl(null);
@@ -200,23 +223,33 @@ export function GuestRegisterView({ isOwner, sseTick, onToast }: GuestRegisterVi
 
   const loadMessages = async (reservationId: number) => {
     if (messages !== null || messagesLoading) return;
+    const reqKey = activeKeyRef.current;
+    messagesAbortRef.current?.abort();
+    const ac = new AbortController();
+    messagesAbortRef.current = ac;
     setMessagesLoading(true);
     try {
       const res = await fetch(`/api/reports/checkin-register/record/messages?reservationId=${reservationId}`, {
         cache: 'no-store',
+        signal: ac.signal,
       });
       const json = (await res.json().catch(() => null)) as { messages?: RegisterMessageItem[]; error?: string } | null;
+      if (activeKeyRef.current !== reqKey) return;
       if (!res.ok || !json?.messages) {
         onToast?.(json?.error || 'Could not load messages');
         setMessages([]);
         return;
       }
       setMessages(json.messages);
-    } catch {
+    } catch (err) {
+      if ((err as { name?: string })?.name === 'AbortError') return;
+      if (activeKeyRef.current !== reqKey) return;
       onToast?.('Could not load messages');
       setMessages([]);
     } finally {
-      setMessagesLoading(false);
+      if (activeKeyRef.current === reqKey) {
+        setMessagesLoading(false);
+      }
     }
   };
 
@@ -246,6 +279,7 @@ export function GuestRegisterView({ isOwner, sseTick, onToast }: GuestRegisterVi
 
   const runSubmissionAction = async (action: 'verify' | 'update_guests', guests?: HostGuestEditInput[]) => {
     if (!detail?.checkin || !selectedKey) return;
+    const reqKey = selectedKey;
     setActionBusy(true);
     try {
       const res = await fetch(`/api/reports/checkin-register/${detail.checkin.submissionId}`, {
@@ -254,6 +288,7 @@ export function GuestRegisterView({ isOwner, sseTick, onToast }: GuestRegisterVi
         body: JSON.stringify(action === 'update_guests' ? { action, guests } : { action }),
       });
       const json = (await res.json().catch(() => null)) as { error?: string } | null;
+      if (activeKeyRef.current !== reqKey) return;
       if (!res.ok) {
         onToast?.(json?.error || 'Action failed');
         return;
@@ -265,15 +300,21 @@ export function GuestRegisterView({ isOwner, sseTick, onToast }: GuestRegisterVi
         onToast?.('Guest details saved');
       }
       // Refresh detail & list
-      const refreshed = await fetch(`/api/reports/checkin-register/record?key=${encodeURIComponent(selectedKey)}`, {
+      const refreshed = await fetch(`/api/reports/checkin-register/record?key=${encodeURIComponent(reqKey)}`, {
         cache: 'no-store',
       });
+      if (activeKeyRef.current !== reqKey) return;
       if (refreshed.ok) {
-        setDetail((await refreshed.json()) as RegisterRecordDetail);
+        const refreshedJson = (await refreshed.json()) as RegisterRecordDetail;
+        if (activeKeyRef.current === reqKey) {
+          setDetail(refreshedJson);
+        }
       }
       void loadList();
     } finally {
-      setActionBusy(false);
+      if (activeKeyRef.current === reqKey) {
+        setActionBusy(false);
+      }
     }
   };
 

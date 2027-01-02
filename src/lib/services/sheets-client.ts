@@ -112,10 +112,10 @@ function queryReservationMirrorRows(db: DatabaseSync, status: 'confirmed' | 'arc
       r.room_name, // B: Room
       r.checkin || '', // C: Checkin
       r.checkout || '', // D: Checkout
-      r.reservation_no || r.beds24_ref || '', // E: Reservation No.
+      asSheetText(r.reservation_no || r.beds24_ref || ''), // E: Reservation No.
       r.nights || 1, // F: Nights
-      r.guest_first || '', // G: First Name
-      r.guest_last || '', // H: Last Name
+      asSheetText(r.guest_first || ''), // G: First Name
+      asSheetText(r.guest_last || ''), // H: Last Name
       r.ota || '', // I: OTA
       r.adults ?? 0, // J: A
       r.children ?? 0, // K: C

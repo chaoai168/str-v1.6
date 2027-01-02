@@ -112,35 +112,37 @@ export default function LoginPage() {
           </button>
         </form>
 
-        <div className="mt-6 pt-4 border-t text-xs space-y-1.5" style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}>
-          <div className="font-medium" style={{ color: 'var(--text)' }}>
-            {lang === 'ja' ? 'ローカル開発アカウント (クイック入力)' : 'Local dev accounts (quick fill)'}
+        {process.env.NODE_ENV !== 'production' && (
+          <div className="mt-6 pt-4 border-t text-xs space-y-1.5" style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}>
+            <div className="font-medium" style={{ color: 'var(--text)' }}>
+              {lang === 'ja' ? 'ローカル開発アカウント (クイック入力)' : 'Local dev accounts (quick fill)'}
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setEmail('owner@str.local');
+                  setPassword('owner-local-dev');
+                  setLang('en');
+                }}
+                className="apple-btn flex-1 text-xs"
+              >
+                Admin (All 14)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setEmail('sapporo@str.local');
+                  setPassword('sapporo-local-dev');
+                  setLang('ja');
+                }}
+                className="apple-btn flex-1 text-xs"
+              >
+                札幌担当 (JA)
+              </button>
+            </div>
           </div>
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setEmail('owner@str.local');
-                setPassword('owner-local-dev');
-                setLang('en');
-              }}
-              className="apple-btn flex-1 text-xs"
-            >
-              Admin (All 14)
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setEmail('sapporo@str.local');
-                setPassword('sapporo-local-dev');
-                setLang('ja');
-              }}
-              className="apple-btn flex-1 text-xs"
-            >
-              札幌担当 (JA)
-            </button>
-          </div>
-        </div>
+        )}
       </div>
     </main>
   );

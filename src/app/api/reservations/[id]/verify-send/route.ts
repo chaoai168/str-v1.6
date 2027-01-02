@@ -21,7 +21,7 @@ export async function POST(
     const db = getDb();
 
     if (body.action === 'reset') {
-      const result = resetReservationSendLock(db, user, reservationId);
+      const result = await resetReservationSendLock(db, user, reservationId);
       return NextResponse.json({ ok: true, action: 'reset', ...result });
     }
 
