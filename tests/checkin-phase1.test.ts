@@ -12,13 +12,13 @@ import {
   createPresignedPassportUpload,
   ensureCheckinTokenForReservation,
   exchangeCheckinToken,
-  exchangeShortCode,
   getPublicCheckinSession,
   resetCheckinRateLimitsForTest,
   rotateCheckinTokenForReservation,
   runCheckinRetentionAndCleanup,
   submitGuestCheckin,
 } from '../src/lib/services/checkin';
+import { renderFaqForReservation } from '../src/lib/services/kb';
 import {
   assertPublicCheckinCsrf,
   buildCheckinSessionCookieOptions,
@@ -315,15 +315,11 @@ describe('Guest Pre-Arrival Check-In Phase 1 (Security, R2, DB & Lifecycle)', ()
       const dbTokenRow = db.prepare(`SELECT token_hash FROM checkin_tokens WHERE reservation_id = ?`).get(resA) as { token_hash: string };
       assert.equal(dbTokenRow.token_hash, hashCheckinToken(t1.rawToken));
 
-      // O(1) exchange by token & by short code
+      // O(1) exchange by token
       assert.deepEqual(exchangeCheckinToken(db, t1.rawToken, Date.parse('2026-12-29T00:00:00Z')), {
         reservationId: resA,
         tokenVersion: 1,
       });
-      assert.deepEqual(
-        exchangeShortCode(db, t1.shortCode.replace('-', '').toLowerCase(), '2026-12-30', 'ip1', Date.parse('2026-12-29T00:00:00Z')),
-        { reservationId: resA, tokenVersion: 1 }
-      );
 
       // Zero-PII session includes infants (2 + 1 + 1 = 4)
       const sess = getPublicCheckinSession(db, resA, 1, Date.parse('2026-12-29T00:00:00Z'));
@@ -331,7 +327,7 @@ describe('Guest Pre-Arrival Check-In Phase 1 (Security, R2, DB & Lifecycle)', ()
       assert.equal(sess.status, 'pending');
       assert.equal('guest_first' in sess, false);
 
-      // 2. Template variable {{checkin_url}} only renders for confirmed bookings
+      // 2. Template variable {{checkin_url}} only renders for confirmed bookings (legacy checkin_code removed)
       const confirmedVars = buildReservationTemplateVars(
         property,
         {
@@ -351,7 +347,7 @@ describe('Guest Pre-Arrival Check-In Phase 1 (Security, R2, DB & Lifecycle)', ()
         { db }
       );
       assert.equal(confirmedVars.checkin_url, `${t1.checkinUrl}?lang=en`);
-      assert.equal(confirmedVars.checkin_code, t1.shortCode);
+      assert.equal('checkin_code' in confirmedVars, false);
 
       const cancelledVars = buildReservationTemplateVars(
         property,
@@ -372,7 +368,23 @@ describe('Guest Pre-Arrival Check-In Phase 1 (Security, R2, DB & Lifecycle)', ()
         { db }
       );
       assert.equal(cancelledVars.checkin_url, '');
-      assert.equal(cancelledVars.checkin_code, '');
+      assert.equal('checkin_code' in cancelledVars, false);
+
+      // Quick FAQ rendering also resolves {{checkin_url}} for confirmed reservations
+      db.prepare(
+        `INSERT INTO faq_templates (property_id, faq_key, title, language, body, needs_review, updated_by, updated_at)
+         VALUES (NULL, 'test_checkin_faq', 'Online Check-in', 'en', 'Complete check-in: {{checkin_url}}', 0, 'test', datetime('now'))`
+      ).run();
+      const faqRendered = renderFaqForReservation(
+        db,
+        { id: 1, email: 'owner@str.local', name: 'Owner', role: 'owner', uiLang: 'en', allowedPropertyIds: [], canPostPrices: true },
+        resA,
+        'test_checkin_faq',
+        'en'
+      );
+      assert.ok(faqRendered);
+      assert.equal(faqRendered.unresolved.length, 0);
+      assert.equal(faqRendered.rendered, `Complete check-in: ${t1.checkinUrl}?lang=en`);
 
       // 3. Presigned upload + magic-byte rejection + cross-res IDOR (403)
       const badUpload = createPresignedPassportUpload(

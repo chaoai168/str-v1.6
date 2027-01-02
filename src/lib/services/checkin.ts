@@ -15,7 +15,6 @@ import {
   getCheckinTokenSecret,
   hashCheckinToken,
   isCheckinCryptoConfigured,
-  normalizeShortCode,
   todayJstDate,
 } from './checkin-crypto';
 import {
@@ -422,63 +421,6 @@ export function exchangeCheckinToken(
   const actual = Buffer.from(trimmed, 'utf8');
   if (actual.length !== expected.length || !crypto.timingSafeEqual(actual, expected)) {
     throw new CheckinHttpError(404, 'INVALID_TOKEN', 'Check-in link is invalid or expired.');
-  }
-
-  return { reservationId: row.reservation_id, tokenVersion: row.token_version };
-}
-
-/**
- * Fallback exchange via 6-char short_code (XXX-XXX) + exact check-in date (YYYY-MM-DD).
- */
-export function exchangeShortCode(
-  db: DatabaseSync,
-  shortCodeInput: string,
-  checkinDateInput: string,
-  clientIpKey: string,
-  nowMs = Date.now()
-): { reservationId: number; tokenVersion: number } {
-  getCheckinTokenSecret();
-  getCheckinPiiKey();
-
-  const windowMs = 15 * 60_000;
-  if (!checkRateLimit(`ip:${clientIpKey}`, 10, windowMs, nowMs)) {
-    throw new CheckinHttpError(429, 'RATE_LIMITED', 'Too many attempts. Please try again in 15 minutes.');
-  }
-
-  const normalizedCode = normalizeShortCode(shortCodeInput);
-  const checkinDate = String(checkinDateInput || '').trim();
-  if (!normalizedCode || !/^\d{4}-\d{2}-\d{2}$/.test(checkinDate)) {
-    throw new CheckinHttpError(404, 'INVALID_CODE', 'Booking code or check-in date did not match.');
-  }
-
-  if (!checkRateLimit(`code:${normalizedCode}`, 10, windowMs, nowMs)) {
-    throw new CheckinHttpError(429, 'RATE_LIMITED', 'Too many attempts for this code. Please try again later.');
-  }
-
-  const row = db
-    .prepare(
-      `SELECT t.reservation_id, t.token_version, t.expires_at, t.revoked_at, r.status, r.checkin
-       FROM checkin_tokens t
-       JOIN reservations r ON r.id = t.reservation_id
-       WHERE t.short_code = ? AND r.checkin = ?`
-    )
-    .get(normalizedCode, checkinDate) as
-    | {
-        reservation_id: number;
-        token_version: number;
-        expires_at: string;
-        revoked_at: string | null;
-        status: string;
-        checkin: string;
-      }
-    | undefined;
-
-  if (!row || row.revoked_at || row.status !== 'confirmed') {
-    throw new CheckinHttpError(404, 'INVALID_CODE', 'Booking code or check-in date did not match.');
-  }
-
-  if (Date.parse(row.expires_at) < nowMs) {
-    throw new CheckinHttpError(410, 'TOKEN_EXPIRED', 'This check-in link has expired.');
   }
 
   return { reservationId: row.reservation_id, tokenVersion: row.token_version };

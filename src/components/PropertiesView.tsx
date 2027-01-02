@@ -133,6 +133,7 @@ const TEMPLATE_CHIPS = [
   'wifi_id',
   'wifi_password',
   'id_email',
+  'checkin_url',
   'access_instruction',
   'checkout_instruction',
   'parking_instruction',
@@ -317,6 +318,7 @@ function renderLiveTemplate(
     map_code: q?.map_code || '',
     manual_url: q?.manual_url || '',
     map_url: q?.map_url || '',
+    checkin_url: `https://checkin.hokkaidoseasons.com/c/SAMPLE-LINK?lang=${encodeURIComponent(lang)}`,
   };
 
   const withCond = body.replace(

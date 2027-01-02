@@ -776,6 +776,7 @@ export function renderFaqForReservation(
     | {
         id: number;
         property_id: number;
+        status: string;
         guest_first: string;
         guest_last: string;
         guest_lang: MessageLang;
@@ -821,6 +822,8 @@ export function renderFaqForReservation(
   const vars = buildReservationTemplateVars(
     prop,
     {
+      id: res.id,
+      status: String(res.status || ''),
       guest_first: res.guest_first,
       guest_last: res.guest_last,
       checkin: res.checkin,
@@ -831,7 +834,8 @@ export function renderFaqForReservation(
       adults: res.act_ttl ?? res.adults,
       children: res.act_ttl ? 0 : res.children,
     },
-    targetLang
+    targetLang,
+    { db }
   );
 
   const { rendered, unresolved } = renderTemplateBody(faq.body, vars);

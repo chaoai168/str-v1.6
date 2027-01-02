@@ -207,7 +207,6 @@ export function buildReservationTemplateVars(
       : String(propVars.property_name || property.name_en);
 
   let checkinUrl = '';
-  let checkinCode = '';
   if (
     options?.db &&
     typeof reservation.id === 'number' &&
@@ -218,11 +217,9 @@ export function buildReservationTemplateVars(
       const tokenInfo = ensureCheckinTokenForReservation(options.db, reservation.id);
       if (tokenInfo) {
         checkinUrl = `${tokenInfo.checkinUrl}?lang=${encodeURIComponent(language)}`;
-        checkinCode = tokenInfo.shortCode;
       }
     } catch {
       checkinUrl = '';
-      checkinCode = '';
     }
   }
 
@@ -249,7 +246,6 @@ export function buildReservationTemplateVars(
     ota: reservation.ota,
     guests: reservation.adults + reservation.children,
     checkin_url: checkinUrl,
-    checkin_code: checkinCode,
   };
 }
 
