@@ -212,6 +212,11 @@ export function assertNotCleaner(user: UserSessionInfo): void {
   }
 }
 
+export function assertCanPostPrices(user: UserSessionInfo): void {
+  if (user.role === 'owner' || user.canPostPrices) return;
+  throw new AuthError('PRICE_POST_FORBIDDEN', 403);
+}
+
 export class AuthError extends Error {
   status: number;
   constructor(message: string, status: number) {

@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { apiErrorResponse } from '@/lib/api-helpers';
 import { getDb } from '@/lib/db';
 import { parsePropertySpecsJson } from '@/lib/property-specs';
-import { assertNotCleaner, assertPropertyAccess, requireRequestUser } from '@/lib/services/auth';
+import { assertNotCleaner, assertOwner, assertPropertyAccess, requireRequestUser } from '@/lib/services/auth';
 import {
   createKbEntry,
   listBootstrapQuestions,
@@ -145,6 +145,8 @@ export async function POST(request: Request) {
     }
     if (body.scope === 'property' && body.propertyId) {
       assertPropertyAccess(user, body.propertyId);
+    } else {
+      assertOwner(user);
     }
 
     const entry = createKbEntry(
@@ -187,7 +189,20 @@ export async function PATCH(request: Request) {
     if (!body.id) {
       return NextResponse.json({ error: 'id is required' }, { status: 400 });
     }
-    const entry = updateKbEntry(getDb(), body.id, body, user.email);
+    const db = getDb();
+    const existing = db
+      .prepare('SELECT id, scope, property_id FROM kb_entries WHERE id = ?')
+      .get(body.id) as { id: number; scope: string; property_id: number | null } | undefined;
+    if (!existing) {
+      return NextResponse.json({ error: 'KB entry not found' }, { status: 404 });
+    }
+    if (existing.scope === 'property' && existing.property_id) {
+      assertPropertyAccess(user, existing.property_id);
+    } else {
+      assertOwner(user);
+    }
+
+    const entry = updateKbEntry(db, body.id, body, user.email);
     if (!entry) {
       return NextResponse.json({ error: 'KB entry not found' }, { status: 404 });
     }

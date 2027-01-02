@@ -192,7 +192,7 @@ export function getCleaningSchedule(
     db
       .prepare(
         `SELECT r.id, r.checkin, r.checkout, r.nights, r.guest_first, r.guest_last,
-                COALESCE(r.act_ttl, r.adults + r.children) AS guests
+                COALESCE(r.act_ttl, r.adults + r.children + COALESCE(r.infants, 0)) AS guests
          FROM reservations r
          JOIN properties p ON p.id = r.property_id
          WHERE p.code = 'TOKINOMA'
@@ -499,6 +499,9 @@ export function markHomeFeedDone(db: DatabaseSync, user: UserSessionInfo, id: nu
     .prepare('SELECT property_id FROM home_feed_items WHERE id = ?')
     .get(id) as { property_id: number | null } | undefined;
   if (!row) return;
+  if (row.property_id === null && user.role !== 'owner') {
+    throw new Error('Forbidden');
+  }
   if (row.property_id !== null && user.role !== 'owner' && !user.allowedPropertyIds.includes(row.property_id)) {
     throw new Error('Forbidden');
   }

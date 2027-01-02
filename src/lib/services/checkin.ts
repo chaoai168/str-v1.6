@@ -1839,8 +1839,12 @@ export function exportStatutoryRegisterCsv(
     toDate?: string | null;
     status?: 'submitted' | 'verified' | null;
     allowedPropertyIds?: number[] | null;
+    actorRole?: 'owner' | 'manager' | 'cleaner';
   } = {}
 ): string {
+  if (options.actorRole === 'cleaner') {
+    throw new CheckinHttpError(403, 'FORBIDDEN', 'Forbidden');
+  }
   getCheckinPiiKey();
 
   const where: string[] = [

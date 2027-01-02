@@ -438,8 +438,17 @@ export function parseRequestedLocale(raw?: string | null): CheckinLocale | null 
     return val;
   }
   const lower = val.toLowerCase();
-  if (lower === 'zh-tw' || lower === 'zh-hk' || lower === 'zh-hant') return 'zh-TW';
-  if (lower === 'zh-cn' || lower === 'zh-hans' || lower === 'zh') return 'zh-CN';
+  if (
+    lower.startsWith('zh-hant') ||
+    lower.startsWith('zh-tw') ||
+    lower.startsWith('zh-hk') ||
+    lower.startsWith('zh-mo')
+  ) {
+    return 'zh-TW';
+  }
+  if (lower.startsWith('zh-hans') || lower.startsWith('zh-cn') || lower.startsWith('zh-sg') || lower === 'zh') {
+    return 'zh-CN';
+  }
   if (lower.startsWith('ja')) return 'ja';
   if (lower.startsWith('ko')) return 'ko';
   if (lower.startsWith('en')) return 'en';

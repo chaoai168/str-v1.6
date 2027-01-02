@@ -1429,7 +1429,9 @@ export function MessagesView({
                       </div>
                       <span className="text-[13px] mt-1 px-1 tabular-nums" style={{ color: 'var(--text-secondary)' }}>
                         {isHost ? 'Host' : 'Guest'} ·{' '}
-                        {new Date(msg.sent_at).toLocaleString(lang === 'ja' ? 'ja-JP' : 'en-US', {
+                        {new Date(
+                          msg.sent_at.includes('T') ? msg.sent_at : `${msg.sent_at.replace(' ', 'T')}Z`
+                        ).toLocaleString(lang === 'ja' ? 'ja-JP' : 'en-US', {
                           month: 'short',
                           day: 'numeric',
                           hour: '2-digit',

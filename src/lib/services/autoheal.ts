@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { recordAudit } from '../db';
-import { isBeds24Configured, runIncrementalSync } from './beds24';
+import { isBeds24Configured, pushBeds24DailyPrices, runIncrementalSync } from './beds24';
+import { todayJstDate } from './checkin-crypto';
 import { emitAppEvent } from './events';
 import { refreshAllPipelineHealth, type SystemHealthOverview } from './health';
 import { scheduleInstantMirrorUpdate } from './mirror';
@@ -76,9 +77,10 @@ export async function runProactiveAutoHeal(
   // 2. Optionally raise any unbooked dates below 40% floor up to their active 40% floor (in Safe Preview / Live)
   let floorDatesRaised = 0;
   if (opts.raiseBelowFloor) {
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayIso = todayJstDate();
     const settings = readSettings(db);
-    const mode = settings.pricing_write_on ? 'live' : 'safe_preview';
+    const isLive = Boolean(settings.pricing_write_on);
+    const mode = isLive ? 'live' : 'safe_preview';
     const below = db
       .prepare(
         `SELECT d.property_id, d.stay_date, d.b24_price, e.floor_40
@@ -97,15 +99,31 @@ export async function runProactiveAutoHeal(
 
     if (below.length > 0) {
       const now = new Date().toISOString();
+      if (isLive && isBeds24Configured()) {
+        await pushBeds24DailyPrices(
+          db,
+          below.map((b) => ({ propertyId: b.property_id, date: b.stay_date, priceJpy: b.floor_40 }))
+        );
+      }
+      const nextStatus = isLive ? 'posted' : 'preview';
       db.exec('BEGIN');
       try {
         for (const b of below) {
-          db.prepare(
-            `UPDATE daily_rates
-             SET final_price = ?, decision_status = 'posted', decision_updated_at = ?, decision_by = ?,
-                 decision_note = 'Auto-healed to 40% margin floor'
-             WHERE property_id = ? AND stay_date = ?`
-          ).run(b.floor_40, now, actorEmail, b.property_id, b.stay_date);
+          if (isLive) {
+            db.prepare(
+              `UPDATE daily_rates
+               SET final_price = ?, b24_price = ?, decision_status = ?, decision_updated_at = ?, decision_by = ?,
+                   decision_note = 'Auto-healed to 40% margin floor'
+               WHERE property_id = ? AND stay_date = ?`
+            ).run(b.floor_40, b.floor_40, nextStatus, now, actorEmail, b.property_id, b.stay_date);
+          } else {
+            db.prepare(
+              `UPDATE daily_rates
+               SET final_price = ?, decision_status = ?, decision_updated_at = ?, decision_by = ?,
+                   decision_note = 'Auto-heal preview (40% margin floor)'
+               WHERE property_id = ? AND stay_date = ?`
+            ).run(b.floor_40, nextStatus, now, actorEmail, b.property_id, b.stay_date);
+          }
           floorDatesRaised++;
         }
         db.exec('COMMIT');

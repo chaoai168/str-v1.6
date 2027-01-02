@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { recordAudit } from '../db';
 import type { UserSessionInfo } from '../types';
-import { assertPropertyAccess } from './auth';
+import { assertOwner, assertPropertyAccess } from './auth';
 import { isAgyCliInstalled, isAgyModel, runGeminiCli } from './ai';
 import { emitAppEvent } from './events';
 import { refreshAllPipelineHealth } from './health';
@@ -628,9 +628,21 @@ export function getTaxReport(db: DatabaseSync, user: UserSessionInfo, month?: st
       const stayedJurisdictions = new Set<string>();
 
       for (const nightIso of overlapDates) {
+        const latestEffByGroup = new Map<string, string>();
         for (const rule of rules) {
           if (rule.effective_from > nightIso) continue;
           if (rule.scope_region !== 'ALL' && rule.scope_region !== p.region) continue;
+          const groupKey = `${rule.jurisdiction}::${rule.scope_region}`;
+          const prev = latestEffByGroup.get(groupKey);
+          if (!prev || rule.effective_from > prev) {
+            latestEffByGroup.set(groupKey, rule.effective_from);
+          }
+        }
+        for (const rule of rules) {
+          if (rule.effective_from > nightIso) continue;
+          if (rule.scope_region !== 'ALL' && rule.scope_region !== p.region) continue;
+          const groupKey = `${rule.jurisdiction}::${rule.scope_region}`;
+          if (rule.effective_from !== latestEffByGroup.get(groupKey)) continue;
           if (ppn < rule.min_nightly_jpy) continue;
           if (rule.max_nightly_jpy !== null && ppn > rule.max_nightly_jpy) continue;
           const tax = g * rule.tax_per_person_night;
@@ -828,6 +840,7 @@ export async function uploadMonthlyTaxTabToMirror(
   user: UserSessionInfo,
   month: string
 ): Promise<{ tabTitle: string; method: string; detail: string }> {
+  assertOwner(user);
   const settings = readSettings(db);
   const sheetId = settings.sheet_mirror_spreadsheet_id || DEFAULT_MIRROR_SHEET_ID;
   const tab = buildMonthlyTaxSheetTab(db, user, month);
@@ -1115,6 +1128,11 @@ export function upsertReviewAction(
   let actionId = input.id;
 
   if (actionId) {
+    const existing = db
+      .prepare('SELECT property_id FROM review_actions WHERE id = ?')
+      .get(actionId) as { property_id: number } | undefined;
+    if (!existing) throw new Error('Review action not found');
+    assertPropertyAccess(user, existing.property_id);
     db.prepare(
       `UPDATE review_actions
        SET category = COALESCE(?, category), title = ?, detail = ?, assignee = COALESCE(?, assignee),
@@ -1420,6 +1438,9 @@ export function ingestDownloadedReviews(
   user: UserSessionInfo,
   items: IncomingReviewRecord[]
 ): { inserted: number; updated: number; autoTriggeredGroups: string[] } {
+  for (const item of items) {
+    assertPropertyAccess(user, item.propertyId);
+  }
   const affectedPropIds = new Set<number>();
   let inserted = 0;
   let updated = 0;

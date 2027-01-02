@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { apiErrorResponse } from '@/lib/api-helpers';
 import { getDb } from '@/lib/db';
-import { assertNotCleaner, requireRequestUser } from '@/lib/services/auth';
+import { assertNotCleaner, assertOwner, requireRequestUser } from '@/lib/services/auth';
 import {
   analyzePropertyGroupReviews,
   batchAnalyzeAllReviewGroups,
@@ -132,6 +132,7 @@ export async function POST(request: Request) {
     }
 
     if (body.action === 'upload_tax_sheet' && body.month) {
+      assertOwner(user);
       const result = await uploadMonthlyTaxTabToMirror(db, user, body.month);
       return NextResponse.json({ ok: true, ...result });
     }

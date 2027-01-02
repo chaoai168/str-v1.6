@@ -226,13 +226,21 @@ export async function POST(request: Request) {
         createdBy: user.email,
       });
       markJobRunning(db, job.id);
-      const outcome = runReadOnlyMirrorAndBackup(db);
-      completeJob(db, job.id, {
-        status: 'completed',
-        summary: `Exported ${Object.keys(outcome.tabsExported).length} read-only CSV tabs and compressed DB backup.`,
-        detail: outcome,
-      });
-      return NextResponse.json({ outcome });
+      try {
+        const outcome = runReadOnlyMirrorAndBackup(db);
+        completeJob(db, job.id, {
+          status: 'completed',
+          summary: `Exported ${Object.keys(outcome.tabsExported).length} read-only CSV tabs and compressed DB backup.`,
+          detail: outcome,
+        });
+        return NextResponse.json({ outcome });
+      } catch (err) {
+        completeJob(db, job.id, {
+          status: 'failed',
+          errorMessage: err instanceof Error ? err.message : String(err),
+        });
+        throw err;
+      }
     }
 
     if (body.action === 'create_user') {

@@ -101,6 +101,7 @@ sudo tee /usr/local/bin/str-v15-backup.sh >/dev/null <<'EOF'
 set -euo pipefail
 STAMP=$(date -u +%Y%m%d-%H%M)
 TMP="/tmp/str-unified-${STAMP}.sqlite"
+trap 'rm -f "${TMP}" "${TMP}.gz"' EXIT
 sqlite3 /opt/str-v1.5/data/str-unified.sqlite ".backup '${TMP}'"
 gzip -f "${TMP}"
 if rclone listremotes | grep -q '^gdrive:'; then

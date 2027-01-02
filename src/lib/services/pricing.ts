@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { recordAudit } from '../db';
 import type { UserSessionInfo } from '../types';
-import { assertPropertyAccess } from './auth';
+import { assertCanPostPrices, assertOwner, assertPropertyAccess } from './auth';
 import { emitAppEvent } from './events';
 import { refreshAllPipelineHealth } from './health';
 import { scheduleInstantMirrorUpdate } from './mirror';
@@ -251,6 +251,7 @@ export function updatePropertyEconomics(
     recalc_floors: boolean;
   }>
 ): PropertyEconomicsRecord {
+  assertOwner(user);
   assertPropertyAccess(user, propertyId);
   const existing = getPermittedProperties(db, user).find((p) => p.property_id === propertyId);
   if (!existing) throw new Error('Property not found');
@@ -860,6 +861,7 @@ export function submitPriceDecision(
     note?: string;
   }
 ) {
+  assertCanPostPrices(user);
   assertPropertyAccess(user, input.propertyId);
   const unit = getPermittedProperties(db, user).find((u) => u.property_id === input.propertyId);
   if (!unit) throw new Error('Property not found');

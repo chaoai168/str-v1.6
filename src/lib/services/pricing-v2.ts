@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { recordAudit } from '../db';
 import type { UserSessionInfo } from '../types';
-import { assertPropertyAccess } from './auth';
+import { assertCanPostPrices, assertPropertyAccess } from './auth';
 import { fetchBeds24PricesForEdits, pushBeds24DailyPrices } from './beds24';
 import { emitAppEvent } from './events';
 import { refreshAllPipelineHealth } from './health';
@@ -966,6 +966,7 @@ export async function pushCalendarEditsV2(
   user: UserSessionInfo,
   edits: Array<{ propertyId: number; date: string; priceJpy: number }>
 ): Promise<{ updated: number; b24RowsSynced: number; mode: 'live' | 'safe_preview' }> {
+  assertCanPostPrices(user);
   if (!Array.isArray(edits) || edits.length === 0) {
     throw new Error('No price edits supplied');
   }

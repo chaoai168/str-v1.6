@@ -1436,6 +1436,8 @@ export function ReportsView({
                   </table>
                 </div>
             </div>
+          ) : subTab === 'financial' || subTab === 'tax' ? (
+            <div className="py-12 text-center text-[13.5px] text-[var(--text-secondary)]">Loading...</div>
           ) : reviewsData ? (
             <div className="flex-1 min-h-0 flex flex-col gap-3 lg:overflow-hidden">
               <div className="flex items-center justify-between gap-2 shrink-0">

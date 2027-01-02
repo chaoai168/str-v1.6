@@ -361,25 +361,40 @@ export function CheckinReservationRow({
 
                   <div className="flex items-center gap-2">
                     {isEditing ? (
-                      <button
-                        type="button"
-                        disabled={actionBusy}
-                        onClick={() => void handleSaveGuests()}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#1B365D] text-white text-xs font-semibold hover:opacity-90 cursor-pointer disabled:opacity-50"
-                      >
-                        <Save className="w-3.5 h-3.5" />
-                        <span>Save</span>
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          disabled={actionBusy}
+                          onClick={() => {
+                            setIsEditing(false);
+                            setEditDrafts({});
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-black/15 dark:border-white/20 text-xs font-semibold hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer disabled:opacity-50"
+                        >
+                          <span>Cancel</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={actionBusy}
+                          onClick={() => void handleSaveGuests()}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#1B365D] text-white text-xs font-semibold hover:opacity-90 cursor-pointer disabled:opacity-50"
+                        >
+                          <Save className="w-3.5 h-3.5" />
+                          <span>Save</span>
+                        </button>
+                      </>
                     ) : (
-                      <button
-                        type="button"
-                        disabled={actionBusy}
-                        onClick={handleStartEdit}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-black/15 dark:border-white/20 text-xs font-semibold hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer disabled:opacity-50"
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                        <span>Edit</span>
-                      </button>
+                      (summary.submission as { canEdit?: boolean }).canEdit !== false && (
+                        <button
+                          type="button"
+                          disabled={actionBusy}
+                          onClick={handleStartEdit}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-black/15 dark:border-white/20 text-xs font-semibold hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer disabled:opacity-50"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                          <span>Edit</span>
+                        </button>
+                      )
                     )}
 
                     {summary.submission.status !== 'verified' ? (

@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { apiErrorResponse } from '@/lib/api-helpers';
 import { getDb } from '@/lib/db';
-import { assertNotCleaner, assertPropertyAccess, requireRequestUser } from '@/lib/services/auth';
+import { assertNotCleaner, assertOwner, assertPropertyAccess, requireRequestUser } from '@/lib/services/auth';
 import {
   deleteFaqTemplate,
   listFaqsForProperty,
@@ -63,12 +63,24 @@ export async function PUT(request: Request) {
     if (!body.faqKey || !body.title || !body.language || typeof body.body !== 'string') {
       return NextResponse.json({ error: 'faqKey, title, language, and body are required' }, { status: 400 });
     }
+    const db = getDb();
+    if (body.id) {
+      const existing = db
+        .prepare('SELECT id, property_id FROM faq_templates WHERE id = ?')
+        .get(body.id) as { id: number; property_id: number | null } | undefined;
+      if (existing) {
+        if (existing.property_id) assertPropertyAccess(user, existing.property_id);
+        else assertOwner(user);
+      }
+    }
     if (body.propertyId) {
       assertPropertyAccess(user, body.propertyId);
+    } else {
+      assertOwner(user);
     }
 
     const faq = upsertFaqTemplate(
-      getDb(),
+      db,
       {
         id: body.id,
         propertyId: body.propertyId ?? null,
@@ -97,7 +109,19 @@ export async function DELETE(request: Request) {
     if (!Number.isInteger(id) || id <= 0) {
       return NextResponse.json({ error: 'Valid id is required' }, { status: 400 });
     }
-    const deleted = deleteFaqTemplate(getDb(), id, user.email);
+    const db = getDb();
+    const existing = db
+      .prepare('SELECT id, property_id FROM faq_templates WHERE id = ?')
+      .get(id) as { id: number; property_id: number | null } | undefined;
+    if (!existing) {
+      return NextResponse.json({ deleted: false });
+    }
+    if (existing.property_id) {
+      assertPropertyAccess(user, existing.property_id);
+    } else {
+      assertOwner(user);
+    }
+    const deleted = deleteFaqTemplate(db, id, user.email);
     return NextResponse.json({ deleted });
   } catch (error) {
     return apiErrorResponse(error);

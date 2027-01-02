@@ -2501,6 +2501,8 @@ export function PropertiesView({
                                     ? { ...prev, body: defaultFaqStarterBody(l) }
                                     : prev
                                 );
+                              } else if (selectedItem.kind === 'faq' && templateMode === 'edit') {
+                                setTemplateMode('preview');
                               }
                             }}
                             className={`px-2.5 py-1 rounded-md text-[12px] font-medium cursor-pointer ${

@@ -272,11 +272,18 @@ export function createR2Client(configOverride?: R2Config): CheckinR2Client {
 
     async getObjectStream(key: string): Promise<Response> {
       const { url, headers } = signRequestHeaders('GET', key);
-      const res = await fetch(url, {
-        method: 'GET',
-        headers,
-        signal: AbortSignal.timeout(R2_TIMEOUT_MS),
-      });
+      const ac = new AbortController();
+      const timer = setTimeout(() => ac.abort(new Error('R2 header timeout')), R2_TIMEOUT_MS);
+      let res: Response;
+      try {
+        res = await fetch(url, {
+          method: 'GET',
+          headers,
+          signal: ac.signal,
+        });
+      } finally {
+        clearTimeout(timer);
+      }
       if (!res.ok) {
         throw new Error(`R2 GET failed (${res.status}) for key ${key}`);
       }

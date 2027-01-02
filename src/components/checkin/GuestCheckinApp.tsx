@@ -86,8 +86,23 @@ export function GuestCheckinApp({
   const [guests, setGuests] = useState<GuestFormDraft[]>([]);
   const [collapsedGuests, setCollapsedGuests] = useState<Record<string, boolean>>({});
   const [errorsByGuest, setErrorsByGuest] = useState<Record<string, GuestValidationErrors>>({});
-  const [uploadingGuestId, setUploadingGuestId] = useState<string | null>(null);
+  const [uploadingGuestIds, setUploadingGuestIds] = useState<Set<string>>(() => new Set());
   const [uploadErrorByGuest, setUploadErrorByGuest] = useState<Record<string, string>>({});
+  const previewUrlsRef = useRef<Map<string, string>>(new Map());
+
+  useEffect(() => {
+    const map = previewUrlsRef.current;
+    return () => {
+      for (const url of map.values()) {
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+          // ignore
+        }
+      }
+      map.clear();
+    };
+  }, []);
 
   // Review & submit state
   const [consentAccepted, setConsentAccepted] = useState(false);
@@ -167,19 +182,12 @@ export function GuestCheckinApp({
     return 'ok';
   }, [hydrateGuestsForSession]);
 
-  // Initial load: exchange token if present (and immediately strip from URL), else try existing session cookie
+  // Initial load: exchange token if present (strip from URL only after /exchange succeeds), else try existing session cookie
   useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
         if (initialToken) {
-          try {
-            const requested = parseRequestedLocale(initialLang);
-            const cleanUrl = requested ? `/c?lang=${encodeURIComponent(requested)}` : '/c';
-            window.history.replaceState(null, '', cleanUrl);
-          } catch {
-            // Ignore history restrictions
-          }
           const exRes = await fetch('/api/public/checkin/exchange', {
             method: 'POST',
             credentials: 'same-origin',
@@ -194,6 +202,13 @@ export function GuestCheckinApp({
           if (!exRes.ok) {
             setScreen('fallback');
             return;
+          }
+          try {
+            const requested = parseRequestedLocale(initialLang);
+            const cleanUrl = requested ? `/c?lang=${encodeURIComponent(requested)}` : '/c';
+            window.history.replaceState(null, '', cleanUrl);
+          } catch {
+            // Ignore history restrictions
           }
           const status = await loadSession();
           if (!cancelled && status === 'unauth') {
@@ -300,7 +315,11 @@ export function GuestCheckinApp({
       delete next[guestId];
       return next;
     });
-    setUploadingGuestId(guestId);
+    setUploadingGuestIds((prev) => {
+      const next = new Set(prev);
+      next.add(guestId);
+      return next;
+    });
 
     try {
       const prepared = await preparePassportFile(file, t);
@@ -334,6 +353,20 @@ export function GuestCheckinApp({
         throw new Error(t.errUploadFailed);
       }
 
+      const prevUrl = previewUrlsRef.current.get(guestId);
+      if (prevUrl && prevUrl !== prepared.previewUrl) {
+        try {
+          URL.revokeObjectURL(prevUrl);
+        } catch {
+          // ignore
+        }
+      }
+      if (prepared.previewUrl) {
+        previewUrlsRef.current.set(guestId, prepared.previewUrl);
+      } else {
+        previewUrlsRef.current.delete(guestId);
+      }
+
       updateGuest(guestId, {
         passportUploadId: uploadId,
         passportFileName: prepared.fileName,
@@ -344,7 +377,11 @@ export function GuestCheckinApp({
       const msg = err instanceof Error ? err.message : t.errUploadFailed;
       setUploadErrorByGuest((prev) => ({ ...prev, [guestId]: msg }));
     } finally {
-      setUploadingGuestId(null);
+      setUploadingGuestIds((prev) => {
+        const next = new Set(prev);
+        next.delete(guestId);
+        return next;
+      });
     }
   };
 
@@ -651,7 +688,7 @@ export function GuestCheckinApp({
             {guests.map((guest, idx) => {
               const errs = errorsByGuest[guest.id] || {};
               const needsPassport = clientRequiresPassport(guest.residency, guest.nationality);
-              const isUploading = uploadingGuestId === guest.id;
+              const isUploading = uploadingGuestIds.has(guest.id);
               const uploadErr = uploadErrorByGuest[guest.id];
               const isCollapsed = Boolean(collapsedGuests[guest.id]);
 
@@ -870,7 +907,7 @@ export function GuestCheckinApp({
 
               <button
                 type="button"
-                disabled={Boolean(uploadingGuestId)}
+                disabled={uploadingGuestIds.size > 0}
                 onClick={handleProceedToReview}
                 className="w-full rounded-xl bg-[#1B365D] px-4 py-3.5 text-sm font-semibold text-white transition-colors hover:bg-[#11243F] disabled:opacity-60"
               >

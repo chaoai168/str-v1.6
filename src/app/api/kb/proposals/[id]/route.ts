@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { apiErrorResponse } from '@/lib/api-helpers';
 import { getDb } from '@/lib/db';
-import { assertNotCleaner, requireRequestUser } from '@/lib/services/auth';
+import { assertNotCleaner, assertOwner, requireRequestUser } from '@/lib/services/auth';
 import { reviewKbProposal } from '@/lib/services/kb';
 import type { KbCategory, KbScope } from '@/lib/types';
 
@@ -9,6 +9,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
   try {
     const user = await requireRequestUser();
     assertNotCleaner(user);
+    assertOwner(user);
     const { id } = await ctx.params;
     const proposalId = Number(id);
     const body = (await request.json()) as {

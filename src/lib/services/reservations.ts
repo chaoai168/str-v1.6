@@ -107,14 +107,19 @@ export function listReservationsForUser(
     }
   >;
 
-  const allStageRows = db
-    .prepare(`SELECT * FROM reservation_stages ORDER BY reservation_id, id ASC`)
-    .all() as unknown as ReservationStageRecord[];
   const stagesByRes = new Map<number, ReservationStageRecord[]>();
-  for (const s of allStageRows) {
-    const arr = stagesByRes.get(s.reservation_id) || [];
-    arr.push(s);
-    stagesByRes.set(s.reservation_id, arr);
+  const resIds = rows.map((r) => r.id);
+  for (let i = 0; i < resIds.length; i += 500) {
+    const chunk = resIds.slice(i, i + 500);
+    const ph = chunk.map(() => '?').join(',');
+    const chunkStages = db
+      .prepare(`SELECT * FROM reservation_stages WHERE reservation_id IN (${ph}) ORDER BY reservation_id, id ASC`)
+      .all(...chunk) as unknown as ReservationStageRecord[];
+    for (const s of chunkStages) {
+      const arr = stagesByRes.get(s.reservation_id) || [];
+      arr.push(s);
+      stagesByRes.set(s.reservation_id, arr);
+    }
   }
 
   const today = todayJstDate();
@@ -401,8 +406,8 @@ export function renderReservationTemplate(
       nights: res.nights,
       reservation_no: res.reservation_no,
       ota: res.ota,
-      adults: res.adults,
-      children: res.children,
+      adults: (res as { act_ttl?: number | null }).act_ttl ?? res.adults,
+      children: (res as { act_ttl?: number | null }).act_ttl ? 0 : res.children + ((res as { infants?: number | null }).infants || 0),
     },
     language,
     { db }

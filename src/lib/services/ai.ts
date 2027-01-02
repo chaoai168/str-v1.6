@@ -183,16 +183,26 @@ export async function runGeminiCli(
 
   return new Promise<GeminiRunResult>((resolve) => {
     const args = useAgy
-      ? [...(options.effort ? ['--effort', options.effort] : []), '--model', model, '-p', prompt]
-      : ['-m', model, '-p', prompt];
+      ? [...(options.effort ? ['--effort', options.effort] : []), '--model', model, '-p', '']
+      : ['-m', model, '-p', ''];
     let stdout = '';
     let stderr = '';
     let settled = false;
 
+    const childEnv: NodeJS.ProcessEnv = { NODE_ENV: process.env.NODE_ENV, NO_COLOR: '1' };
+    for (const [k, v] of Object.entries(process.env)) {
+      if (/^(CHECKIN_|R2_|BEDS24_|STR_SESSION_SECRET|CF_EMAIL_)/i.test(k)) continue;
+      childEnv[k] = v;
+    }
+
     const child = spawn(bin, args, {
-      stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, NO_COLOR: '1' },
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: childEnv,
     });
+    child.stdin.on('error', () => {
+      // Ignore EPIPE if child exits before reading full stdin
+    });
+    child.stdin.end(prompt);
 
     const timer = setTimeout(() => {
       if (settled) return;

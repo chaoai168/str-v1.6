@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { apiErrorResponse } from '@/lib/api-helpers';
 import { getDb } from '@/lib/db';
-import { assertNotCleaner, requireRequestUser } from '@/lib/services/auth';
+import { assertNotCleaner, assertOwner, requireRequestUser } from '@/lib/services/auth';
 import type { UserSessionInfo } from '@/lib/types';
 import {
   getDatePricingDetail,
@@ -126,6 +126,7 @@ export async function POST(request: Request) {
         ? verifyInternalCompToken(request)
         : null;
     const user = internalUser ?? (await requireRequestUser());
+    assertNotCleaner(user);
 
     if (body.action === 'report_comp_progress') {
       const status = updateCompRefreshStatus(getDb(), user, body.progress || {});
@@ -185,6 +186,7 @@ export async function PATCH(request: Request) {
   try {
     const user = await requireRequestUser();
     assertNotCleaner(user);
+    assertOwner(user);
     const body = (await request.json()) as {
       propertyId?: number;
       capacity?: number;
