@@ -48,7 +48,7 @@ interface SessionResponse {
   canResubmit: boolean;
   guestSummary: Array<{
     guestIndex: number;
-    initials: string;
+    fullName: string;
     residency: 'jp_resident' | 'non_resident';
   }>;
 }
@@ -587,11 +587,11 @@ export function GuestCheckinApp({
                   </p>
                   <ul className="mt-2 space-y-1.5">
                     {session.guestSummary.map((g) => (
-                      <li key={g.guestIndex} className="flex items-center justify-between text-sm">
-                        <span className="font-medium text-[#14191F]">
-                          {t.guestCardTitle} {g.guestIndex}: {g.initials}
+                      <li key={g.guestIndex} className="flex items-center justify-between gap-3 text-sm">
+                        <span className="min-w-0 break-words font-medium text-[#14191F]">
+                          {t.guestCardTitle} {g.guestIndex}: {g.fullName}
                         </span>
-                        <span className="text-xs text-[#4E5968]">
+                        <span className="shrink-0 text-xs text-[#4E5968]">
                           {g.residency === 'jp_resident' ? t.residencyJp : t.residencyOverseas}
                         </span>
                       </li>

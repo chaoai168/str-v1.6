@@ -73,7 +73,7 @@ export interface PublicCheckinSession {
   canResubmit: boolean;
   guestSummary: Array<{
     guestIndex: number;
-    initials: string;
+    fullName: string;
     residency: 'jp_resident' | 'non_resident';
   }>;
 }
@@ -197,18 +197,6 @@ function isValidContact(contact: string): boolean {
   }
   const digits = trimmed.replace(/[\s\-().+]/g, '');
   return /^\d{7,15}$/.test(digits);
-}
-
-function maskGuestInitials(fullName: string): string {
-  const clean = fullName.trim();
-  if (!clean) return '***';
-  const parts = clean.split(/\s+/).filter(Boolean);
-  if (parts.length >= 2) {
-    return parts.map((p) => `${Array.from(p)[0]}.`).join('');
-  }
-  const chars = Array.from(clean);
-  if (chars.length <= 1) return `${chars[0]}*`;
-  return `${chars[0]}${'*'.repeat(Math.min(3, chars.length - 1))}`;
 }
 
 function mimeToExt(mime: string): string {
@@ -584,7 +572,8 @@ export function exchangeReservationLookup(
 }
 
 /**
- * Returns zero-PII session summary for an authenticated guest check-in cookie.
+ * Returns booking summary and submitted guests' full names (no address, contact, or passport details)
+ * for an authenticated guest check-in cookie.
  */
 export function getPublicCheckinSession(
   db: DatabaseSync,
@@ -651,15 +640,18 @@ export function getPublicCheckinSession(
       .all(latest.id) as Array<{ guest_index: number; residency: 'jp_resident' | 'non_resident'; full_name_enc: string }>;
 
     for (const g of guests) {
-      let initials = '***';
+      let fullName = '***';
       try {
-        initials = maskGuestInitials(decryptPii(g.full_name_enc));
+        const decrypted = decryptPii(g.full_name_enc).trim();
+        if (decrypted) {
+          fullName = decrypted;
+        }
       } catch {
-        initials = '***';
+        fullName = '***';
       }
       guestSummary.push({
         guestIndex: g.guest_index,
-        initials,
+        fullName,
         residency: g.residency,
       });
     }

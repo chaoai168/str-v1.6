@@ -543,11 +543,25 @@ describe('Guest Pre-Arrival Check-In Phase 1 (Security, R2, DB & Lifecycle)', ()
       assert.equal(decryptPii(savedGuests[2].passport_no_enc!), 'E1234567A');
       assert.equal(savedGuests[2].passport_r2_key, uploadARow.r2_key);
 
-      // Zero-PII session returns masked initials only and auto-locks immediately on submit
+      // Post-submit session returns submitted guests' full names only (no address/contact/passport) and auto-locks immediately
       const sessAfter = getPublicCheckinSession(db, resA, 1, Date.parse('2026-12-29T02:00:00Z'));
       assert.equal(sessAfter.status, 'submitted');
       assert.equal(sessAfter.canResubmit, false);
-      assert.equal(sessAfter.guestSummary[0].initials, 'L.O.');
+      assert.deepEqual(
+        sessAfter.guestSummary.map((g) => ({ guestIndex: g.guestIndex, fullName: g.fullName, residency: g.residency })),
+        [
+          { guestIndex: 1, fullName: "Liam O'Connor", residency: 'jp_resident' },
+          { guestIndex: 2, fullName: 'Hanako Sato', residency: 'jp_resident' },
+          { guestIndex: 3, fullName: 'Alice Tan', residency: 'non_resident' },
+        ]
+      );
+      for (const g of sessAfter.guestSummary) {
+        assert.equal('address' in g, false);
+        assert.equal('contact' in g, false);
+        assert.equal('passportNo' in g, false);
+        assert.equal('passportUploadId' in g, false);
+        assert.equal('initials' in g, false);
+      }
 
       // 5. Auto-lock on first submit: guest cannot upload or resubmit to overwrite existing data
       assert.throws(
