@@ -161,9 +161,11 @@ export function getCleaningSchedule(
 
   const scopedPropIds = user.role === 'owner' ? null : user.allowedPropertyIds;
   const scopeClause =
-    scopedPropIds && scopedPropIds.length > 0
-      ? `AND r.property_id IN (${scopedPropIds.map(() => '?').join(',')})`
-      : '';
+    scopedPropIds === null
+      ? ''
+      : scopedPropIds.length > 0
+        ? `AND r.property_id IN (${scopedPropIds.map(() => '?').join(',')})`
+        : 'AND 1 = 0';
   const scopeArgs = scopedPropIds && scopedPropIds.length > 0 ? scopedPropIds : [];
 
   type RawTokRow = {
@@ -440,9 +442,11 @@ export function listHomeFeed(db: DatabaseSync, user: UserSessionInfo): HomeFeedI
 
   const scopedPropIds = user.role === 'owner' ? null : user.allowedPropertyIds;
   const scopeClause =
-    scopedPropIds && scopedPropIds.length > 0
-      ? `AND (property_id IS NULL OR property_id IN (${scopedPropIds.map(() => '?').join(',')}))`
-      : '';
+    scopedPropIds === null
+      ? ''
+      : scopedPropIds.length > 0
+        ? `AND (property_id IS NULL OR property_id IN (${scopedPropIds.map(() => '?').join(',')}))`
+        : 'AND 1 = 0';
   const scopeArgs = scopedPropIds && scopedPropIds.length > 0 ? scopedPropIds : [];
 
   const rows = db

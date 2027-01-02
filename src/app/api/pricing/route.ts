@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { apiErrorResponse } from '@/lib/api-helpers';
 import { getDb } from '@/lib/db';
-import { requireRequestUser } from '@/lib/services/auth';
+import { assertNotCleaner, requireRequestUser } from '@/lib/services/auth';
 import type { UserSessionInfo } from '@/lib/types';
 import {
   getDatePricingDetail,
@@ -39,6 +39,7 @@ export async function GET(request: Request) {
     }
 
     const user = await requireRequestUser();
+    assertNotCleaner(user);
     const db = getDb();
 
     if (mode === 'comp_status') {
@@ -183,6 +184,7 @@ export async function POST(request: Request) {
 export async function PATCH(request: Request) {
   try {
     const user = await requireRequestUser();
+    assertNotCleaner(user);
     const body = (await request.json()) as {
       propertyId?: number;
       capacity?: number;

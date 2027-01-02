@@ -1,12 +1,13 @@
 import { NextResponse } from 'next/server';
 import { apiErrorResponse } from '@/lib/api-helpers';
 import { getDb } from '@/lib/db';
-import { assertOwner, requireRequestUser } from '@/lib/services/auth';
+import { assertNotCleaner, assertOwner, requireRequestUser } from '@/lib/services/auth';
 import { getTaxRules, saveTaxRule } from '@/lib/services/reports';
 
 export async function GET() {
   try {
     const user = await requireRequestUser();
+    assertNotCleaner(user);
     assertOwner(user);
     return NextResponse.json({ rules: getTaxRules(getDb()) });
   } catch (error) {

@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { apiErrorResponse } from '@/lib/api-helpers';
 import { getDb } from '@/lib/db';
-import { assertOwner, assertPropertyAccess, requireRequestUser } from '@/lib/services/auth';
+import { assertNotCleaner, assertOwner, assertPropertyAccess, requireRequestUser } from '@/lib/services/auth';
 import { emitAppEvent } from '@/lib/services/events';
 import { scheduleInstantMirrorUpdate } from '@/lib/services/mirror';
 import { reRenderStagedDraftsForScope } from '@/lib/services/staging';
@@ -11,6 +11,7 @@ import { TEMPLATE_KEYS, type MessageLang, type TemplateKey } from '@/lib/types';
 export async function GET() {
   try {
     const user = await requireRequestUser();
+    assertNotCleaner(user);
     const db = getDb();
 
     const properties =
@@ -52,6 +53,7 @@ export async function GET() {
 export async function PUT(request: Request) {
   try {
     const user = await requireRequestUser();
+    assertNotCleaner(user);
     const body = (await request.json()) as {
       scope?: 'global' | 'property';
       propertyId?: number | null;
@@ -105,6 +107,7 @@ export async function PUT(request: Request) {
 export async function DELETE(request: Request) {
   try {
     const user = await requireRequestUser();
+    assertNotCleaner(user);
     const { searchParams } = new URL(request.url);
     const propertyId = Number(searchParams.get('propertyId'));
     const templateKey = searchParams.get('templateKey') as TemplateKey | null;

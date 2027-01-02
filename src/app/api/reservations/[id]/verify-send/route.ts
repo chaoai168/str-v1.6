@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { apiErrorResponse } from '@/lib/api-helpers';
 import { getDb } from '@/lib/db';
-import { requireRequestUser } from '@/lib/services/auth';
+import { assertNotCleaner, requireRequestUser } from '@/lib/services/auth';
 import { resetReservationSendLock, verifyReservationSendLock } from '@/lib/services/reservations';
 
 export async function POST(
@@ -10,6 +10,7 @@ export async function POST(
 ) {
   try {
     const user = await requireRequestUser();
+    assertNotCleaner(user);
     const { id } = await context.params;
     const reservationId = Number(id);
     if (!Number.isInteger(reservationId) || reservationId <= 0) {

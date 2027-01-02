@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { apiErrorResponse } from '@/lib/api-helpers';
 import { getDb, recordAudit } from '@/lib/db';
 import { normalizePropertySpecs, parsePropertySpecsJson, type PropertySpecs } from '@/lib/property-specs';
-import { assertOwner, requireRequestUser } from '@/lib/services/auth';
+import { assertNotCleaner, assertOwner, requireRequestUser } from '@/lib/services/auth';
 import { emitAppEvent } from '@/lib/services/events';
 import { scheduleInstantMirrorUpdate } from '@/lib/services/mirror';
 import { reRenderStagedDraftsForScope } from '@/lib/services/staging';
@@ -13,6 +13,7 @@ const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 export async function GET() {
   try {
     const user = await requireRequestUser();
+    assertNotCleaner(user);
     const db = getDb();
     const rows = (
       user.role === 'owner'
@@ -55,6 +56,7 @@ export async function GET() {
 export async function PUT(request: Request) {
   try {
     const user = await requireRequestUser();
+    assertNotCleaner(user);
     assertOwner(user);
     const body = (await request.json()) as {
       propertyId?: number;

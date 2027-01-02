@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { apiErrorResponse } from '@/lib/api-helpers';
 import { getDb } from '@/lib/db';
-import { requireRequestUser } from '@/lib/services/auth';
+import { assertNotCleaner, requireRequestUser } from '@/lib/services/auth';
 import {
   analyzePropertyGroupReviews,
   batchAnalyzeAllReviewGroups,
@@ -22,6 +22,7 @@ import { syncReviewsFromBeds24 } from '@/lib/services/reviews-sync';
 export async function GET(request: Request) {
   try {
     const user = await requireRequestUser();
+    assertNotCleaner(user);
     const db = getDb();
     const { searchParams } = new URL(request.url);
     const view = searchParams.get('view') || 'financial';
@@ -47,6 +48,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   try {
     const user = await requireRequestUser();
+    assertNotCleaner(user);
     const db = getDb();
     const body = (await request.json()) as {
       action?:

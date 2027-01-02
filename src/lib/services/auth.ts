@@ -206,6 +206,12 @@ export function assertOwner(user: UserSessionInfo): void {
   }
 }
 
+export function assertNotCleaner(user: UserSessionInfo): void {
+  if (user.role === 'cleaner') {
+    throw new AuthError('CLEANER_OPS_ONLY', 403);
+  }
+}
+
 export class AuthError extends Error {
   status: number;
   constructor(message: string, status: number) {

@@ -37,8 +37,9 @@ export function AppShell({
 }) {
   const router = useRouter();
   const isAdmin = initialUser.role === 'owner';
-  const [activeTab, setActiveTab] = useState<TabKey>('messages');
-  const [mountedTabs, setMountedTabs] = useState<TabKey[]>(['messages']);
+  const isCleaner = initialUser.role === 'cleaner';
+  const [activeTab, setActiveTab] = useState<TabKey>(isCleaner ? 'ops' : 'messages');
+  const [mountedTabs, setMountedTabs] = useState<TabKey[]>([isCleaner ? 'ops' : 'messages']);
   const [activeAiDraftCount, setActiveAiDraftCount] = useState(0);
   const [focusReservationId, setFocusReservationId] = useState<number | null>(null);
   const [focusReservationNonce, setFocusReservationNonce] = useState(0);
@@ -66,10 +67,14 @@ export function AppShell({
   const flushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [health, setHealth] = useState<SystemHealthOverview | null>(null);
 
-  const selectTab = useCallback((tab: TabKey) => {
-    setActiveTab(tab);
-    setMountedTabs((prev) => (prev.includes(tab) ? prev : [...prev, tab]));
-  }, []);
+  const selectTab = useCallback(
+    (tab: TabKey) => {
+      const targetTab: TabKey = isCleaner ? 'ops' : tab;
+      setActiveTab(targetTab);
+      setMountedTabs((prev) => (prev.includes(targetTab) ? prev : [...prev, targetTab]));
+    },
+    [isCleaner]
+  );
 
   const loadHealth = useCallback(async () => {
     if (!isAdmin) return;
@@ -145,19 +150,20 @@ export function AppShell({
     dot?: string;
     pulseDot?: boolean;
   }> = [
-    { key: 'home', label: lang === 'ja' ? 'ホーム' : 'Home', icon: Home },
+    { key: 'home', label: lang === 'ja' ? 'ホーム' : 'Home', icon: Home, hidden: isCleaner },
     {
       key: 'messages',
       label: lang === 'ja' ? '受信箱' : 'Inbox',
       icon: MessageSquare,
+      hidden: isCleaner,
       dot: activeAiDraftCount > 0 ? 'bg-sky-500' : undefined,
       pulseDot: activeAiDraftCount > 0,
     },
     { key: 'ops', label: lang === 'ja' ? '運営' : 'Ops', icon: ClipboardCheck },
-    { key: 'pricing', label: lang === 'ja' ? '料金' : 'Price', icon: TrendingUp },
-    { key: 'reviews', label: lang === 'ja' ? 'レビュー' : 'Reviews', icon: Star },
-    { key: 'reports', label: lang === 'ja' ? '集計' : 'Reports', icon: BarChart3 },
-    { key: 'properties', label: lang === 'ja' ? '物件' : 'Units', icon: Building2 },
+    { key: 'pricing', label: lang === 'ja' ? '料金' : 'Price', icon: TrendingUp, hidden: isCleaner },
+    { key: 'reviews', label: lang === 'ja' ? 'レビュー' : 'Reviews', icon: Star, hidden: isCleaner },
+    { key: 'reports', label: lang === 'ja' ? '集計' : 'Reports', icon: BarChart3, hidden: isCleaner },
+    { key: 'properties', label: lang === 'ja' ? '物件' : 'Units', icon: Building2, hidden: isCleaner },
     {
       key: 'settings',
       label: lang === 'ja' ? '設定' : 'Settings',
@@ -295,7 +301,7 @@ export function AppShell({
             })}
         </div>
 
-        <div className="hidden sm:flex items-center gap-3">
+        <div className={isCleaner ? 'flex items-center gap-3' : 'hidden sm:flex items-center gap-3'}>
           <button
             type="button"
             onClick={handleSignOut}

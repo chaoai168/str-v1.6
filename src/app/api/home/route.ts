@@ -1,13 +1,14 @@
 import { NextResponse } from 'next/server';
 import { apiErrorResponse } from '@/lib/api-helpers';
 import { getDb } from '@/lib/db';
-import { requireRequestUser } from '@/lib/services/auth';
+import { assertNotCleaner, requireRequestUser } from '@/lib/services/auth';
 import { listHomeFeed, markHomeFeedDone } from '@/lib/services/ops';
 import { maybeRunProactivePricingAlerts } from '@/lib/services/proactive-pricing';
 
 export async function GET() {
   try {
     const user = await requireRequestUser();
+    assertNotCleaner(user);
     const db = getDb();
     maybeRunProactivePricingAlerts(db);
     return NextResponse.json({ items: listHomeFeed(db, user) });
@@ -19,6 +20,7 @@ export async function GET() {
 export async function POST(request: Request) {
   try {
     const user = await requireRequestUser();
+    assertNotCleaner(user);
     const db = getDb();
     const body = (await request.json()) as { action?: 'done'; id?: number };
     if (body.action === 'done' && body.id) {

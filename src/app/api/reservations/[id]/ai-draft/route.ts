@@ -2,12 +2,13 @@ import { NextResponse } from 'next/server';
 import { apiErrorResponse } from '@/lib/api-helpers';
 import { getDb } from '@/lib/db';
 import { enqueueReservationAiDraft } from '@/lib/services/ai-draft-jobs';
-import { requireRequestUser } from '@/lib/services/auth';
+import { assertNotCleaner, requireRequestUser } from '@/lib/services/auth';
 import type { MessageLang } from '@/lib/types';
 
 export async function POST(request: Request, ctx: { params: Promise<{ id: string }> }) {
   try {
     const user = await requireRequestUser();
+    assertNotCleaner(user);
     const { id } = await ctx.params;
     const resId = Number(id);
     const body = (await request.json().catch(() => ({}))) as {

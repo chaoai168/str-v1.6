@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { apiErrorResponse } from '@/lib/api-helpers';
 import { getDb } from '@/lib/db';
-import { requireRequestUser } from '@/lib/services/auth';
+import { assertNotCleaner, requireRequestUser } from '@/lib/services/auth';
 import {
   getReservationDetail,
   retireEnquiry,
@@ -16,6 +16,7 @@ import type { CleanStatus, MessageLang, StageKey, StageState } from '@/lib/types
 export async function GET(_request: Request, ctx: { params: Promise<{ id: string }> }) {
   try {
     const user = await requireRequestUser();
+    assertNotCleaner(user);
     const { id } = await ctx.params;
     const resId = Number(id);
     if (!Number.isInteger(resId) || resId <= 0) {
@@ -34,6 +35,7 @@ export async function GET(_request: Request, ctx: { params: Promise<{ id: string
 export async function PATCH(request: Request, ctx: { params: Promise<{ id: string }> }) {
   try {
     const user = await requireRequestUser();
+    assertNotCleaner(user);
     const { id } = await ctx.params;
     const resId = Number(id);
     if (!Number.isInteger(resId) || resId <= 0) {

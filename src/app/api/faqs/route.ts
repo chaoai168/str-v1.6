@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { apiErrorResponse } from '@/lib/api-helpers';
 import { getDb } from '@/lib/db';
-import { assertPropertyAccess, requireRequestUser } from '@/lib/services/auth';
+import { assertNotCleaner, assertPropertyAccess, requireRequestUser } from '@/lib/services/auth';
 import {
   deleteFaqTemplate,
   listFaqsForProperty,
@@ -13,6 +13,7 @@ import type { MessageLang } from '@/lib/types';
 export async function GET(request: Request) {
   try {
     const user = await requireRequestUser();
+    assertNotCleaner(user);
     const db = getDb();
     const { searchParams } = new URL(request.url);
 
@@ -46,6 +47,7 @@ export async function GET(request: Request) {
 export async function PUT(request: Request) {
   try {
     const user = await requireRequestUser();
+    assertNotCleaner(user);
     const body = (await request.json()) as {
       id?: number;
       propertyId?: number | null;
@@ -89,6 +91,7 @@ export async function PUT(request: Request) {
 export async function DELETE(request: Request) {
   try {
     const user = await requireRequestUser();
+    assertNotCleaner(user);
     const { searchParams } = new URL(request.url);
     const id = Number(searchParams.get('id'));
     if (!Number.isInteger(id) || id <= 0) {

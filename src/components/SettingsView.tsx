@@ -1769,7 +1769,13 @@ export function SettingsView({
                                   : 'bg-[var(--surface-2)] text-[var(--text-secondary)]'
                             }`}
                           >
-                            {u.role === 'owner' ? 'Admin' : u.active ? 'Active' : 'Paused'}
+                            {u.role === 'owner'
+                              ? 'Admin'
+                              : !u.active
+                                ? 'Paused'
+                                : u.role === 'cleaner'
+                                  ? 'Cleaner'
+                                  : 'Manager'}
                           </span>
                         </button>
                       );
@@ -1782,13 +1788,15 @@ export function SettingsView({
                       <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[var(--border)]">
                         <div>
                           <h3 className="text-[16px] font-semibold text-[var(--text)]">{selectedUser.name || selectedUser.email}</h3>
-                          <p className="text-[12.5px] text-[var(--text-secondary)]">{selectedUser.email}</p>
+                          <p className="text-[12.5px] text-[var(--text-secondary)]">
+                            {selectedUser.email} · {selectedUser.role === 'owner' ? 'Admin' : selectedUser.role === 'cleaner' ? 'Cleaner (Ops only)' : 'Manager'}
+                          </p>
                         </div>
                         <div className="flex items-center gap-2">
                           <select
                             value={selectedUser.ui_lang}
                             onChange={(e) =>
-                              mutateUser({ action: 'update_user', userId: selectedUser.id, uiLang: e.target.value }, 'Language updated')
+                              mutateUser({ action: 'update_user_access', userId: selectedUser.id, uiLang: e.target.value }, 'Language updated')
                             }
                             className="apple-input !min-h-[34px] h-8 px-2.5 text-[12.5px]"
                           >
@@ -1848,7 +1856,7 @@ export function SettingsView({
                               type="button"
                               onClick={() =>
                                 mutateUser(
-                                  { action: 'update_user', userId: selectedUser.id, active: selectedUser.active ? 0 : 1 },
+                                  { action: 'update_user_access', userId: selectedUser.id, active: !selectedUser.active },
                                   selectedUser.active ? 'Account paused' : 'Account activated'
                                 )
                               }
@@ -1880,7 +1888,7 @@ export function SettingsView({
                                               ? selectedUser.propertyIds.filter((x) => x !== p.id)
                                               : [...selectedUser.propertyIds, p.id];
                                             void mutateUser(
-                                              { action: 'update_user', userId: selectedUser.id, propertyIds: next },
+                                              { action: 'update_user_access', userId: selectedUser.id, propertyIds: next },
                                               'Property access updated'
                                             );
                                           }}

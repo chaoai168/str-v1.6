@@ -253,7 +253,8 @@ export async function POST(request: Request) {
       }
 
       // New user defaults: manager role, 'en' language, NO properties chosen
-      const role: UserRole = body.role === 'owner' ? 'owner' : 'manager';
+      const role: UserRole =
+        body.role === 'owner' ? 'owner' : body.role === 'cleaner' ? 'cleaner' : 'manager';
       const uiLang: UiLang = body.uiLang === 'ja' ? 'ja' : 'en';
       const ins = db
         .prepare(
@@ -309,7 +310,7 @@ export async function POST(request: Request) {
       if (body.uiLang === 'en' || body.uiLang === 'ja') {
         db.prepare('UPDATE users SET ui_lang = ? WHERE id = ?').run(body.uiLang, body.userId);
       }
-      if (body.role === 'owner' || body.role === 'manager') {
+      if (body.role === 'owner' || body.role === 'manager' || body.role === 'cleaner') {
         db.prepare('UPDATE users SET role = ? WHERE id = ?').run(body.role, body.userId);
       }
       recordAudit(db, user.email, 'update_user_access', 'user', body.userId, null, {

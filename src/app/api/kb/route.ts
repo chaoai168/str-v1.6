@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { apiErrorResponse } from '@/lib/api-helpers';
 import { getDb } from '@/lib/db';
 import { parsePropertySpecsJson } from '@/lib/property-specs';
-import { assertPropertyAccess, requireRequestUser } from '@/lib/services/auth';
+import { assertNotCleaner, assertPropertyAccess, requireRequestUser } from '@/lib/services/auth';
 import {
   createKbEntry,
   listBootstrapQuestions,
@@ -15,6 +15,7 @@ import type { KbCategory, KbScope } from '@/lib/types';
 export async function GET(request: Request) {
   try {
     const user = await requireRequestUser();
+    assertNotCleaner(user);
     const db = getDb();
     const { searchParams } = new URL(request.url);
     const scope = (searchParams.get('scope') || '') as KbScope | '';
@@ -126,6 +127,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   try {
     const user = await requireRequestUser();
+    assertNotCleaner(user);
     const body = (await request.json()) as {
       scope?: KbScope;
       region?: string | null;
@@ -170,6 +172,7 @@ export async function POST(request: Request) {
 export async function PATCH(request: Request) {
   try {
     const user = await requireRequestUser();
+    assertNotCleaner(user);
     const body = (await request.json()) as {
       id?: number;
       category?: KbCategory;
