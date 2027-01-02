@@ -75,6 +75,8 @@ export interface CleaningScheduleResponse {
   monthNumber: number; // 1..12
   isCurrentMonth: boolean;
   todayIso: string;
+  hasTokinoma: boolean;
+  hasOtaru: boolean;
   monthTabs: Array<{ key: 'last' | 'this' | 'next'; ym: string; label: string; shortLabel: string }>;
   tokinoma: {
     title: string;
@@ -266,11 +268,24 @@ export function getCleaningSchedule(
     otaruCombinedRows = queryOtaru(monthStart, nextNextStart).map((r) => mapOtaruRow(r, true));
   }
 
+  let hasTokinoma = user.role === 'owner';
+  let hasOtaru = user.role === 'owner';
+  if (scopedPropIds !== null && scopedPropIds.length > 0) {
+    const allowedRows = db
+      .prepare(`SELECT code FROM properties WHERE id IN (${scopedPropIds.map(() => '?').join(',')})`)
+      .all(...scopedPropIds) as Array<{ code: string }>;
+    const allowedCodes = new Set(allowedRows.map((r) => r.code));
+    hasTokinoma = allowedCodes.has('TOKINOMA');
+    hasOtaru = otaruCodes.some((c) => allowedCodes.has(c));
+  }
+
   return {
     selectedMonth: targetYm,
     monthNumber: tm,
     isCurrentMonth,
     todayIso,
+    hasTokinoma,
+    hasOtaru,
     monthTabs: [
       { key: 'last', ym: lastM.ym, label: SHORT_MONTHS[lastM.month - 1], shortLabel: SHORT_MONTHS[lastM.month - 1] },
       { key: 'this', ym: thisM.ym, label: SHORT_MONTHS[thisM.month - 1], shortLabel: SHORT_MONTHS[thisM.month - 1] },

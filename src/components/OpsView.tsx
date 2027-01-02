@@ -431,6 +431,10 @@ export function OpsView({
       <div className="flex-1 min-h-0 overflow-y-auto px-3 sm:px-6 py-4 space-y-6">
         {!data ? (
           <div className="py-12 text-[13.5px] text-[var(--text-secondary)]">Loading...</div>
+        ) : !data.hasTokinoma && !data.hasOtaru ? (
+          <div className="py-12 text-[13.5px] text-[var(--text-secondary)]">
+            {lang === 'ja' ? '割り当てられた物件がありません。' : 'No assigned properties.'}
+          </div>
         ) : (
           <>
             {/* VERSION 1: FULL MONTH SCHEDULE */}
@@ -441,8 +445,8 @@ export function OpsView({
                 </div>
               )}
               <div className="flex flex-wrap items-start gap-8">
-                {renderTokinomaTable(data.tokinoma.rows, '')}
-                {renderOtaruTable(data.otaru.rows, '')}
+                {data.hasTokinoma && renderTokinomaTable(data.tokinoma.rows, '')}
+                {data.hasOtaru && renderOtaruTable(data.otaru.rows, '')}
               </div>
             </section>
 
@@ -454,14 +458,16 @@ export function OpsView({
                 </div>
 
                 <div className="flex flex-wrap items-start gap-8">
-                  {renderTokinomaTable(tokCutRows, '-remaining', {
-                    value: tokCutoff,
-                    onChange: setTokCutoff,
-                  })}
-                  {renderOtaruTable(otaruCutRows, '-remaining', {
-                    value: otaruCutoff,
-                    onChange: setOtaruCutoff,
-                  })}
+                  {data.hasTokinoma &&
+                    renderTokinomaTable(tokCutRows, '-remaining', {
+                      value: tokCutoff,
+                      onChange: setTokCutoff,
+                    })}
+                  {data.hasOtaru &&
+                    renderOtaruTable(otaruCutRows, '-remaining', {
+                      value: otaruCutoff,
+                      onChange: setOtaruCutoff,
+                    })}
                 </div>
               </section>
             )}
@@ -474,24 +480,26 @@ export function OpsView({
                 </div>
 
                 <div className="flex flex-wrap items-start gap-8">
-                  {renderTokinomaTable(
-                    tokCombinedCutRows,
-                    '-remaining-next',
-                    {
-                      value: tokCombinedCutoff,
-                      onChange: setTokCombinedCutoff,
-                    },
-                    data.tokinoma.combinedTitle || undefined
-                  )}
-                  {renderOtaruTable(
-                    otaruCombinedCutRows,
-                    '-remaining-next',
-                    {
-                      value: otaruCombinedCutoff,
-                      onChange: setOtaruCombinedCutoff,
-                    },
-                    data.otaru.combinedTitle || undefined
-                  )}
+                  {data.hasTokinoma &&
+                    renderTokinomaTable(
+                      tokCombinedCutRows,
+                      '-remaining-next',
+                      {
+                        value: tokCombinedCutoff,
+                        onChange: setTokCombinedCutoff,
+                      },
+                      data.tokinoma.combinedTitle || undefined
+                    )}
+                  {data.hasOtaru &&
+                    renderOtaruTable(
+                      otaruCombinedCutRows,
+                      '-remaining-next',
+                      {
+                        value: otaruCombinedCutoff,
+                        onChange: setOtaruCombinedCutoff,
+                      },
+                      data.otaru.combinedTitle || undefined
+                    )}
                 </div>
               </section>
             )}
